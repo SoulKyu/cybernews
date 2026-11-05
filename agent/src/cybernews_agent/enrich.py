@@ -59,7 +59,9 @@ async def _get_capped(client: httpx.AsyncClient, url: str, *, params: dict | Non
             size += len(chunk)
             if size >= max_bytes:
                 raise ValueError(f'payload trop grand (> {max_bytes} octets) pour {url}')
-        return httpx.Response(resp.status_code, content=b''.join(chunks), headers=resp.headers)
+        # aiter_bytes a déjà décompressé: ne pas garder Content-Encoding/Length, sinon httpx re-décompresse (« incorrect header check »)
+        headers = {k: v for k, v in resp.headers.items() if k.lower() not in ('content-encoding', 'content-length')}
+        return httpx.Response(resp.status_code, content=b''.join(chunks), headers=headers)
 
 
 async def refresh_kev(client: httpx.AsyncClient, settings: Settings, store: Store) -> int:
