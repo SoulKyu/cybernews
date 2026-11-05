@@ -334,7 +334,7 @@ def test_service_gated_on_metrics_enabled():
     import subprocess
 
     out = subprocess.run(['helm', 'template', 'helm/cybernews-agent', '--set', 'metrics.enabled=false'],
-                         capture_output=True, text=True, cwd='..')
+                         capture_output=True, text=True, cwd='.')
     assert 'kind: Service\n' not in out.stdout.replace('ServiceAccount', '')
-    out2 = subprocess.run(['helm', 'template', 'helm/cybernews-agent'], capture_output=True, text=True, cwd='..')
+    out2 = subprocess.run(['helm', 'template', 'helm/cybernews-agent'], capture_output=True, text=True, cwd='.')
     assert 'prometheus.io/scrape' in out2.stdout
