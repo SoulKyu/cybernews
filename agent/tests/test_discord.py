@@ -200,7 +200,7 @@ def test_items_field_skips_non_http_links():
     r = make_report()
     r.items = [FeedItemSummary(title='evil', link='javascript:alert(1)')]
     e = build_report_embed(r)
-    items_field = next(f for f in e['fields'] if 'Items' in f['name'])
+    items_field = next(f for f in e['fields'] if 'Liens' in f['name'])
     assert 'javascript:' not in items_field['value']
 
 
@@ -233,7 +233,7 @@ def test_embed_escapes_hostile_feed_title():
     e = build_report_embed(r)
     blob = json.dumps(e, ensure_ascii=False)
     assert '](https://evil.example)' not in blob  # no masked-link breakout
-    items_field = next(f for f in e['fields'] if 'Items' in f['name'])
+    items_field = next(f for f in e['fields'] if 'Liens' in f['name'])
     assert '(https://evil.example)' not in items_field['value']  # '(' escaped -> no masked-link breakout
     assert 'x\\]\\(' in items_field['value']  # hostile title visibly escaped
 
@@ -283,7 +283,7 @@ def test_items_link_slot_cannot_break_out():
         FeedItemSummary(title='nl', link='https://ok.example/b\n## INJECTED'),
     ]
     e = build_report_embed(r)
-    items_field = next(f for f in e['fields'] if 'Items' in f['name'])
+    items_field = next(f for f in e['fields'] if 'Liens' in f['name'])
     v = items_field['value']
     assert '](https://phish.example)' not in v and '(https://phish.example)' not in v  # no breakout into a 2nd link
     assert 'phish.example%29' in v               # phish host only survives encoded inside the single legit link
@@ -373,3 +373,43 @@ def test_cli_canary_failure_exit_1(monkeypatch):
     result = CliRunner().invoke(app, ['canary'])
     assert result.exit_code == 1
     assert 'NON délivré' in result.output
+
+
+def test_vulns_rendered_as_code_block_table():
+    r = make_report()
+    r.vulnerabilities = [
+        r.vulnerabilities[0],
+        __import__('cybernews_agent.report', fromlist=['Vulnerability']).Vulnerability(
+            identifier='CVE-2026-2', severity='high', cvss=7.5, affected=['lib'], exploited_in_wild=False
+        ),
+    ]
+    e = build_report_embed(r)
+    vuln = next(f for f in e['fields'] if 'Vulnérabilités' in f['name'])
+    v = vuln['value']
+    assert v.startswith('```') and v.endswith('```')      # bloc code monospace
+    assert 'Identifiant' in v and 'Sévérité' in v and 'CVSS' in v
+    assert 'CVE-2026-1' in v and 'CVE-2026-2' in v
+    assert 'oui ⚠️' in v                                    # in-the-wild visible
+    assert all(_clen(f['value']) <= 1024 for f in e['fields'])
+    # lignes du tableau alignées (même largeur)
+    table_lines = [l for l in v.split('\n') if l.startswith('|')]
+    assert len({_clen(l) for l in table_lines}) == 1
+
+
+def test_links_field_has_clickable_masked_links():
+    e = build_report_embed(make_report())
+    links = next(f for f in e['fields'] if 'Liens' in f['name'])
+    assert '[CVE-2026-1 détaillée](https://example.com/a)' in links['value']
+
+
+def test_code_block_chunking_under_1024():
+    from cybernews_agent.discord import _chunk_code_block, _clen, _md_table
+
+    rows = [[f'CVE-2026-{i:04d}', 'critical', '9.8', 'oui'] for i in range(60)]
+    fields = _chunk_code_block('🚨 Vulnérabilités', _md_table(['Identifiant', 'Sévérité', 'CVSS', 'ITW'], rows, [20, 9, 6, 12]))
+    assert len(fields) > 1
+    assert all(_clen(f['value']) <= 1024 for f in fields)
+    assert all(f['value'].startswith('```') for f in fields)
+
+
+from cybernews_agent.discord import _clen  # noqa: E402  (used by the tests above)

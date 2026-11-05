@@ -45,6 +45,45 @@ def _truncate(s: str, max_units: int) -> str:
     return s
 
 
+def _code_cell(text: str, width: int) -> str:
+    """Cell text for a monospace code-block table: no backticks, padded/truncated to width."""
+    return _truncate(text.replace('`', "'"), width).ljust(width)
+
+
+def _md_table(headers: list[str], rows: list[list[str]], widths: list[int]) -> str:
+    """Monospace table rendered inside a ``` code block (Discord embeds don't render markdown tables)."""
+
+    def fmt(cells: list[str]) -> str:
+        return '| ' + ' | '.join(_code_cell(c, w) for c, w in zip(cells, widths)) + ' |'
+
+    lines = [fmt(headers), '|' + '|'.join('-' * (w + 2) for w in widths) + '|']
+    lines += [fmt(r) for r in rows]
+    return '\n'.join(lines)
+
+
+def _chunk_code_block(title: str, text: str) -> list[dict]:
+    """Wrap a (possibly multi-part) code block in fields of <= 1024 UTF-16 units."""
+    if not text:
+        return []
+    parts = []
+    current = ''
+    for line in text.split('\n'):
+        candidate = f'{current}\n{line}' if current else line
+        if _clen(candidate) > FIELD_VALUE_MAX - 8 and current:  # -8 for the ``` fences
+            parts.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        parts.append(current)
+    fields = []
+    n = len(parts)
+    for i, part in enumerate(parts):
+        name = title if n == 1 else f'{title} ({i + 1}/{n})'
+        fields.append({'name': _truncate(name, FIELD_NAME_MAX), 'value': f'```\n{part}\n```', 'inline': False})
+    return fields
+
+
 def _top_severity(report: FeedReport) -> str:
     return max(
         (v.severity for v in report.vulnerabilities),
@@ -109,14 +148,32 @@ def build_report_embed(report: FeedReport) -> dict:
             + (' — ⚠️ exploitée dans la nature' if v.exploited_in_wild else '')
         )
     fields: list[dict] = []
-    vuln_lines = [
-        f'**{md_escape(v.identifier)}** — {md_escape(v.severity)}'
-        + (f' CVSS {v.cvss}' if v.cvss is not None else '')
-        + (' ⚠️ in-the-wild' if v.exploited_in_wild else '')
-        + (f'\n{md_escape(v.description[:200])}' if v.description else '')
+    # Vulnérabilités en tableau monospace (bloc code) — Discord ne rend pas les tableaux markdown
+    vuln_rows = [
+        [
+            v.identifier,
+            v.severity,
+            str(v.cvss) if v.cvss is not None else '-',
+            'oui ⚠️' if v.exploited_in_wild else 'non',
+        ]
         for v in report.vulnerabilities[:10]
     ]
-    fields += _chunk_field('🚨 Vulnérabilités', vuln_lines)
+    if vuln_rows:
+        fields += _chunk_code_block(
+            '🚨 Vulnérabilités',
+            _md_table(['Identifiant', 'Sévérité', 'CVSS', 'In-the-wild'], vuln_rows, [20, 9, 6, 12]),
+        )
+        affected = sorted({p for v in report.vulnerabilities[:10] for p in v.affected})
+        if affected:
+            fields += _chunk_field('📦 Produits affectés', [f'- {md_escape(p)}' for p in affected[:15]])
+    # Liens importants en liens masqués cliquables, juste après le tableau
+    link_lines = [
+        f'- [{md_escape(it.title[:80])}]({safe_url(it.link)})'
+        if it.link.startswith(('http://', 'https://'))
+        else f'- {md_escape(it.title[:80])}'
+        for it in report.items[:10]
+    ]
+    fields += _chunk_field('🔗 Liens importants', link_lines)
     ap = report.attacker_perspective
     fields += _chunk_field('🎯 Chaîne d\'attaque', [f'{i}. {md_escape(s)}' for i, s in enumerate(ap.attack_chain, 1)])
     fields += _chunk_field('🗺️ MITRE ATT&CK', [f'`{md_escape(t)}`' for t in ap.mitre_attack_ttps])
@@ -124,15 +181,6 @@ def build_report_embed(report: FeedReport) -> dict:
     fields += _chunk_field('🔎 IoC', [f'`{md_escape(i)}`' for i in ap.iocs])
     fields += _chunk_field('🛡️ Mitigations', [f'- {md_escape(m)}' for m in report.mitigations])
     fields += _chunk_field('👁️ Détection', [f'- {md_escape(d)}' for d in report.detection])
-    fields += _chunk_field(
-        '📰 Items',
-        [
-            f'- [{md_escape(it.title[:80])}]({safe_url(it.link)})'
-            if it.link.startswith(('http://', 'https://'))
-            else f'- {md_escape(it.title[:80])}'
-            for it in report.items[:10]
-        ],
-    )
     if len(fields) > FIELD_MAX_COUNT:
         log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - FIELD_MAX_COUNT)
         fields = fields[:FIELD_MAX_COUNT]
