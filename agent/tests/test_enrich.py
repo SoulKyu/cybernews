@@ -1,0 +1,110 @@
+import json
+from datetime import UTC, datetime
+
+import httpx
+import respx
+
+from cybernews_agent.config import Settings
+from cybernews_agent.enrich import enrich_report, epss_score, ensure_kev_fresh, extract_cves, refresh_kev
+from cybernews_agent.report import FeedReport, Vulnerability
+from cybernews_agent.store import Store
+
+KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
+KEV_BODY = {
+    'vulnerabilities': [
+        {
+            'cveID': 'CVE-2026-1',
+            'vendorProject': 'Acme',
+            'product': 'Widget',
+            'vulnerabilityName': 'RCE',
+            'dateAdded': '2026-11-01',
+            'knownRansomwareCampaignUse': 'Known',
+            'requiredAction': 'patch',
+        }
+    ]
+}
+
+
+def test_extract_cves():
+    assert extract_cves('CVE-2026-1 and cve-2026-2 twice CVE-2026-1', '') == ['CVE-2026-1', 'CVE-2026-2']
+    assert extract_cves('no cve here', '') == []
+
+
+def make_report() -> FeedReport:
+    return FeedReport(
+        feed_name='t',
+        generated_at=datetime(2026, 11, 5, 12, tzinfo=UTC),
+        period='2026-11-05',
+        items=[],
+        vulnerabilities=[
+            Vulnerability(identifier='CVE-2026-1', severity='medium', description='x'),
+            Vulnerability(identifier='CVE-2026-9', severity='low', description='y'),
+        ],
+    )
+
+
+def test_enrich_kev_overrides_exploited_in_wild():
+    r = enrich_report(make_report(), {'CVE-2026-1': KEV_BODY['vulnerabilities'][0]}, {})
+    v1 = next(v for v in r.vulnerabilities if v.identifier == 'CVE-2026-1')
+    assert v1.exploited_in_wild is True and v1.kev_listed is True
+    v9 = next(v for v in r.vulnerabilities if v.identifier == 'CVE-2026-9')
+    assert v9.exploited_in_wild is False and v9.kev_listed is False
+
+
+def test_enrich_epss_raises_severity():
+    r = enrich_report(make_report(), {}, {'CVE-2026-9': 0.95})
+    v9 = next(v for v in r.vulnerabilities if v.identifier == 'CVE-2026-9')
+    assert v9.severity == 'critical' and v9.epss == 0.95
+    r2 = enrich_report(make_report(), {}, {'CVE-2026-9': 0.6})
+    assert next(v for v in r2.vulnerabilities if v.identifier == 'CVE-2026-9').severity == 'high'
+
+
+@respx.mock
+async def test_refresh_kev_caches(tmp_path):
+    respx.get(KEV_URL).mock(return_value=httpx.Response(200, json=KEV_BODY))
+    store = Store(tmp_path / 's.db')
+    settings = Settings(mistral_api_key='k', kev_url=KEV_URL)
+    async with httpx.AsyncClient() as client:
+        n = await refresh_kev(client, settings, store)
+    assert n == 1
+    kev = store.kev_all()
+    assert 'CVE-2026-1' in kev
+    assert store.get_meta('kev_count') == '1'
+    store.close()
+
+
+@respx.mock
+async def test_ensure_kev_fresh_skips_when_fresh(tmp_path):
+    route = respx.get(KEV_URL).mock(return_value=httpx.Response(200, json=KEV_BODY))
+    store = Store(tmp_path / 's.db')
+    settings = Settings(mistral_api_key='k', kev_url=KEV_URL)
+    async with httpx.AsyncClient() as client:
+        await ensure_kev_fresh(client, settings, store)
+        await ensure_kev_fresh(client, settings, store)  # 2e appel: cache frais → pas de re-fetch
+    assert route.call_count == 1
+    store.close()
+
+
+@respx.mock
+async def test_epss_cached(tmp_path):
+    route = respx.get('https://api.first.org/data/v1/epss').mock(
+        return_value=httpx.Response(200, json={'data': [{'cve': 'CVE-2026-1', 'epss': '0.42'}]})
+    )
+    store = Store(tmp_path / 's.db')
+    settings = Settings(mistral_api_key='k')
+    async with httpx.AsyncClient() as client:
+        s1 = await epss_score(client, 'CVE-2026-1', settings, store)
+        s2 = await epss_score(client, 'CVE-2026-1', settings, store)  # cache
+    assert s1 == s2 == 0.42
+    assert route.call_count == 1
+    store.close()
+
+
+@respx.mock
+async def test_epss_failure_returns_none(tmp_path):
+    respx.get('https://api.first.org/data/v1/epss').mock(return_value=httpx.Response(500))
+    store = Store(tmp_path / 's.db')
+    settings = Settings(mistral_api_key='k')
+    async with httpx.AsyncClient() as client:
+        assert await epss_score(client, 'CVE-2026-1', settings, store) is None
+    store.close()

@@ -9,6 +9,7 @@ dependencies = [
   "feedparser",
   "typer",
   "pyyaml",
+  "prometheus-client>=0.26.0",
 ]
 
 [project.scripts]

@@ -13,6 +13,8 @@ class FeedConfig(BaseModel):
     name: str
     url: str
     category: str = 'news'
+    weight: float = 1.0  # poids du flux dans le scoring de triage (FR-B)
+    poll_interval_s: int | None = None  # cadence spécifique, sinon Settings.poll_interval_s
 
 
 class Settings(BaseSettings):
@@ -32,6 +34,21 @@ class Settings(BaseSettings):
     fetch_timeout_s: float = 30.0
     fetch_max_bytes: int = 2_000_000
     review_max_iterations: int = Field(default=3, ge=1)  # >=1: never publish unreviewed
+    # FR-A: enrichissement déterministe CVE (KEV CISA + EPSS)
+    enrichment_enabled: bool = True
+    kev_url: str = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
+    epss_api_url: str = 'https://api.first.org/data/v1/epss'
+    enrichment_refresh_s: int = 86400
+    # FR-B: triage pré-LLM
+    digest_score_threshold: float = 30.0  # items sous ce score → section digest, pas d'analyse LLM individuelle
+    # FR-D: observabilité + santé des feeds
+    metrics_enabled: bool = True
+    metrics_port: int = 8080
+    feed_failure_alert_after: int = 3  # alertes Discord après N échecs consécutifs d'un flux
+    # FR-E: mémoire / delta entre rapports
+    memory_days: int = 7
+    # FR-J: export STIX 2.1
+    stix_export: bool = True
 
     @field_validator('reviewer_models', mode='before')
     @classmethod

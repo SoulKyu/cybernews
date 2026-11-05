@@ -1,0 +1,197 @@
+"""FR-E (delta), FR-D (metrics), FR-H (golden + failure-injection)."""
+
+import json
+import threading
+import time
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import respx
+from pydantic_ai.models.test import TestModel
+
+from cybernews_agent.config import Settings
+from cybernews_agent.discord import build_report_embed, _delta_tag
+from cybernews_agent.pipeline import compute_changes, run_once
+from cybernews_agent.report import Change, FeedReport, Vulnerability, render_markdown
+from cybernews_agent.store import Store
+from test_pipeline import FIXTURE, fake_models, make_settings, write_feeds
+
+GOOD_URL = 'https://example.com/rss'
+
+
+def make_report(changes=None) -> FeedReport:
+    return FeedReport(
+        feed_name='t',
+        generated_at=datetime(2026, 11, 5, 12, tzinfo=UTC),
+        period='2026-11-05',
+        items=[{'title': 'x', 'link': 'https://x', 'published': '', 'summary': ''}],
+        vulnerabilities=[Vulnerability(identifier='CVE-2026-1', severity='critical', exploited_in_wild=True)],
+        changes=changes or [],
+    )
+
+
+# ---------- FR-E: delta ----------
+
+def test_compute_changes_new_escalated_resolved():
+    report = make_report()
+    previous = [
+        {'cve': 'CVE-2026-1', 'title': 'old', 'link': 'https://old', 'severity': 'high', 'exploited_in_wild': False},
+        {'cve': 'CVE-2026-2', 'title': 'gone', 'link': 'https://gone', 'severity': 'low', 'exploited_in_wild': False},
+    ]
+    changes = compute_changes(report, previous)
+    kinds = {c.kind for c in changes}
+    assert 'escalated' in kinds       # CVE-2026-1 passée in-the-wild
+    assert 'resolved' in kinds        # CVE-2026-2 plus là
+
+
+def test_compute_changes_all_new_when_no_previous():
+    changes = compute_changes(make_report(), [])
+    assert all(c.kind == 'new' for c in changes)
+
+
+def test_delta_tag():
+    assert _delta_tag(make_report([Change(kind='escalated', title='x')])) == '⬆️ ESCALADE'
+    assert _delta_tag(make_report([Change(kind='updated', title='x')])) == '🔄 MISE À JOUR'
+    assert _delta_tag(make_report([Change(kind='new', title='x')])) == '🆕 NOUVEAU'
+    assert _delta_tag(make_report()) == ''
+
+
+def test_embed_has_changes_field():
+    e = build_report_embed(make_report([Change(kind='escalated', title='CVE-2026-1', cve='CVE-2026-1', detail='KEV')]))
+    assert '⬆️ ESCALADE' in e['title']
+    names = [f['name'] for f in e['fields']]
+    assert any('Δ vs' in n for n in names)
+
+
+@respx.mock
+async def test_run_once_computes_delta_and_writes_stix(tmp_path):
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    settings.stix_export = True
+    store = Store(settings.db_path)
+    # rapport précédent avec la même CVE non exploitée
+    prev_id = store.save_report('t', '2026-11-04', tmp_path / 'p.md', tmp_path / 'p.json', reviews=[])
+    store.save_report_items(prev_id, [
+        {'cve': 'CVE-2026-9999', 'title': 'CVE-2026-9999 announced', 'link': 'https://example.com/a',
+         'severity': 'medium', 'exploited_in_wild': False, 'score': 0}
+    ])
+    store.close()
+    # modèles factices avec une vulnérabilité CVE-2026-9999 (match avec le rapport précédent)
+    from test_pipeline import report_args, verdict_args
+
+    args = report_args()
+    args['vulnerabilities'] = [
+        {'identifier': 'CVE-2026-9999', 'severity': 'critical', 'cvss': 9.8, 'affected': ['p'],
+         'exploited_in_wild': True, 'description': 'RCE'}
+    ]
+    models = {
+        'analyst': TestModel(custom_output_args=args),
+        'zai-glm-5-3': TestModel(custom_output_args=verdict_args(True)),
+        'deepseek-v4-1-flash-1017': TestModel(custom_output_args=verdict_args(True)),
+    }
+    reports = await run_once(settings, models=models)
+    assert len(reports) == 1
+    report, md_path = reports[0]
+    assert any(c.kind in ('escalated', 'new') for c in report.changes)
+    stix_path = md_path.with_suffix('.stix.json')
+    assert stix_path.exists()
+    bundle = json.loads(stix_path.read_text())
+    assert bundle['type'] == 'bundle'
+
+
+# ---------- FR-D: metrics ----------
+
+def test_metrics_server_healthz_and_metrics():
+    from cybernews_agent import metrics as M
+
+    M.start_metrics_server(18099)
+    time.sleep(0.2)
+    with urllib.request.urlopen('http://127.0.0.1:18099/healthz', timeout=3) as r:
+        assert r.status == 200
+    M.CYCLES.labels('ok').inc()
+    with urllib.request.urlopen('http://127.0.0.1:18099/metrics', timeout=3) as r:
+        body = r.read().decode()
+    assert 'cybernews_cycles_total' in body
+    M.start_metrics_server(18099)  # idempotent
+
+
+# ---------- FR-H: golden files ----------
+
+GOLDEN = Path(__file__).parent / 'golden'
+
+
+def test_golden_markdown_and_embed():
+    GOLDEN.mkdir(exist_ok=True)
+    report = make_report([Change(kind='new', title='CVE-2026-1', cve='CVE-2026-1')])
+    md = render_markdown(report)
+    embed = json.dumps(build_report_embed(report), ensure_ascii=False, sort_keys=True)
+    md_golden = GOLDEN / 'report.md'
+    embed_golden = GOLDEN / 'report.embed.json'
+    if not md_golden.exists():  # première génération
+        md_golden.write_text(md)
+        embed_golden.write_text(embed)
+    assert md == md_golden.read_text(), 'render_markdown a changé — regénère tests/golden/ si voulu'
+    assert embed == embed_golden.read_text(), 'build_report_embed a changé — regénère tests/golden/ si voulu'
+
+
+# ---------- FR-H: failure-injection ----------
+
+@respx.mock
+async def test_discord_delivery_failure_keeps_items_unseen(tmp_path):
+    """Si le webhook échoue, les items ne sont PAS marqués vus → re-tentés au prochain run."""
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    respx.post('https://discord.com/api/webhooks/1/abc').mock(return_value=httpx.Response(404))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL})
+    settings = Settings(
+        mistral_api_key='k', feeds_config=feeds_path, data_dir=tmp_path / 'data',
+        reports_dir=tmp_path / 'reports', enrichment_enabled=False,
+        discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+    )
+    await run_once(settings, models=fake_models())
+    store = Store(settings.db_path)
+    assert not store.is_seen('t', __import__('cybernews_agent.feeds', fromlist=['item_hash']).item_hash(
+        __import__('cybernews_agent.feeds', fromlist=['parse_feed']).parse_feed(FIXTURE)[0]))
+    store.close()
+    # 2e run: toujours pas vu → le rapport est regeneré (pas de perte)
+    reports2 = await run_once(settings, models=fake_models())
+    assert len(reports2) == 1
+
+
+@respx.mock
+async def test_discord_ok_marks_seen(tmp_path):
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    respx.post('https://discord.com/api/webhooks/1/abc').mock(return_value=httpx.Response(204))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL})
+    settings = Settings(
+        mistral_api_key='k', feeds_config=feeds_path, data_dir=tmp_path / 'data',
+        reports_dir=tmp_path / 'reports', enrichment_enabled=False,
+        discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+    )
+    await run_once(settings, models=fake_models())
+    from cybernews_agent.feeds import item_hash, parse_feed
+
+    store = Store(settings.db_path)
+    assert store.is_seen('t', item_hash(parse_feed(FIXTURE)[0]))
+    store.close()
+    reports2 = await run_once(settings, models=fake_models())
+    assert reports2 == []  # dédup: rien de nouveau
+
+
+@respx.mock
+async def test_feed_failure_backoff_disables_feed(tmp_path):
+    """Après 2 échecs, le flux part en backoff (disabled_until) et n'est plus fetché."""
+    route = respx.get(GOOD_URL).mock(side_effect=httpx.ConnectError('down'))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL})
+    settings = make_settings(tmp_path, feeds_path)
+    await run_once(settings, models=fake_models())
+    await run_once(settings, models=fake_models())
+    store = Store(settings.db_path)
+    st = store.feed_state('t')
+    store.close()
+    assert st['consecutive_failures'] == 2
+    assert st['disabled_until'] is not None
+    calls_after = route.call_count
+    await run_once(settings, models=fake_models())  # 3e run: flux désactivé → pas de fetch
+    assert route.call_count == calls_after

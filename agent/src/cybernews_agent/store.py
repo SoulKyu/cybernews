@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
@@ -28,6 +28,39 @@ CREATE TABLE IF NOT EXISTS runs (
     ok INTEGER NOT NULL,
     error TEXT,
     tokens INTEGER NOT NULL DEFAULT 0
+);
+-- v2 (FR-A/D/E): enrichissement CVE, état des feeds, items de rapports pour le delta
+CREATE TABLE IF NOT EXISTS kev_cache (
+    cve TEXT PRIMARY KEY,
+    data TEXT NOT NULL,          -- JSON de l'entrée KEV
+    fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS epss_cache (
+    cve TEXT PRIMARY KEY,
+    score REAL NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feed_state (
+    feed TEXT PRIMARY KEY,
+    etag TEXT,
+    last_modified TEXT,
+    last_success TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    disabled_until TEXT
+);
+CREATE TABLE IF NOT EXISTS report_items (
+    report_id INTEGER NOT NULL,
+    cve TEXT,
+    title TEXT NOT NULL,
+    link TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'unknown',
+    exploited_in_wild INTEGER NOT NULL DEFAULT 0,
+    score REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (report_id, link)
 );
 """
 
@@ -59,8 +92,8 @@ class Store:
         md_path: Path,
         json_path: Path,
         reviews: list[ReviewVerdict],
-    ) -> None:
-        self._db.execute(
+    ) -> int:
+        cur = self._db.execute(
             'INSERT INTO reports (feed, date, md_path, json_path, reviews, created_at) VALUES (?, ?, ?, ?, ?, ?)',
             (
                 feed,
@@ -72,6 +105,7 @@ class Store:
             ),
         )
         self._db.commit()
+        return cur.lastrowid
 
     def record_run(self, started_at: datetime, ok: bool, error: str | None, tokens: int) -> None:
         self._db.execute(
@@ -79,6 +113,106 @@ class Store:
             (started_at.isoformat(), int(ok), error, tokens),
         )
         self._db.commit()
+
+    # --- v2 helpers ---
+
+    def get_meta(self, key: str) -> str | None:
+        row = self._db.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._db.execute(
+            'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+            (key, value),
+        )
+        self._db.commit()
+
+    def kev_all(self) -> dict[str, dict]:
+        return {
+            row[0]: json.loads(row[1])
+            for row in self._db.execute('SELECT cve, data FROM kev_cache').fetchall()
+        }
+
+    def kev_set(self, entries: dict[str, dict]) -> None:
+        now = datetime.now().astimezone().isoformat()
+        self._db.executemany(
+            'INSERT INTO kev_cache (cve, data, fetched_at) VALUES (?, ?, ?) '
+            'ON CONFLICT(cve) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at',
+            [(cve, json.dumps(data), now) for cve, data in entries.items()],
+        )
+        self._db.commit()
+
+    def epss_get(self, cve: str) -> float | None:
+        row = self._db.execute('SELECT score FROM epss_cache WHERE cve = ?', (cve,)).fetchone()
+        return row[0] if row else None
+
+    def epss_set(self, cve: str, score: float) -> None:
+        self._db.execute(
+            'INSERT INTO epss_cache (cve, score, fetched_at) VALUES (?, ?, ?) ON CONFLICT(cve) DO UPDATE SET score = excluded.score',
+            (cve, score, datetime.now().astimezone().isoformat()),
+        )
+        self._db.commit()
+
+    def feed_state(self, feed: str) -> dict | None:
+        row = self._db.execute(
+            'SELECT etag, last_modified, last_success, consecutive_failures, disabled_until FROM feed_state WHERE feed = ?',
+            (feed,),
+        ).fetchone()
+        if not row:
+            return None
+        return {'etag': row[0], 'last_modified': row[1], 'last_success': row[2],
+                'consecutive_failures': row[3], 'disabled_until': row[4]}
+
+    def feed_state_update(self, feed: str, *, etag=None, last_modified=None, last_success=None,
+                          consecutive_failures=None, disabled_until=None) -> None:
+        cur = self.feed_state(feed) or {}
+        vals = [
+            etag if etag is not None else cur.get('etag'),
+            last_modified if last_modified is not None else cur.get('last_modified'),
+            last_success if last_success is not None else cur.get('last_success'),
+            consecutive_failures if consecutive_failures is not None else cur.get('consecutive_failures', 0),
+            disabled_until if disabled_until is not None else cur.get('disabled_until'),
+        ]
+        self._db.execute(
+            'INSERT INTO feed_state (feed, etag, last_modified, last_success, consecutive_failures, disabled_until) '
+            'VALUES (?, ?, ?, ?, ?, ?) '
+            'ON CONFLICT(feed) DO UPDATE SET etag = ?, last_modified = ?, last_success = ?, consecutive_failures = ?, disabled_until = ?',
+            [feed, *vals, *vals],
+        )
+        self._db.commit()
+
+    def save_report_items(self, report_id: int, items: list[dict]) -> None:
+        self._db.executemany(
+            'INSERT OR REPLACE INTO report_items (report_id, cve, title, link, severity, exploited_in_wild, score) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [
+                (report_id, it.get('cve'), it['title'], it['link'], it.get('severity', 'unknown'),
+                 int(bool(it.get('exploited_in_wild'))), it.get('score', 0.0))
+                for it in items
+            ],
+        )
+        self._db.commit()
+
+    def last_report_id(self, feed: str) -> int | None:
+        row = self._db.execute(
+            'SELECT id FROM reports WHERE feed = ? ORDER BY id DESC LIMIT 1', (feed,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def previous_items(self, report_id: int | None, feed: str, days: int) -> list[dict]:
+        """Items des rapports précédents du même flux (dans la fenêtre memory_days)."""
+        if report_id is None:
+            return []
+        rows = self._db.execute(
+            'SELECT ri.cve, ri.title, ri.link, ri.severity, ri.exploited_in_wild FROM report_items ri '
+            'JOIN reports r ON r.id = ri.report_id '
+            'WHERE r.feed = ? AND r.id < ? AND r.created_at >= ?',
+            (feed, report_id, (datetime.now().astimezone() - timedelta(days=days)).isoformat()),
+        ).fetchall()
+        return [
+            {'cve': r[0], 'title': r[1], 'link': r[2], 'severity': r[3], 'exploited_in_wild': bool(r[4])}
+            for r in rows
+        ]
 
     def close(self) -> None:
         self._db.close()

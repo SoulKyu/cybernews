@@ -8,6 +8,18 @@ class FeedItemSummary(BaseModel):
     link: str
     published: str = ''
     summary: str = ''
+    # FR-B: triage + corrélation cross-feeds
+    score: float = 0.0
+    corroboration: int = 1  # nb de flux rapportant le même item (dédup cross-feeds)
+
+
+class Change(BaseModel):
+    """FR-E: delta vs le rapport précédent du même flux."""
+
+    kind: str  # new / updated / escalated / resolved
+    title: str
+    cve: str | None = None
+    detail: str = ''
 
 
 class Vulnerability(BaseModel):
@@ -17,6 +29,9 @@ class Vulnerability(BaseModel):
     affected: list[str] = Field(default_factory=list)
     exploited_in_wild: bool = False
     description: str = ''
+    # FR-A: enrichissement déterministe (écrase/valide les affirmations du LLM)
+    kev_listed: bool = False  # présent dans le catalogue CISA KEV
+    epss: float | None = None  # score EPSS 0-1
 
 
 class AttackerPerspective(BaseModel):
@@ -51,6 +66,10 @@ class FeedReport(BaseModel):
     sources: list[str] = Field(default_factory=list)
     reviews: list[ReviewVerdict] = Field(default_factory=list)
     run_tokens: int = 0  # LLM tokens consumed for this report (analyst + reviewers)
+    # FR-E: delta vs rapport précédent
+    changes: list[Change] = Field(default_factory=list)
+    # FR-B: items écartés du rapport détaillé (score < seuil) → section digest
+    digest: list[FeedItemSummary] = Field(default_factory=list)
 
 
 _MD_CHARS = '\\`*_[]()#>|~'

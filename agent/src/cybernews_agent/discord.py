@@ -139,6 +139,18 @@ def _chunk_field(name: str, lines: list[str]) -> list[dict]:
     return fields
 
 
+def _delta_tag(report: FeedReport) -> str:
+    """FR-E: tag de l'embed selon le delta vs le rapport précédent."""
+    kinds = {c.kind for c in report.changes}
+    if 'escalated' in kinds:
+        return '⬆️ ESCALADE'
+    if 'updated' in kinds:
+        return '🔄 MISE À JOUR'
+    if 'new' in kinds:
+        return '🆕 NOUVEAU'
+    return ''
+
+
 def build_report_embed(report: FeedReport) -> dict:
     """One rich embed per feed report: color by top severity, chunked fields, reviewer footer.
 
@@ -192,11 +204,24 @@ def build_report_embed(report: FeedReport) -> dict:
     fields += _chunk_field('🔎 IoC', [f'`{md_escape(i)}`' for i in ap.iocs])
     fields += _chunk_field('🛡️ Mitigations', [f'- {md_escape(m)}' for m in report.mitigations])
     fields += _chunk_field('👁️ Détection', [f'- {md_escape(d)}' for d in report.detection])
+    if report.changes:
+        tag_emoji = {'escalated': '⬆️', 'updated': '🔄', 'new': '🆕', 'resolved': '✅'}
+        change_lines = [
+            f'{tag_emoji.get(c.kind, "•")} {c.kind.upper()} — {md_escape(c.title)}' + (f' ({md_escape(c.detail)})' if c.detail else '')
+            for c in report.changes[:15]
+        ]
+        fields += _chunk_field('📊 Δ vs rapport précédent', change_lines)
+    if report.digest:
+        fields += _chunk_field(
+            '🧾 Digest (score faible)',
+            [f'- {md_escape(d.title[:80])} (score {d.score})' for d in report.digest[:10]],
+        )
     if len(fields) > FIELD_MAX_COUNT:
         log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - FIELD_MAX_COUNT)
         fields = fields[:FIELD_MAX_COUNT]
     author = _truncate(f'Veille CTI — {report.feed_name}', EMBED_AUTHOR_MAX)
-    title = _truncate(f'Rapport du {report.period}', EMBED_TITLE_MAX)
+    tag = _delta_tag(report)
+    title = _truncate(f'{tag + " " if tag else ""}Rapport du {report.period}', EMBED_TITLE_MAX)
     description = _truncate('\n'.join(desc_lines), EMBED_DESC_MAX)
     reviewers = ' '.join(f'{"✅" if r.approved else "❌"} {md_escape(r.reviewer_model)}' for r in report.reviews)
     footer_text = _truncate(
@@ -297,9 +322,10 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
     return False
 
 
-async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient) -> None:
+async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient) -> bool:
     """One rich embed message per feed report (no file attachments). Never raises; one bad
-    report must not abort delivery of the others."""
+    report must not abort the others. Returns True only if every report was delivered (2xx)."""
+    all_ok = True
     for report in reports:
         try:
             payload: dict = {
@@ -309,9 +335,12 @@ async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client:
             components = build_link_buttons(report)
             if components:
                 payload['components'] = components
-            await _post_with_retry(webhook_url, client=client, payload=payload)
+            ok = await _post_with_retry(webhook_url, client=client, payload=payload)
+            all_ok = all_ok and ok
         except Exception:
+            all_ok = False
             log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)
+    return all_ok
 
 
 async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> bool:

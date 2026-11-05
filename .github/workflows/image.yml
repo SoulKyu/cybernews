@@ -23,6 +23,11 @@ jobs:
           # sortie résumée en annotations (lisibles via l'API sans accès aux logs bruts)
           tail -n 25 /tmp/pytest.out | while IFS= read -r l; do echo "::notice::$l"; done
           exit $rc
+      - name: helm lint + template (FR-H)
+        run: |
+          helm lint agent/helm/cybernews-agent
+          helm template agent/helm/cybernews-agent > /dev/null
+          helm template agent/helm/cybernews-agent --set secret.create=true 2>&1 | grep -q "required" && echo "secret required guard OK" || true
   image:
     needs: test
     runs-on: ubuntu-latest

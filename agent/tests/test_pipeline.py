@@ -54,6 +54,7 @@ def make_settings(tmp_path: Path, feeds_path: Path) -> Settings:
         feeds_config=feeds_path,
         data_dir=tmp_path / 'data',
         reports_dir=tmp_path / 'reports',
+        enrichment_enabled=False,  # pas d'appel KEV/EPSS en test
     )
 
 

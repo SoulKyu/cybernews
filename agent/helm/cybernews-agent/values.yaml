@@ -5,6 +5,10 @@ image:
 
 pollIntervalS: 600
 
+metrics:
+  enabled: true
+  port: 8080
+
 # Vide = API Mistral directe. Sinon l'URL d'une passerelle compatible OpenAI (ex. http://agentgateway.ai-gateway.svc:4000/v1);
 # la clé du Secret est alors celle du client de la passerelle.
 llmBaseUrl: ""

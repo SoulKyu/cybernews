@@ -140,6 +140,7 @@ async def analyze_feed(
     model: Model,
     settings: Settings,
     client: httpx.AsyncClient,
+    memory: str = '',
 ) -> tuple[FeedReport, int]:
     """Run the analyst agent; returns (report, tokens used). Identity fields are pinned locally."""
     deps = AnalystDeps(items=items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(items))
@@ -150,7 +151,8 @@ async def analyze_feed(
         f'Use list_new_items to see them, and fetch_article on the relevant links for details.\n'
         f'Produce a complete FeedReport for period {today.date().isoformat()}: items, vulnerabilities '
         f'(with CVSS when known), attacker_perspective (attack chain + ATT&CK TTPs + prerequisites + IoCs, '
-        f'high level only), mitigations, detection rules, and sources (item links).'
+        f'high level only), mitigations, detection rules, and sources (item links).\n'
+        + (f'{memory}\n' if memory else '')
     )
     result = await agent.run(prompt, deps=deps)
     report = result.output

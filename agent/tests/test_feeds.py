@@ -29,7 +29,7 @@ async def test_fetch_feed_truncates():
     big = b'<rss>' + b'x' * 100 + b'</rss>'
     respx.get('https://example.com/big').mock(return_value=httpx.Response(200, content=big))
     async with httpx.AsyncClient() as client:
-        content = await fetch_feed('https://example.com/big', client=client, timeout_s=5, max_bytes=50)
+        content, _etag, _lm = await fetch_feed('https://example.com/big', client=client, timeout_s=5, max_bytes=50)
     assert 50 <= len(content) < 50 + 65536  # one streaming chunk of slack
 
 
@@ -39,6 +39,18 @@ async def test_fetch_error_raises():
     async with httpx.AsyncClient() as client:
         with pytest.raises(httpx.HTTPError):
             await fetch_feed('https://example.com/down', client=client, timeout_s=5, max_bytes=100)
+
+
+@respx.mock
+async def test_fetch_feed_304_returns_none_with_conditional_headers():
+    route = respx.get('https://example.com/rss2').mock(return_value=httpx.Response(304))
+    async with httpx.AsyncClient() as client:
+        out = await fetch_feed('https://example.com/rss2', client=client, timeout_s=5, max_bytes=100,
+                               state={'etag': '"abc"', 'last_modified': 'Wed, 05 Nov 2026 10:00:00 GMT'})
+    assert out is None
+    req = route.calls.last.request
+    assert req.headers['If-None-Match'] == '"abc"'
+    assert req.headers['If-Modified-Since'] == 'Wed, 05 Nov 2026 10:00:00 GMT'
 
 
 @respx.mock
@@ -55,13 +67,13 @@ async def test_new_items_dedupes(tmp_path):
     store = Store(tmp_path / 'state.db')
     feed = FeedConfig(name='t', url='https://example.com/rss')
     async with httpx.AsyncClient() as client:
-        first = await new_items(feed, store, client=client, timeout_s=5, max_bytes=10**6, limit=20)
+        first, _etag, _lm = await new_items(feed, store, client=client, timeout_s=5, max_bytes=10**6, limit=20)
         assert len(first) == 2
         # newest first
         assert first[0].title == 'Second item'
         store.mark_seen(feed.name, [item_hash(it) for it in first])
         second = await new_items(feed, store, client=client, timeout_s=5, max_bytes=10**6, limit=20)
-        assert second == []
+        assert second[0] == []
     store.close()
 
 
@@ -71,7 +83,7 @@ async def test_new_items_limit(tmp_path):
     store = Store(tmp_path / 'state.db')
     feed = FeedConfig(name='t', url='https://example.com/rss')
     async with httpx.AsyncClient() as client:
-        items = await new_items(feed, store, client=client, timeout_s=5, max_bytes=10**6, limit=1)
+        items, _e, _l = await new_items(feed, store, client=client, timeout_s=5, max_bytes=10**6, limit=1)
         assert len(items) == 1
     store.close()
 

@@ -34,6 +34,18 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          ports:
+            - name: metrics
+              containerPort: 8080
+          livenessProbe:  # FR-D: dead-man switch via /healthz (heartbeat du watcher)
+            httpGet: { path: /healthz, port: metrics }
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 30
           env:
             - name: MISTRAL_API_KEY
               valueFrom:
@@ -52,6 +64,10 @@ spec:
             {{- end }}
             - name: POLL_INTERVAL_S
               value: {{ .Values.pollIntervalS | quote }}
+            - name: METRICS_ENABLED
+              value: {{ .Values.metrics.enabled | quote }}
+            - name: METRICS_PORT
+              value: {{ .Values.metrics.port | quote }}
             - name: ANALYST_MODEL
               value: {{ .Values.analystModel | quote }}
             - name: REVIEWER_MODELS

@@ -2,8 +2,13 @@
 
 Veille CTI automatisée avec **pydantic-ai** et la **Responses API de Mistral** (`POST https://api.mistral.ai/v1/responses`) :
 
-- s'abonne à plusieurs flux RSS/Atom (`feeds.yaml`) ;
-- détecte les nouveaux items automatiquement (watcher, dédup SQLite) ;
+- s'abonne à plusieurs flux RSS/Atom (`feeds.yaml`, poids par flux) ;
+- détecte les nouveaux items automatiquement (watcher, dédup SQLite + GET conditionnel ETag/Last-Modified, backoff auto des flux en panne) ;
+- trie les items par score déterministe (KEV > EPSS > mots-clés > récence × poids du flux), dédup cross-feeds, section digest pour le score faible (FR-B) ;
+- enrichit les CVE depuis CISA KEV + EPSS (cache SQLite) — `exploited_in_wild`/sévérité viennent des sources, pas du LLM (FR-A) ;
+- calcule le delta vs le rapport précédent (new / updated / escalated / resolved) et tague l'embed Discord (⬆️ ESCALADE…) (FR-E) ;
+- exporte chaque rapport en STIX 2.1 (`*.stix.json`, IoC typés ip/domain/url/hash) (FR-J) ;
+- expose `/metrics` (Prometheus) et `/healthz` (heartbeat, probes K8s) (FR-D) ;
 - produit **un rapport par flux** avec une section **perspective attaquant** (chaîne d'attaque, TTP MITRE ATT&CK, IoC — niveau TTP, orienté défense, sans payload opérationnel), rédigé comme un Senior Cybersecurity Engineer ;
 - chaque rapport est **revu par GLM 5.3 (`zai-glm-5-3`) puis Deepseek (`deepseek-v4-1-flash-1017`)**, via Mistral, avec boucle de correction ;
 - envoie les rapports sur **Discord** quand il y a du nouveau : un **message embed riche par flux** (couleur selon la sévérité max, synthèse, vulnérabilités, chaîne d'attaque / ATT&CK / IoC / mitigations / détection en champs découpés, boutons lien vers les articles via `with_components=true`, pied de page avec tokens + verdicts des reviewers, `allowed_mentions` désactivé) ; alerte embed rouge en cas d'échec ;
