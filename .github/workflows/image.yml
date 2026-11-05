@@ -14,8 +14,15 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --no-sources --group dev
         working-directory: agent
-      - run: uv run pytest -q
+      - name: pytest
         working-directory: agent
+        run: |
+          set +e
+          uv run pytest -q --tb=line -p no:cacheprovider > /tmp/pytest.out 2>&1
+          rc=$?
+          # sortie résumée en annotations (lisibles via l'API sans accès aux logs bruts)
+          tail -n 25 /tmp/pytest.out | while IFS= read -r l; do echo "::notice::$l"; done
+          exit $rc
   image:
     needs: test
     runs-on: ubuntu-latest
