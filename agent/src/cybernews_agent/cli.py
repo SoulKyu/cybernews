@@ -5,7 +5,7 @@ import typer
 
 from .config import load_feeds, load_settings
 from .pipeline import run_once
-from .watcher import watch
+from .watcher import watch as watch_loop  # sinon la commande Typer `watch` ci-dessous masque cette fonction
 
 app = typer.Typer(help='Cybernews CTI watcher (pydantic-ai + Mistral Responses API)')
 
@@ -34,7 +34,7 @@ def watch(
     """Watch loop: poll feeds every POLL_INTERVAL_S and process new items (K8s watcher mode)."""
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
     settings = load_settings()
-    asyncio.run(watch(settings, max_cycles=max_cycles))
+    asyncio.run(watch_loop(settings, max_cycles=max_cycles))
 
 
 def main() -> None:
