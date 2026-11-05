@@ -120,12 +120,14 @@ async def run_once(
         if settings.discord_enabled and settings.discord_webhook_url:
             try:
                 notify_client = client or httpx.AsyncClient()
-                if reports:
-                    await notify_reports(settings.discord_webhook_url, reports, client=notify_client)
-                if errors:
-                    await notify_error(settings.discord_webhook_url, '\n'.join(errors), client=notify_client)
-                if client is None:
-                    await notify_client.aclose()
+                try:
+                    if reports:
+                        await notify_reports(settings.discord_webhook_url, reports, client=notify_client)
+                    if errors:
+                        await notify_error(settings.discord_webhook_url, '\n'.join(errors), client=notify_client)
+                finally:
+                    if client is None:  # ephemeral client must always be closed
+                        await notify_client.aclose()
             except Exception:
                 log.exception('discord notification failed')
         if own_client and client is not None:

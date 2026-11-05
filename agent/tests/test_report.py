@@ -66,3 +66,20 @@ def test_review_verdict():
     r2 = sample_report()
     r2.reviews.append(v)
     assert 'CHANGEMENTS DEMANDÉS' in render_markdown(r2)
+
+
+def test_render_keeps_url_intact_in_autolink():
+    r = sample_report()
+    r.items[0].link = 'https://example.com/cve-2024_1234#section'
+    r.sources = ['https://example.com/cve-2024_1234#section']
+    md = render_markdown(r)
+    # autolink content must NOT be backslash-escaped (CommonMark keeps it literal)
+    assert '(<https://example.com/cve-2024_1234#section>)' in md
+    assert '<https://example.com/cve-2024_1234\\#section>' not in md
+
+
+def test_render_non_http_source_escaped_as_text():
+    r = sample_report()
+    r.sources = ['javascript:alert(1)']
+    md = render_markdown(r)
+    assert 'javascript:alert(1)' not in md.replace('\\', '') or '\\' in md

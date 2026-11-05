@@ -66,6 +66,18 @@ def _esc(cell: str) -> str:
     return _md_escape(cell)  # includes pipe escaping, safe in table cells
 
 
+def _safe_url(url: str) -> str:
+    """URL for a markdown autolink <...>: keep http(s) links intact, neutralize <, > and spaces.
+
+    Inside <> autolinks CommonMark takes content literally, so _md_escape would corrupt the href.
+    Non-http(s) values are escaped as plain text instead.
+    """
+    u = url.strip().replace(' ', '%20').replace('<', '%3C').replace('>', '%3E')
+    if u.lower().startswith(('http://', 'https://')):
+        return u
+    return _md_escape(url)
+
+
 def render_markdown(report: FeedReport) -> str:
     lines = [
         f'# Rapport de veille — {report.feed_name}',
@@ -93,7 +105,7 @@ def render_markdown(report: FeedReport) -> str:
         lines.append('Aucune vulnérabilité critique identifiée sur la période.')
     lines += ['', '## Items', '']
     for i, item in enumerate(report.items, 1):
-        lines.append(f"{i}. **{_md_escape(item.title)}** — {_md_escape(item.summary)} (<{_md_escape(item.link)}>)")
+        lines.append(f"{i}. **{_md_escape(item.title)}** — {_md_escape(item.summary)} (<{_safe_url(item.link)}>)")
     lines += ['', '## Vulnérabilités', '']
     if report.vulnerabilities:
         lines += [
@@ -132,7 +144,7 @@ def render_markdown(report: FeedReport) -> str:
     lines += ['', '## Détection', '']
     lines += [f'- {_md_escape(d)}' for d in report.detection] or ['- Aucune règle proposée', '']
     lines += ['', '## Sources', '']
-    lines += [f'- <{_md_escape(s)}>' for s in report.sources] or ['- Aucune', '']
+    lines += [f'- <{_safe_url(s)}>' for s in report.sources] or ['- Aucune', '']
     if report.reviews:
         lines += ['', '## Avis des reviewers', '']
         for r in report.reviews:
