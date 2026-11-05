@@ -55,20 +55,22 @@
   <h1>🛡️ Cybernews Agent</h1>
   <p>Veille CTI automatisée — pydantic-ai + Responses API Mistral, rapports revus par GLM 5.3 &amp; Deepseek, livrés en embeds Discord riches, déployé sur Kubernetes (Helm).</p>
   <div class="badges">
-    <span class="ok">82 tests ✅</span><span class="ok">CI image ghcr.io ✅</span><span>repo: SoulKyu/cybernews (private)</span><span>branche: main</span><span>42 commits</span>
+    <span class="ok">115 tests ✅</span><span class="ok">CI image ghcr.io ✅</span><span>repo: SoulKyu/cybernews (private)</span><span>branche: main</span><span>42 commits</span>
   </div>
 </header>
 <main>
 
 <h2>🔁 Pipeline</h2>
 <div class="flow">
-  <span class="node">Flux RSS (feeds.yaml)</span><span class="arrow">→</span>
-  <span class="node">Dédup SQLite (hash guid/link)</span><span class="arrow">→</span>
+  <span class="node">Flux RSS (feeds.yaml, poids)</span><span class="arrow">→</span>
+  <span class="node">GET conditionnel ETag/304 + dédup SQLite</span><span class="arrow">→</span>
+  <span class="node">Triage: score KEV&gt;EPSS&gt;mots-clés×poids + dédup cross-feeds</span><span class="arrow">→</span>
   <span class="node">Agent analyste<br><small>mistral-large-latest · POST /v1/responses</small></span><span class="arrow">→</span>
+  <span class="node">Enrichissement KEV/EPSS (déterministe, cache SQLite)</span><span class="arrow">→</span>
   <span class="node ok">Revue zai-glm-5-3</span><span class="arrow">→</span>
   <span class="node ok">Revue deepseek-v4-1-flash-1017</span><span class="arrow">→</span>
   <span class="node">boucle correction ≤3</span><span class="arrow">→</span>
-  <span class="node">rapports .md/.json (PVC)</span><span class="arrow">→</span>
+  <span class="node">rapports .md/.json/.stix.json (PVC) + delta vs précédent</span><span class="arrow">→</span>
   <span class="node warn">Discord embed riche</span>
 </div>
 <p class="small">Déclenchement « event-like » : watcher poll toutes les 600 s (10 min) + dédup → un rapport part <b>uniquement quand un flux publie du nouveau</b>. Sans nouveauté : silence. Échec : alerte embed rouge. <code>cybernews-agent canary</code> valide le webhook.</p>
@@ -143,19 +145,29 @@
   </div>
 </div>
 
+<h2>🆕 Livré dans le batch FR (2026-11-06)</h2>
+<div class="grid">
+  <div class="card"><h3>FR-A — Enrichissement CVE déterministe</h3><p>CISA KEV (JSON, cache SQLite, prune des CVE retirées) + EPSS (API first.org, cache 24h, batch). <code>exploited_in_wild</code>/sévérité viennent des sources, pas du LLM (override dans les 2 sens).</p></div>
+  <div class="card"><h3>FR-B — Triage + corrélation</h3><p>Score pré-LLM (KEV +100, EPSS, mots-clés, récence × poids du flux), ranking, dédup cross-feeds par CVE/titre (corroboration), section digest sous le seuil.</p></div>
+  <div class="card"><h3>FR-D — Observabilité + santé feeds</h3><p><code>/metrics</code> Prometheus + <code>/healthz</code> dead-man (503 si heartbeat &gt; 3× poll) + <code>/livez</code>, Service scrape, probes Helm, GET conditionnel ETag/304, backoff auto des flux en panne + alerte.</p></div>
+  <div class="card"><h3>FR-E — Mémoire / delta</h3><p>Items persistés par rapport ; delta new/updated/escalated vs précédent ; tag embed 🆕/🔄/⬆️ + champ « Δ vs précédent » ; couverture précédente injectée dans le prompt.</p></div>
+  <div class="card"><h3>FR-J — STIX 2.1</h3><p><code>*.stix.json</code> par rapport : objets vulnerability (CVSS/EPSS/KEV en external_ref) + indicators avec IoC typés et patterns échappés.</p></div>
+  <div class="card"><h3>FR-H — Qualité</h3><p>Golden files (markdown + embed, <code>REGEN_GOLDEN=1</code>), failure-injection (échec livraison → pas de perte, dead-letter après 3), CI helm lint/template + garde-fou secret.</p></div>
+</div>
+
 <h2>🗺️ Roadmap — Feature Requests (Deepseek + GLM 5.3 + Mistral Large 4)</h2>
 <table>
   <tr><th>FR</th><th>Titre</th><th>Priorité</th><th>Effort</th></tr>
-  <tr><td>FR-A</td><td>Enrichissement déterministe CVE (CISA KEV + NVD/EPSS, cache SQLite, KEV fait foi sur severity/cvss/exploited_in_wild)</td><td class="p0">P0</td><td>M</td></tr>
-  <tr><td>FR-B</td><td>Triage pré-LLM + ranking (KEV&gt;CVSS&gt;date) + dédup cross-feeds (1 CVE = 1 rapport fusionné)</td><td class="p0">P0</td><td>M</td></tr>
+  <tr><td>FR-A ✅</td><td>Enrichissement déterministe CVE (CISA KEV + NVD/EPSS, cache SQLite, KEV fait foi sur severity/cvss/exploited_in_wild)</td><td class="p0">P0</td><td>M</td></tr>
+  <tr><td>FR-B ✅</td><td>Triage pré-LLM + ranking (KEV&gt;CVSS&gt;date) + dédup cross-feeds (1 CVE = 1 rapport fusionné)</td><td class="p0">P0</td><td>M</td></tr>
   <tr><td>FR-C</td><td>Budget tokens dur + timeout appel LLM + gating review par sévérité + reviewers avec sources</td><td class="p0">P0</td><td>S-M</td></tr>
-  <tr><td>FR-D</td><td>Observabilité : /metrics Prometheus, santé feeds (ETag/304, backoff, alerte flux mort), probes</td><td class="p1">P1</td><td>M</td></tr>
-  <tr><td>FR-E</td><td>Mémoire/continuité : delta new/updated/escalated, tags Discord, threads</td><td class="p1">P1</td><td>M</td></tr>
+  <tr><td>FR-D ✅</td><td>Observabilité : /metrics Prometheus, santé feeds (ETag/304, backoff, alerte flux mort), probes</td><td class="p1">P1</td><td>M</td></tr>
+  <tr><td>FR-E ✅</td><td>Mémoire/continuité : delta new/updated/escalated, tags Discord, threads</td><td class="p1">P1</td><td>M</td></tr>
   <tr><td>FR-F</td><td>Delivery : outbox retry (mark_seen après succès), routage sévérité, digest, multi-canal Slack/Teams/email</td><td class="p1">P1</td><td>M</td></tr>
   <tr><td>FR-G</td><td>Sécurité : garde-fou fuite clé API (allowlist LLM_BASE_URL), NetworkPolicy, scan image CI, digest pin</td><td class="p1">P1</td><td>S</td></tr>
-  <tr><td>FR-H</td><td>Qualité : eval harness, golden files, failure-injection, CI helm lint + docker build</td><td class="p1">P1</td><td>S-M</td></tr>
+  <tr><td>FR-H ✅</td><td>Qualité : eval harness, golden files, failure-injection, CI helm lint + docker build</td><td class="p1">P1</td><td>S-M</td></tr>
   <tr><td>FR-I</td><td>Ops K8s : backup state.db (CronJob), rétention rapports, refus secret placeholder, option CronJob</td><td class="p1">P1</td><td>S-M</td></tr>
-  <tr><td>FR-J</td><td>Export STIX 2.1 / IoC typés / MISP</td><td class="p2">P2</td><td>M</td></tr>
+  <tr><td>FR-J ✅</td><td>Export STIX 2.1 / IoC typés / MISP</td><td class="p2">P2</td><td>M</td></tr>
   <tr><td>FR-K</td><td>API read-only + UI minimale (dernier — scope creep signalé par les 3 modèles)</td><td class="p2">P2</td><td>L</td></tr>
 </table>
 <p class="small">Ordre conseillé : FR-C → FR-A → FR-B → FR-H → FR-D → FR-E → FR-F → FR-G/I → FR-J → FR-K. Doc complet : <code>docs/superpowers/specs/2026-11-06-cybernews-feature-requests.md</code></p>
@@ -182,7 +194,7 @@
 <div>2d69b93 fix(cli): shadowing watch (#2)</div>
 <div>a842979 feat: LLM_BASE_URL + CI ghcr.io (#1)</div>
 </div>
-<p class="small">Généré le 2026-11-06 — page statique autonome, aucun tracker.</p>
+<p class="small">Généré le 2026-11-06 — maj batch FR livrée (115 tests) — page statique autonome, aucun tracker.</p>
 
 </main>
 </body>
