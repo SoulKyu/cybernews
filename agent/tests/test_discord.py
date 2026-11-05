@@ -5,12 +5,13 @@ import httpx
 import respx
 
 from cybernews_agent.discord import (
+    _clen,
     build_link_buttons,
     build_report_embed,
     notify_error,
     notify_reports,
 )
-from cybernews_agent.report import FeedReport
+from cybernews_agent.report import FeedReport, Vulnerability
 
 WEBHOOK = 'https://discord.com/api/webhooks/1/abc'
 
@@ -379,7 +380,7 @@ def test_vulns_rendered_as_code_block_table():
     r = make_report()
     r.vulnerabilities = [
         r.vulnerabilities[0],
-        __import__('cybernews_agent.report', fromlist=['Vulnerability']).Vulnerability(
+        Vulnerability(
             identifier='CVE-2026-2', severity='high', cvss=7.5, affected=['lib'], exploited_in_wild=False
         ),
     ]
@@ -412,4 +413,19 @@ def test_code_block_chunking_under_1024():
     assert all(f['value'].startswith('```') for f in fields)
 
 
-from cybernews_agent.discord import _clen  # noqa: E402  (used by the tests above)
+
+
+def test_code_cell_pads_by_utf16_units():
+    from cybernews_agent.discord import _code_cell, _clen
+
+    cell = _code_cell('🚨' * 11, 20)  # astral chars: 22 units -> truncated to 20 units
+    assert _clen(cell) == 20
+
+
+def test_chunk_code_block_hard_splits_oversized_line():
+    from cybernews_agent.discord import _chunk_code_block, _clen
+
+    fields = _chunk_code_block('T', 'x' * 5000)
+    assert len(fields) > 1
+    assert all(_clen(f['value']) <= 1024 for f in fields)
+    assert ''.join(f['value'] for f in fields).count('x') == 5000  # content lossless

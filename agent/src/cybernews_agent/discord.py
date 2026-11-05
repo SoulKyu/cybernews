@@ -46,8 +46,9 @@ def _truncate(s: str, max_units: int) -> str:
 
 
 def _code_cell(text: str, width: int) -> str:
-    """Cell text for a monospace code-block table: no backticks, padded/truncated to width."""
-    return _truncate(text.replace('`', "'"), width).ljust(width)
+    """Cell text for a monospace code-block table: no backticks, padded/truncated to width UTF-16 units."""
+    cell = _truncate(text.replace('`', "'"), width)
+    return cell + ' ' * (width - _clen(cell))  # pad by units: astral chars count double
 
 
 def _md_table(headers: list[str], rows: list[list[str]], widths: list[int]) -> str:
@@ -67,9 +68,19 @@ def _chunk_code_block(title: str, text: str) -> list[dict]:
         return []
     parts = []
     current = ''
+    budget = FIELD_VALUE_MAX - 8  # -8 for the ``` fences
     for line in text.split('\n'):
+        while _clen(line) > budget:  # hard-split oversized lines, lossless (by UTF-16 units)
+            if current:
+                parts.append(current)
+                current = ''
+            piece = line[:budget]
+            while _clen(piece) > budget:
+                piece = piece[:-1]
+            parts.append(piece)
+            line = line[len(piece):]
         candidate = f'{current}\n{line}' if current else line
-        if _clen(candidate) > FIELD_VALUE_MAX - 8 and current:  # -8 for the ``` fences
+        if _clen(candidate) > budget and current:
             parts.append(current)
             current = line
         else:
