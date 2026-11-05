@@ -1,0 +1,69 @@
+# cybernews-agent
+
+Veille CTI automatisée avec **pydantic-ai** et la **Responses API de Mistral** (`POST https://api.mistral.ai/v1/responses`) :
+
+- s'abonne à plusieurs flux RSS/Atom (`feeds.yaml`) ;
+- détecte les nouveaux items automatiquement (watcher, dédup SQLite) ;
+- produit **un rapport par flux** avec une section **perspective attaquant** (chaîne d'attaque, TTP MITRE ATT&CK, IoC — niveau TTP, orienté défense, sans payload opérationnel), rédigé comme un Senior Cybersecurity Engineer ;
+- chaque rapport est **revu par GLM 5.3 (`zai-glm-5-3`) puis Deepseek (`deepseek-v4-1-flash-1017`)**, via Mistral, avec boucle de correction ;
+- envoie les rapports sur **Discord** (webhook, pièce jointe `.md`) quand il y a du nouveau, alerte en cas d'échec ;
+- se déploie sur **Kubernetes** (chart Helm) en mode watcher (poll toutes les `POLL_INTERVAL_S` secondes, 1 replica, état sur PVC).
+
+## Layout
+
+```
+agent/
+├── pyproject.toml            # dep path: ../pydantic-ai/pydantic_ai_slim
+├── feeds.yaml                # flux par défaut
+├── Dockerfile                # build depuis la racine cybernews/: docker build -f agent/Dockerfile .
+├── helm/cybernews-agent/     # chart K8s (Deployment watcher, PVC, ConfigMap, Secret)
+├── src/cybernews_agent/
+│   ├── config.py             # settings (env) + feeds.yaml
+│   ├── models.py             # mistral_responses() -> OpenAIResponsesModel sur api.mistral.ai/v1
+│   ├── feeds.py              # fetch/parse RSS, dédup
+│   ├── store.py              # SQLite (items vus, rapports, runs)
+│   ├── report.py             # FeedReport + render_markdown
+│   ├── agent.py              # Agent analyste (tools RSS, output_type=FeedReport)
+│   ├── review.py             # reviewers GLM 5.3 + Deepseek + boucle de correction
+│   ├── discord.py            # webhook Discord
+│   ├── pipeline.py           # run_once / process_feed
+│   ├── watcher.py            # boucle de poll
+│   └── cli.py                # cybernews-agent run|watch
+└── tests/
+```
+
+## Usage local
+
+```bash
+cd agent
+uv sync --group dev
+cp .env.example .env   # renseigner MISTRAL_API_KEY, DISCORD_WEBHOOK_URL
+uv run pytest -v        # tests (aucun appel réseau réel)
+cybernews-agent run                      # one-shot, tous les flux
+cybernews-agent run --feed cert-fr       # un seul flux
+cybernews-agent watch                    # boucle (mode pod K8s)
+cybernews-agent watch --max-cycles 1     # test
+```
+
+Rapports : `reports/<flux>/<YYYY-MM-DD>.md` + `.json` (inclut les avis des reviewers).
+
+## Kubernetes (Helm)
+
+```bash
+docker build -f agent/Dockerfile -t <REGISTRY>/cybernews-agent:latest .
+docker push <REGISTRY>/cybernews-agent:latest
+
+kubectl create secret generic cybernews-agent-secrets \
+  --from-literal=MISTRAL_API_KEY=... --from-literal=DISCORD_WEBHOOK_URL=...
+
+helm upgrade --install cybernews agent/helm/cybernews-agent \
+  --set image.repository=<REGISTRY>/cybernews-agent
+```
+
+Le Deployment tourne `cybernews-agent watch` : poll des flux toutes les 600s, rapport + Discord uniquement quand un flux a publié du nouveau. État (`state.db`) et rapports sur le PVC `/data`.
+
+## Notes
+
+- Tous les appels LLM passent par la Responses API de Mistral via `OpenAIResponsesModel` + `OpenAIProvider(base_url='https://api.mistral.ai/v1')` (le `MistralModel` bundlé utilise chat completions).
+- Le contenu des flux est traité comme donnée non fiable (anti prompt-injection dans le system prompt ; aucun outil n'exécute le contenu des articles).
+- Secrets uniquement via env/Secret K8s (`.env` gitignoré).

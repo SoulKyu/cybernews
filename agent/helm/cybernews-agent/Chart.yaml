@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cybernews-agent
+description: CTI watcher agent (pydantic-ai + Mistral Responses API) — polls RSS feeds, produces reviewed reports, posts them to Discord.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,49 @@
+image:
+  repository: REGISTRY/cybernews-agent
+  tag: latest
+  pullPolicy: IfNotPresent
+
+pollIntervalS: 600
+
+analystModel: mistral-large-latest
+reviewerModels: zai-glm-5-3,deepseek-v4-1-flash-1017
+fallbackModel: ""
+maxItemsPerFeed: 20
+
+feeds:
+  - name: cert-fr
+    url: https://www.cert.ssi.gouv.fr/feed/
+    category: alertes
+  - name: cisa-kev
+    url: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+    category: catalogue
+  - name: hackernews
+    url: https://thehackernews.com/feeds/posts/default
+    category: news
+  - name: bleepingcomputer
+    url: https://www.bleepingcomputer.com/feed/
+    category: news
+
+secret:
+  create: false  # secret.yaml template renders only if true; prefer out-of-band creation
+  # create the secret out-of-band (do not commit real values), e.g.:
+  # kubectl create secret generic cybernews-agent-secrets \
+  #   --from-literal=MISTRAL_API_KEY=... --from-literal=DISCORD_WEBHOOK_URL=...
+  name: cybernews-agent-secrets
+  keys:
+    mistralApiKey: MISTRAL_API_KEY
+    discordWebhookUrl: DISCORD_WEBHOOK_URL
+
+persistence:
+  size: 1Gi
+  storageClass: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+replicas: 1
