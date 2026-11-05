@@ -19,10 +19,27 @@ _EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[a-z]{2,}$', re.IGNORECASE)
 _CVE_RE = re.compile(r'^CVE-\d{4}-\d+$', re.IGNORECASE)
 
 
+# type interne -> propriété STIX 2.1 valide dans un pattern d'indicator
+_STIX_PROP = {
+    'ipv4-addr': 'ipv4-addr:value',
+    'ipv6-addr': 'ipv6-addr:value',
+    'domain-name': 'domain-name:value',
+    'url': 'url:value',
+    'email-addr': 'email-addr:value',
+    'md5': "file:hashes.MD5",
+    'sha1': "file:hashes.SHA-1",
+    'sha256': "file:hashes.SHA-256",
+}
+
+_STIX_ESCAPE = str.maketrans({'\\': '\\\\', "'": "\\'"})
+
+
 def ioc_type(value: str) -> str | None:
+    """Classifie un IoC brut. Retourne la clé interne ('ipv4-addr', 'md5', ...) ou None. Les CVE ne sont
+    pas des IoC : elles vont dans les objets vulnerability."""
     v = value.strip().strip('`')
     if _CVE_RE.match(v):
-        return 'cve'
+        return None
     if _IPV4_RE.match(v):
         return 'ipv4-addr'
     if _IPV6_RE.match(v):
@@ -30,11 +47,11 @@ def ioc_type(value: str) -> str | None:
     if _URL_RE.match(v):
         return 'url'
     if _MD5_RE.match(v):
-        return 'file:hashes.md5'
+        return 'md5'
     if _SHA1_RE.match(v):
-        return 'file:hashes.sha1'
+        return 'sha1'
     if _SHA256_RE.match(v):
-        return 'file:hashes.sha256'
+        return 'sha256'
     if _EMAIL_RE.match(v):
         return 'email-addr'
     if _DOMAIN_RE.match(v):
@@ -83,9 +100,9 @@ def build_stix_bundle(report: FeedReport, kev: dict[str, dict] | None = None) ->
         objects.append(vuln)
     for raw in report.attacker_perspective.iocs:
         t = ioc_type(raw)
-        if not t:
-            continue
-        pattern = f"[{t} = '{raw.strip().strip(chr(96))}']" if not t.startswith('file:') else f"[file:hashes.'{t.split('.')[1]}' = '{raw.strip().strip(chr(96))}']"
+        if not t or t not in _STIX_PROP:
+            continue  # CVE et junk exclus : les CVE sont des objets vulnerability
+        value = raw.strip().strip('`').translate(_STIX_ESCAPE)
         objects.append({
             'type': 'indicator',
             'spec_version': '2.1',
@@ -93,7 +110,7 @@ def build_stix_bundle(report: FeedReport, kev: dict[str, dict] | None = None) ->
             'created': _now(),
             'modified': _now(),
             'name': f'IoC ({t}) {raw[:60]}',
-            'pattern': pattern,
+            'pattern': f"[{_STIX_PROP[t]} = '{value}']",
             'pattern_type': 'stix',
             'valid_from': _now(),
         })

@@ -165,6 +165,18 @@ def render_markdown(report: FeedReport) -> str:
     lines += [f'- {md_escape(d)}' for d in report.detection] or ['- Aucune règle proposée', '']
     lines += ['', '## Sources', '']
     lines += [f'- <{safe_url(s)}>' for s in report.sources] or ['- Aucune', '']
+    if report.changes:  # FR-E
+        lines += ['', '## Δ vs rapport précédent', '']
+        icons = {'new': '🆕', 'updated': '🔄', 'escalated': '⬆️', 'resolved': '✅'}
+        for c in report.changes[:20]:
+            lines.append(f'- {icons.get(c.kind, "•")} **{c.kind.upper()}** — {md_escape(c.title)}'
+                         + (f' ({md_escape(c.detail)})' if c.detail else ''))
+        lines.append('')
+    if report.digest:  # FR-B
+        lines += ['', '## 🧾 Digest (score faible)', '']
+        for d in report.digest[:15]:
+            lines.append(f'- {md_escape(d.title)} (score {d.score})')
+        lines.append('')
     if report.reviews:
         lines += ['', '## Avis des reviewers', '']
         for r in report.reviews:

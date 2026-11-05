@@ -54,13 +54,13 @@ CREATE TABLE IF NOT EXISTS feed_state (
 );
 CREATE TABLE IF NOT EXISTS report_items (
     report_id INTEGER NOT NULL,
-    cve TEXT,
+    kind TEXT NOT NULL,          -- 'vuln' | 'item'
+    key TEXT NOT NULL,           -- cve id (vuln) ou link (item)
     title TEXT NOT NULL,
-    link TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'unknown',
     exploited_in_wild INTEGER NOT NULL DEFAULT 0,
     score REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (report_id, link)
+    PRIMARY KEY (report_id, kind, key)
 );
 """
 
@@ -70,6 +70,15 @@ class Store:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(db_path))
         self._db.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        # report_items v1 avait PK (report_id, link) → collapsait les vulnérabilités entre elles
+        cols = [r[1] for r in self._db.execute('PRAGMA table_info(report_items)').fetchall()]
+        if cols and 'kind' not in cols:
+            self._db.execute('DROP TABLE report_items')
+            self._db.executescript(_SCHEMA)
+            self._db.commit()
 
     def is_seen(self, feed: str, item_hash: str) -> bool:
         row = self._db.execute(
@@ -135,6 +144,7 @@ class Store:
 
     def kev_set(self, entries: dict[str, dict]) -> None:
         now = datetime.now().astimezone().isoformat()
+        self._db.execute('DELETE FROM kev_cache')  # prune les CVE retirées du catalogue
         self._db.executemany(
             'INSERT INTO kev_cache (cve, data, fetched_at) VALUES (?, ?, ?) '
             'ON CONFLICT(cve) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at',
@@ -142,9 +152,18 @@ class Store:
         )
         self._db.commit()
 
-    def epss_get(self, cve: str) -> float | None:
-        row = self._db.execute('SELECT score FROM epss_cache WHERE cve = ?', (cve,)).fetchone()
-        return row[0] if row else None
+    def epss_get(self, cve: str, ttl_s: int = 86400) -> float | None:
+        row = self._db.execute(
+            'SELECT score, fetched_at FROM epss_cache WHERE cve = ?', (cve,)
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            if datetime.now().astimezone() - datetime.fromisoformat(row[1]) > timedelta(seconds=ttl_s):
+                return None  # cache expiré
+        except ValueError:
+            return None
+        return row[0]
 
     def epss_set(self, cve: str, score: float) -> None:
         self._db.execute(
@@ -183,10 +202,10 @@ class Store:
 
     def save_report_items(self, report_id: int, items: list[dict]) -> None:
         self._db.executemany(
-            'INSERT OR REPLACE INTO report_items (report_id, cve, title, link, severity, exploited_in_wild, score) '
+            'INSERT OR REPLACE INTO report_items (report_id, kind, key, title, severity, exploited_in_wild, score) '
             'VALUES (?, ?, ?, ?, ?, ?, ?)',
             [
-                (report_id, it.get('cve'), it['title'], it['link'], it.get('severity', 'unknown'),
+                (report_id, it['kind'], it['key'], it['title'], it.get('severity', 'unknown'),
                  int(bool(it.get('exploited_in_wild'))), it.get('score', 0.0))
                 for it in items
             ],
@@ -204,13 +223,14 @@ class Store:
         if report_id is None:
             return []
         rows = self._db.execute(
-            'SELECT ri.cve, ri.title, ri.link, ri.severity, ri.exploited_in_wild FROM report_items ri '
+            'SELECT ri.key, ri.title, ri.severity, ri.exploited_in_wild FROM report_items ri '
             'JOIN reports r ON r.id = ri.report_id '
             'WHERE r.feed = ? AND r.id < ? AND r.created_at >= ?',
             (feed, report_id, (datetime.now().astimezone() - timedelta(days=days)).isoformat()),
         ).fetchall()
         return [
-            {'cve': r[0], 'title': r[1], 'link': r[2], 'severity': r[3], 'exploited_in_wild': bool(r[4])}
+            {'cve': r[0] if r[0].upper().startswith('CVE-') else None, 'title': r[1],
+             'link': r[0], 'severity': r[2], 'exploited_in_wild': bool(r[3])}
             for r in rows
         ]
 

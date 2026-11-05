@@ -23,11 +23,17 @@ jobs:
           # sortie résumée en annotations (lisibles via l'API sans accès aux logs bruts)
           tail -n 25 /tmp/pytest.out | while IFS= read -r l; do echo "::notice::$l"; done
           exit $rc
-      - name: helm lint + template (FR-H)
+      - uses: azure/setup-helm@v4
+      - name: helm lint + template + secret guard (FR-H)
         run: |
           helm lint agent/helm/cybernews-agent
           helm template agent/helm/cybernews-agent > /dev/null
-          helm template agent/helm/cybernews-agent --set secret.create=true 2>&1 | grep -q "required" && echo "secret required guard OK" || true
+          helm template agent/helm/cybernews-agent --set metrics.enabled=false > /dev/null  # probes désactivées proprement
+          # le garde-fou secret doit ÉCHOUER sans valeurs : si le template réussit, c'est un bug
+          if helm template agent/helm/cybernews-agent --set secret.create=true > /dev/null 2>&1; then
+            echo "::error::secret.create=true sans valeurs doit échouer (required)"
+            exit 1
+          fi
   image:
     needs: test
     runs-on: ubuntu-latest

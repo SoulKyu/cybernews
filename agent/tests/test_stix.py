@@ -10,11 +10,11 @@ def test_ioc_type_classification():
     assert ioc_type('2001:db8::1') == 'ipv6-addr'
     assert ioc_type('evil.example.com') == 'domain-name'
     assert ioc_type('https://evil.example/x') == 'url'
-    assert ioc_type('d41d8cd98f00b204e9800998ecf8427e') == 'file:hashes.md5'
-    assert ioc_type('a' * 64) == 'file:hashes.sha256'
-    assert ioc_type('a' * 40) == 'file:hashes.sha1'
+    assert ioc_type('d41d8cd98f00b204e9800998ecf8427e') == 'md5'
+    assert ioc_type('a' * 64) == 'sha256'
+    assert ioc_type('a' * 40) == 'sha1'
     assert ioc_type('admin@evil.example') == 'email-addr'
-    assert ioc_type('CVE-2026-1') == 'cve'
+    assert ioc_type('CVE-2026-1') is None  # les CVE vont dans les objets vulnerability, pas des indicators
     assert ioc_type('not an ioc at all !!') is None
     assert ioc_type('`1.2.3.4`') == 'ipv4-addr'  # backticks from markdown stripped
 
@@ -44,12 +44,26 @@ def test_build_stix_bundle():
     assert any('CISA KEV' == r['source_name'] for r in vulns[0]['external_references'])
     assert len(inds) == 3  # junk ioc dropped
     patterns = {o['pattern'] for o in inds}
-    assert "[ipv4-addr = '1.2.3.4']" in patterns
-    assert "[domain-name = 'evil.example.com']" in patterns
-    assert "[url = 'https://evil.example/payload']" in patterns
+    assert "[ipv4-addr:value = '1.2.3.4']" in patterns
+    assert "[domain-name:value = 'evil.example.com']" in patterns
+    assert "[url:value = 'https://evil.example/payload']" in patterns
 
 
 def test_write_stix(tmp_path):
     p = write_stix(make_report(), tmp_path / 'r.stix.json')
     data = json.loads(p.read_text())
     assert data['type'] == 'bundle' and data['objects']
+
+
+def test_stix_pattern_escapes_quotes():
+    from cybernews_agent.stix import ioc_type, build_stix_bundle
+    from cybernews_agent.report import AttackerPerspective
+
+    r = make_report()
+    r.attacker_perspective = AttackerPerspective(
+        attack_chain=[], mitre_attack_ttps=[], prerequisites=[],
+        iocs=["https://evil.example/x?a='1'"],
+    )
+    bundle = build_stix_bundle(r)
+    pat = next(o['pattern'] for o in bundle['objects'] if o['type'] == 'indicator')
+    assert pat == "[url:value = 'https://evil.example/x?a=\\'1\\'']"

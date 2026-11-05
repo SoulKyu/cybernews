@@ -34,7 +34,7 @@ def make_report(changes=None) -> FeedReport:
 
 # ---------- FR-E: delta ----------
 
-def test_compute_changes_new_escalated_resolved():
+def test_compute_changes_new_escalated_no_false_resolved():
     report = make_report()
     previous = [
         {'cve': 'CVE-2026-1', 'title': 'old', 'link': 'https://old', 'severity': 'high', 'exploited_in_wild': False},
@@ -42,8 +42,8 @@ def test_compute_changes_new_escalated_resolved():
     ]
     changes = compute_changes(report, previous)
     kinds = {c.kind for c in changes}
-    assert 'escalated' in kinds       # CVE-2026-1 passée in-the-wild
-    assert 'resolved' in kinds        # CVE-2026-2 plus là
+    assert 'escalated' in kinds            # CVE-2026-1 passée in-the-wild
+    assert 'resolved' not in kinds         # absence du flux ≠ résolu (le RSS fait tourner son contenu)
 
 
 def test_compute_changes_all_new_when_no_previous():
@@ -74,7 +74,7 @@ async def test_run_once_computes_delta_and_writes_stix(tmp_path):
     # rapport précédent avec la même CVE non exploitée
     prev_id = store.save_report('t', '2026-11-04', tmp_path / 'p.md', tmp_path / 'p.json', reviews=[])
     store.save_report_items(prev_id, [
-        {'cve': 'CVE-2026-9999', 'title': 'CVE-2026-9999 announced', 'link': 'https://example.com/a',
+        {'kind': 'vuln', 'key': 'CVE-2026-9999', 'title': 'CVE-2026-9999 announced',
          'severity': 'medium', 'exploited_in_wild': False, 'score': 0}
     ])
     store.close()
@@ -106,15 +106,30 @@ async def test_run_once_computes_delta_and_writes_stix(tmp_path):
 def test_metrics_server_healthz_and_metrics():
     from cybernews_agent import metrics as M
 
-    M.start_metrics_server(18099)
+    M.set_poll_interval(600)  # seuil dead-man explicite (d'autres tests peuvent l'avoir remis à 0)
+    M.start_metrics_server(0)  # port 0 = port libre choisi par l'OS
     time.sleep(0.2)
-    with urllib.request.urlopen('http://127.0.0.1:18099/healthz', timeout=3) as r:
+    port = M._servers[0].server_address[1]  # port 0 -> port réellement bindé
+    base = f'http://127.0.0.1:{port}'
+    with urllib.request.urlopen(f'{base}/livez', timeout=3) as r:
         assert r.status == 200
+    M.heartbeat()
+    with urllib.request.urlopen(f'{base}/healthz', timeout=3) as r:
+        assert r.status == 200  # heartbeat frais → 200
     M.CYCLES.labels('ok').inc()
-    with urllib.request.urlopen('http://127.0.0.1:18099/metrics', timeout=3) as r:
+    with urllib.request.urlopen(f'{base}/metrics', timeout=3) as r:
         body = r.read().decode()
     assert 'cybernews_cycles_total' in body
-    M.start_metrics_server(18099)  # idempotent
+    # heartbeat périmé → 503 (dead-man switch)
+    M.set_poll_interval(0.01)
+    time.sleep(0.05)
+    try:
+        urllib.request.urlopen(f'{base}/healthz', timeout=3)
+        raise AssertionError('healthz aurait dû renvoyer 503')
+    except urllib.error.HTTPError as e:
+        assert e.code == 503
+    finally:
+        M.set_poll_interval(600)
 
 
 # ---------- FR-H: golden files ----------
@@ -123,17 +138,20 @@ GOLDEN = Path(__file__).parent / 'golden'
 
 
 def test_golden_markdown_and_embed():
+    import os
+
     GOLDEN.mkdir(exist_ok=True)
     report = make_report([Change(kind='new', title='CVE-2026-1', cve='CVE-2026-1')])
     md = render_markdown(report)
     embed = json.dumps(build_report_embed(report), ensure_ascii=False, sort_keys=True)
     md_golden = GOLDEN / 'report.md'
     embed_golden = GOLDEN / 'report.embed.json'
-    if not md_golden.exists():  # première génération
+    if os.environ.get('REGEN_GOLDEN') == '1':
         md_golden.write_text(md)
         embed_golden.write_text(embed)
-    assert md == md_golden.read_text(), 'render_markdown a changé — regénère tests/golden/ si voulu'
-    assert embed == embed_golden.read_text(), 'build_report_embed a changé — regénère tests/golden/ si voulu'
+    assert md_golden.exists() and embed_golden.exists(), 'goldens manquants — lance REGEN_GOLDEN=1 uv run pytest'
+    assert md == md_golden.read_text(), 'render_markdown a changé — REGEN_GOLDEN=1 pour régénérer'
+    assert embed == embed_golden.read_text(), 'build_report_embed a changé — REGEN_GOLDEN=1 pour régénérer'
 
 
 # ---------- FR-H: failure-injection ----------

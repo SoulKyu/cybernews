@@ -18,6 +18,13 @@ DISCORD_FAILURES = Counter('cybernews_discord_delivery_failures_total', 'Échecs
 HEARTBEAT = Gauge('cybernews_watcher_heartbeat_timestamp', 'Dernier cycle terminé (unix)')
 
 _servers: dict[int, ThreadingHTTPServer] = {}
+_servers_lock = threading.Lock()
+_poll_interval_s = 600.0  # défini par le watcher — /healthz devient 503 si le heartbeat vieillit
+
+
+def set_poll_interval(seconds: float) -> None:
+    global _poll_interval_s
+    _poll_interval_s = seconds
 
 
 def heartbeat() -> None:
@@ -26,18 +33,21 @@ def heartbeat() -> None:
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
-        if self.path == '/healthz':
-            body = b'ok\n'
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/plain')
+        if self.path == '/livez':
+            code, body, ctype = 200, b'ok\n', 'text/plain'  # liveness process : toujours vivant
+        elif self.path == '/healthz':
+            # dead-man switch : 503 si le watcher n'a pas tourné depuis ~3x la cadence de poll
+            age = time.time() - HEARTBEAT._value.get() if hasattr(HEARTBEAT, '_value') else 0
+            if age > 3 * _poll_interval_s:
+                code, body, ctype = 503, f'stale heartbeat ({age:.0f}s)\n'.encode(), 'text/plain'
+            else:
+                code, body, ctype = 200, b'ok\n', 'text/plain'
         elif self.path == '/metrics':
-            body = generate_latest()
-            self.send_response(200)
-            self.send_header('Content-Type', CONTENT_TYPE_LATEST)
+            code, body, ctype = 200, generate_latest(), CONTENT_TYPE_LATEST
         else:
-            body = b'not found\n'
-            self.send_response(404)
-            self.send_header('Content-Type', 'text/plain')
+            code, body, ctype = 404, b'not found\n', 'text/plain'
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -47,10 +57,16 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def start_metrics_server(port: int) -> None:
-    """Démarre le serveur HTTP /metrics + /healthz en thread daemon. Idempotent par port."""
-    if port in _servers:
-        return
-    server = ThreadingHTTPServer(('0.0.0.0', port), _Handler)
-    _servers[port] = server
-    threading.Thread(target=server.serve_forever, daemon=True, name=f'metrics-http-{port}').start()
-    log.info('metrics/healthz server on :%d', port)
+    """Démarre le serveur HTTP /metrics + /healthz + /livez en thread daemon. Idempotent par port,
+    et un port occupé ne tue pas le watcher (on loggue et on continue sans métriques)."""
+    with _servers_lock:
+        if port in _servers:
+            return
+        try:
+            server = ThreadingHTTPServer(('0.0.0.0', port), _Handler)
+        except OSError as e:
+            log.error('metrics server port %d indisponible: %s — on continue sans /metrics', port, e)
+            return
+        _servers[port] = server
+        threading.Thread(target=server.serve_forever, daemon=True, name=f'metrics-http-{port}').start()
+        log.info('metrics/healthz server on :%d', port)

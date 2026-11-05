@@ -59,3 +59,8 @@
 ## Sources
 
 - Aucune
+
+
+## Δ vs rapport précédent
+
+- 🆕 **NEW** — CVE-2026-1

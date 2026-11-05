@@ -322,10 +322,13 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
     return False
 
 
-async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient) -> bool:
+async def notify_reports(
+    webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient
+) -> list[bool]:
     """One rich embed message per feed report (no file attachments). Never raises; one bad
-    report must not abort the others. Returns True only if every report was delivered (2xx)."""
-    all_ok = True
+    report must not abort the others. Returns one bool per report (True = delivered 2xx),
+    so the caller can mark seen per feed instead of all-or-nothing."""
+    results: list[bool] = []
     for report in reports:
         try:
             payload: dict = {
@@ -335,12 +338,11 @@ async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client:
             components = build_link_buttons(report)
             if components:
                 payload['components'] = components
-            ok = await _post_with_retry(webhook_url, client=client, payload=payload)
-            all_ok = all_ok and ok
+            results.append(await _post_with_retry(webhook_url, client=client, payload=payload))
         except Exception:
-            all_ok = False
+            results.append(False)
             log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)
-    return all_ok
+    return results
 
 
 async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> bool:

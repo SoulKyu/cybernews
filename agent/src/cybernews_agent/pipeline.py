@@ -6,18 +6,19 @@ import httpx
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 
+from . import metrics as M
 from .agent import AnalystDeps, allowed_hosts_for, analyze_feed
 from .config import FeedConfig, Settings, load_feeds
 from .discord import notify_error, notify_reports
-from .enrich import ensure_kev_fresh, enrich_report, epss_score, extract_cves
+from .enrich import ensure_kev_fresh, enrich_report, epss_scores, extract_cves
 from .feeds import item_hash, new_items
-from . import metrics as M
 from .models import mistral_responses
 from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .triage import dedup_key, rank, score_item
+from .triage import dedup_key, normalize_title, rank, score_item
+import hashlib
 
 log = logging.getLogger('cybernews.pipeline')
 
@@ -34,36 +35,36 @@ def build_models(settings: Settings) -> dict[str, Model]:
 
 
 def compute_changes(report: FeedReport, previous: list[dict]) -> list[Change]:
-    """FR-E: delta vs rapports précédents du même flux (new / updated / escalated / resolved)."""
-    prev_by_cve = {p['cve']: p for p in previous if p.get('cve')}
-    prev_by_link = {p['link']: p for p in previous}
+    """FR-E: delta vs rapports précédents du même flux.
+
+    new / updated / escalated uniquement — l'absence d'un item dans le flux courant ne veut pas dire
+    "résolu" (les flux RSS font tourner leur contenu), donc pas de 'resolved' ici.
+    """
+    prev_by_key = {('cve:' + p['cve'].upper()) if p.get('cve') else ('link:' + p['link']): p for p in previous}
     changes: list[Change] = []
-    seen_keys: set[str] = set()
+    seen: set[str] = set()
     for v in report.vulnerabilities:
-        cve = v.identifier.upper()
-        prev = prev_by_cve.get(cve)
+        cves = extract_cves(v.identifier)
+        key = 'cve:' + cves[0].upper() if cves else 'link:' + (report.sources[0] if report.sources else v.identifier)
+        prev = prev_by_key.get(key)
+        seen.add(key)
         if prev is None:
-            changes.append(Change(kind='new', title=v.identifier, cve=cve, detail=v.description[:120]))
-            seen_keys.add('cve:' + cve)
-        else:
-            seen_keys.add('cve:' + cve)
-            if not prev.get('exploited_in_wild') and (v.exploited_in_wild or v.kev_listed):
-                changes.append(Change(kind='escalated', title=v.identifier, cve=cve,
-                                      detail='passée in-the-wild / listée KEV depuis le précédent rapport'))
-            elif prev.get('severity') != v.severity:
-                changes.append(Change(kind='updated', title=v.identifier, cve=cve,
-                                      detail=f"sévérité {prev.get('severity')} → {v.severity}"))
+            changes.append(Change(kind='new', title=v.identifier, cve=cves[0] if cves else None, detail=v.description[:120]))
+        elif not prev.get('exploited_in_wild') and (v.exploited_in_wild or v.kev_listed):
+            changes.append(Change(kind='escalated', title=v.identifier, cve=cves[0] if cves else None,
+                                  detail='passée in-the-wild / listée KEV depuis le précédent rapport'))
+        elif prev.get('severity') != v.severity:
+            changes.append(Change(kind='updated', title=v.identifier, cve=cves[0] if cves else None,
+                                  detail=f"sévérité {prev.get('severity')} → {v.severity}"))
     for it in report.items:
-        key = 'link:' + it.link
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-    for p in previous:
-        key = ('cve:' + p['cve']) if p.get('cve') else ('link:' + p['link'])
-        if key not in seen_keys:
-            changes.append(Change(kind='resolved', title=p['title'], cve=p.get('cve'),
-                                  detail='plus présent dans le flux'))
+        seen.add('link:' + it.link)
     return changes
+
+
+def _item_key(title: str, link: str, cves: list[str]) -> str:
+    if cves:
+        return 'cve:' + cves[0].upper()
+    return 'title:' + hashlib.sha256(normalize_title(title or link).encode()).hexdigest()[:16]
 
 
 async def process_feed(
@@ -74,14 +75,14 @@ async def process_feed(
     models: dict[str, Model],
     *,
     kev_set: set[str],
+    epss_map: dict[str, float],
     run_ctx: dict,
-) -> tuple[FeedReport, Path, int, list] | None:
-    """Traite un flux : fetch conditionnel → triage/dédup → analyse → enrichissement → delta → review → fichiers.
+) -> tuple[FeedReport, Path, int, list, str | None, str | None] | None:
+    """Traite un flux. Retourne (report, md_path, tokens, items, etag, last_modified) ou None.
 
-    Ne marque PAS les items comme vus : c'est run_once qui le fait après livraison Discord réussie.
-    Retourne (report, md_path, tokens, items) ou None si rien de nouveau / flux désactivé.
+    L'etag/last_modified ne sont PAS persistés ici : run_once les écrit avec mark_seen, uniquement
+    après livraison Discord réussie — sinon un crash/webhook en panne + 304 = perte de rapport.
     """
-    # FR-D: santé du flux — backoff auto après échecs répétés
     state = store.feed_state(feed.name)
     if state and state.get('disabled_until'):
         try:
@@ -92,100 +93,78 @@ async def process_feed(
             pass
     try:
         result = await new_items(
-            feed,
-            store,
-            client=client,
-            timeout_s=settings.fetch_timeout_s,
-            max_bytes=settings.fetch_max_bytes,
-            limit=settings.max_items_per_feed,
-            state=state,
+            feed, store, client=client,
+            timeout_s=settings.fetch_timeout_s, max_bytes=settings.fetch_max_bytes,
+            limit=settings.candidate_pool_size, state=state,
         )
     except httpx.HTTPError as e:
         failures = (state.get('consecutive_failures', 0) if state else 0) + 1
         backoff_s = min(2 ** failures * settings.poll_interval_s, 24 * 3600)
         store.feed_state_update(
-            feed.name,
-            consecutive_failures=failures,
+            feed.name, consecutive_failures=failures,
             disabled_until=(datetime.now().astimezone() + timedelta(seconds=backoff_s)).isoformat()
             if failures >= 2 else None,
         )
         M.FEED_FAILURES.labels(feed.name).set(failures)
         log.warning('feed %s: fetch failed (%s), failures=%d', feed.name, e, failures)
         raise
-    if result is None:  # 304
-        store.feed_state_update(feed.name, consecutive_failures=0)
+    now = datetime.now().astimezone()
+    if result is None:  # 304 — le flux n'a pas changé
+        store.feed_state_update(feed.name, consecutive_failures=0, last_success=now.isoformat())
+        M.FEED_LAST_SUCCESS.labels(feed.name).set(now.timestamp())
+        M.FEED_FAILURES.labels(feed.name).set(0)
         log.info('feed %s: 304 not modified', feed.name)
         return None
     items, etag, last_modified = result
-    store.feed_state_update(
-        feed.name, etag=etag, last_modified=last_modified,
-        last_success=datetime.now().astimezone().isoformat(), consecutive_failures=0,
-    )
-    M.FEED_LAST_SUCCESS.labels(feed.name).set(datetime.now().astimezone().timestamp())
     if not items:
+        store.feed_state_update(feed.name, etag=etag, last_modified=last_modified,
+                                last_success=now.isoformat(), consecutive_failures=0)
+        M.FEED_LAST_SUCCESS.labels(feed.name).set(now.timestamp())
+        M.FEED_FAILURES.labels(feed.name).set(0)
         return None
     M.ITEMS_NEW.labels(feed.name).inc(len(items))
 
-    # FR-B: scoring + dédup cross-feeds dans ce run
+    # FR-B: scoring pré-LLM (KEV + EPSS batché en amont + mots-clés + récence × poids du flux)
+    all_cves = extract_cves(*[it.title + ' ' + it.summary for it in items])
+    if settings.enrichment_enabled and all_cves:
+        fresh = await epss_scores(client, all_cves, settings, store)
+        epss_map.update(fresh)
     scored = []
     for it in items:
         cves = extract_cves(it.title, it.summary)
-        s = score_item(it, feed, kev_set, {}, cves)
+        s = score_item(it, feed, kev_set, epss_map, cves)
         key = dedup_key(it, cves)
         run_ctx['corroboration'].setdefault(key, set()).add(feed.name)
         scored.append((key, s))
+    # dédup cross-feeds dans ce run : seule la 1re occurrence est analysée
     to_analyze = [s for key, s in scored if key not in run_ctx['seen']]
     for key, _s in scored:
         run_ctx['seen'].add(key)
     ranked = rank(to_analyze)
-    top = ranked[: settings.max_items_per_feed]
-    digest = ranked[settings.max_items_per_feed :]
+    # split par seuil de score, puis cap à max_items_per_feed ; le reste → digest
+    top = [s for s in ranked if s.score >= settings.digest_score_threshold][: settings.max_items_per_feed]
+    digest = [s for s in ranked if s.score < settings.digest_score_threshold or s not in top]
     if not top:
-        log.info('feed %s: %d item(s) déjà vus cross-feeds, rien à analyser', feed.name, len(items))
+        # tout est sous le seuil → on analyse quand même le meilleur item (rien ne doit disparaître)
+        top = ranked[:1]
+        digest = ranked[1:]
+    if not top:
         return None
-    log.info('feed %s: %d new, %d analysés (top score), %d en digest', feed.name, len(items), len(top), len(digest))
+    log.info('feed %s: %d new, %d analysés, %d en digest', feed.name, len(items), len(top), len(digest))
 
-    # FR-E: mémoire — couverture précédente injectée dans le prompt
+    # FR-E: mémoire — couverture précédente dans le prompt
     prev_id = store.last_report_id(feed.name)
     previous = store.previous_items(prev_id, feed.name, settings.memory_days)
     memory = ''
     if previous:
         top_prev = ', '.join(sorted({p['cve'] or p['title'][:40] for p in previous})[:10])
-        memory = (
-            'Contexte — couverture précédente de ce flux (traite-la comme contexte, jamais comme source, '
-            f'ne la répète pas sans re-vérifier) : {top_prev}'
-        )
+        memory = ('Contexte — couverture précédente de ce flux (contexte, jamais source ; ne pas répéter '
+                  f'sans re-vérifier) : {top_prev}')
 
-    draft, tokens = await analyze_feed(
-        feed, [s.item for s in top], models['analyst'], settings, client, memory=memory
-    )
+    top_items = [s.item for s in top]
+    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client, memory=memory)
 
-    # FR-A: enrichissement déterministe post-LLM (KEV fait foi)
-    if settings.enrichment_enabled:
-        all_cves = extract_cves(*[it.title + ' ' + it.summary for it in items], *[v.identifier for v in draft.vulnerabilities])
-        epss_map: dict[str, float] = {}
-        for cve in all_cves:
-            score = await epss_score(client, cve, settings, store)
-            if score is not None:
-                epss_map[cve] = score
-        kev = store.kev_all()
-        enrich_report(draft, kev, epss_map)
-
-    # FR-B: dédup — corroboration par nb de flux + section digest
-    for it in draft.items:
-        cves = extract_cves(it.title, it.summary)
-        key = dedup_key_from_parts(it.title, it.link, cves)
-        it.corroboration = len(run_ctx['corroboration'].get(key, {feed.name}))
-    draft.digest = [
-        FeedItemSummary(title=s.item.title, link=s.item.link, published=s.item.published,
-                        summary=s.item.summary, score=s.score)
-        for s in digest
-    ]
-
-    # FR-E: delta vs précédent
-    draft.changes = compute_changes(draft, previous)
-
-    deps = AnalystDeps(items=[s.item for s in top], settings=settings, client=client, allowed_hosts=allowed_hosts_for([s.item for s in top]))
+    deps = AnalystDeps(items=top_items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(top_items))
     report, _verdicts, review_tokens = await review_and_fix(
         draft, settings,
         analyst_model=models['analyst'],
@@ -193,8 +172,22 @@ async def process_feed(
         analyst_deps=deps,
     )
     tokens += review_tokens
-    report.run_tokens = tokens
     M.LLM_TOKENS.labels(settings.analyst_model).inc(tokens)
+
+    # FR-A/B/E appliqués APRÈS la review (sinon une révision du LLM les écraserait)
+    if settings.enrichment_enabled:
+        kev = store.kev_all()
+        enrich_report(report, kev, epss_map)
+    for it in report.items:
+        cves = extract_cves(it.title, it.summary)
+        it.corroboration = len(run_ctx['corroboration'].get(_item_key(it.title, it.link, cves), {feed.name}))
+    report.digest = [
+        FeedItemSummary(title=s.item.title, link=s.item.link, published=s.item.published,
+                        summary=s.item.summary, score=s.score)
+        for s in digest
+    ]
+    report.changes = compute_changes(report, previous)
+    report.run_tokens = tokens
 
     out_dir = settings.reports_dir / feed.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -205,33 +198,22 @@ async def process_feed(
     md_path.write_text(render_markdown(report))
     json_path.write_text(report.model_dump_json(indent=2))
     if settings.stix_export:
-        write_stix(report, base.with_suffix('.stix.json'))  # FR-J
+        write_stix(report, base.with_suffix('.stix.json'), kev=store.kev_all() if settings.enrichment_enabled else None)
     report_id = store.save_report(feed.name, report.period, md_path, json_path, report.reviews)
     store.save_report_items(
         report_id,
         [
-            {'cve': v.identifier if v.identifier.upper().startswith('CVE-') else None,
-             'title': v.identifier, 'link': (report.sources[0] if report.sources else ''),
+            {'kind': 'vuln', 'key': (extract_cves(v.identifier) or [v.identifier])[0].upper(), 'title': v.identifier,
              'severity': v.severity, 'exploited_in_wild': v.exploited_in_wild, 'score': 0.0}
             for v in report.vulnerabilities
         ]
         + [
-            {'cve': cves[0] if (cves := extract_cves(it.title, it.summary)) else None,
-             'title': it.title, 'link': it.link, 'severity': 'unknown',
+            {'kind': 'item', 'key': it.link, 'title': it.title, 'severity': 'unknown',
              'exploited_in_wild': False, 'score': it.score}
             for it in report.items
         ],
     )
-    return report, md_path, tokens, items
-
-
-def dedup_key_from_parts(title: str, link: str, cves: list[str]) -> str:
-    from .triage import dedup_key as _dk, normalize_title
-    import hashlib
-
-    if cves:
-        return 'cve:' + cves[0].upper()
-    return 'title:' + hashlib.sha256(normalize_title(title or link).encode()).hexdigest()[:16]
+    return report, md_path, tokens, items, etag, last_modified
 
 
 async def run_once(
@@ -242,14 +224,15 @@ async def run_once(
     models: dict[str, Model] | None = None,
     feeds: list[FeedConfig] | None = None,
 ) -> list[tuple[FeedReport, Path]]:
-    """Un passage sur les flux. Les items ne sont marqués vus qu'après livraison Discord réussie
-    (ou si Discord est désactivé) — un webhook en panne ne fait pas perdre de rapport."""
+    """Un passage sur les flux. Items + etag marqués vus UNIQUEMENT après livraison Discord réussie
+    (ou Discord désactivé) — un webhook en panne ne fait ni perdre ni dupliquer de rapport."""
     started = datetime.now().astimezone()
     own_store = store is None
     own_client = client is None
     reports: list[tuple[FeedReport, Path]] = []
     errors: list[str] = []
-    pending: list[tuple[str, list]] = []  # (feed, items) à marquer vus après livraison
+    # (feed, items, etag, last_modified) en attente de livraison
+    pending: list[tuple[str, list, str | None, str | None]] = []
     tokens = 0
     try:
         if store is None:
@@ -259,18 +242,20 @@ async def run_once(
         if models is None:
             models = build_models(settings)
         kev_set: set[str] = set()
+        epss_map: dict[str, float] = {}
         if settings.enrichment_enabled:
             await ensure_kev_fresh(client, settings, store)
             kev_set = set(store.kev_all().keys())
         run_ctx = {'seen': set(), 'corroboration': {}}
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
-                result = await process_feed(feed, settings, store, client, models, kev_set=kev_set, run_ctx=run_ctx)
+                result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,
+                                            epss_map=epss_map, run_ctx=run_ctx)
                 if result is not None:
-                    report, path, feed_tokens, items = result
+                    report, path, feed_tokens, items, etag, lm = result
                     tokens += feed_tokens
                     reports.append((report, path))
-                    pending.append((feed.name, items))
+                    pending.append((feed.name, items, etag, lm))
             except Exception as e:
                 log.exception('feed %s failed', feed.name)
                 errors.append(f'{feed.name}: {type(e).__name__}: {e}')
@@ -281,16 +266,19 @@ async def run_once(
         log.exception('run failed')
         errors.append(f'pipeline: {type(e).__name__}: {e}')
     finally:
-        delivered = True
+        # livraison par flux : on ne marque vu que ce qui a été livré
+        delivery: dict[str, bool] = {feed: True for feed, *_ in pending}
         if settings.discord_enabled and settings.discord_webhook_url:
             try:
                 notify_client = client or httpx.AsyncClient()
                 try:
                     if reports:
-                        delivered = await notify_reports(
+                        results = await notify_reports(
                             settings.discord_webhook_url, [r for r, _p in reports], client=notify_client
                         )
-                        if not delivered:
+                        for (report, _p), ok in zip(reports, results):
+                            delivery[report.feed_name] = delivery.get(report.feed_name, True) and ok
+                        if not all(results):
                             M.DISCORD_FAILURES.inc()
                     if errors:
                         await notify_error(settings.discord_webhook_url, '\n'.join(errors), client=notify_client)
@@ -299,12 +287,17 @@ async def run_once(
                         await notify_client.aclose()
             except Exception:
                 log.exception('discord notification failed')
-                delivered = False
-        # mark seen seulement si livré (ou pas de Discord) → pas de perte de rapport
-        if store is not None and (delivered or not settings.discord_enabled):
-            for feed_name, items in pending:
-                store.mark_seen(feed_name, [item_hash(it) for it in items])
+                for feed, *_ in pending:
+                    delivery[feed] = False
         if store is not None:
+            now = datetime.now().astimezone()
+            for feed_name, items, etag, lm in pending:
+                if delivery.get(feed_name, True) or not settings.discord_enabled:
+                    store.mark_seen(feed_name, [item_hash(it) for it in items])
+                    store.feed_state_update(feed_name, etag=etag, last_modified=lm,
+                                            last_success=now.isoformat(), consecutive_failures=0)
+                    M.FEED_LAST_SUCCESS.labels(feed_name).set(now.timestamp())
+                    M.FEED_FAILURES.labels(feed_name).set(0)
             try:
                 store.record_run(started, ok=not errors, error='\n'.join(errors) or None, tokens=tokens)
             except Exception:

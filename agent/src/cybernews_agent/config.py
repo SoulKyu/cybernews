@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     enrichment_refresh_s: int = 86400
     # FR-B: triage pré-LLM
     digest_score_threshold: float = 30.0  # items sous ce score → section digest, pas d'analyse LLM individuelle
+    candidate_pool_size: int = 50  # nb max d'items candidats par flux avant triage (>= max_items_per_feed)
     # FR-D: observabilité + santé des feeds
     metrics_enabled: bool = True
     metrics_port: int = 8080

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cybernews Agent — Vue d'ensemble</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#58a6ff; --green:#3fb950; --red:#f85149; --orange:#d29922; --purple:#bc8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  header { padding:28px 40px; border-bottom:1px solid var(--border); background:linear-gradient(180deg,#161b22,#0d1117); }
+  header h1 { margin:0 0 6px; font-size:26px; }
+  header p { margin:0; color:var(--dim); }
+  main { max-width:1100px; margin:0 auto; padding:24px 40px 80px; }
+  h2 { margin:36px 0 12px; font-size:20px; border-bottom:1px solid var(--border); padding-bottom:6px; }
+  .badges span { display:inline-block; margin:2px 6px 2px 0; padding:3px 10px; border:1px solid var(--border); border-radius:20px; font-size:12.5px; color:var(--dim); }
+  .badges .ok { color:var(--green); border-color:var(--green); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px 18px; }
+  .card h3 { margin:0 0 8px; font-size:15.5px; }
+  .card p, .card li { color:#c9d1d9; font-size:13.5px; }
+  .card ul { margin:6px 0 0; padding-left:18px; }
+  code, pre { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.5px; }
+  code { background:#21262d; padding:1px 6px; border-radius:5px; color:#79c0ff; }
+  pre { background:#0a0e14; border:1px solid var(--border); border-radius:8px; padding:12px 14px; overflow-x:auto; }
+  .flow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:14px 0; }
+  .node { background:var(--panel); border:1px solid var(--accent); color:var(--fg); border-radius:8px; padding:8px 12px; font-size:13px; }
+  .node.warn { border-color:var(--orange); }
+  .node.ok { border-color:var(--green); }
+  .arrow { color:var(--dim); }
+  table { border-collapse:collapse; width:100%; font-size:13.5px; }
+  th, td { border:1px solid var(--border); padding:7px 10px; text-align:left; vertical-align:top; }
+  th { background:#21262d; }
+  td.p0 { color:var(--red); font-weight:600; }
+  td.p1 { color:var(--orange); font-weight:600; }
+  td.p2 { color:var(--dim); }
+  .embed-mock { background:#2b2d42; border-left:4px solid var(--red); border-radius:6px; padding:12px 16px; max-width:560px; font-size:13.5px; }
+  .embed-mock .author { color:#9aa0b5; font-size:12px; font-weight:600; }
+  .embed-mock h4 { margin:4px 0; font-size:15px; color:#fff; }
+  .embed-mock table { width:auto; margin:8px 0; font-size:12.5px; }
+  .embed-mock th, .embed-mock td { border:none; padding:2px 10px 2px 0; color:#d5d7e5; font-family:ui-monospace,monospace; }
+  .embed-mock .field { margin-top:8px; }
+  .embed-mock .fname { color:#fff; font-weight:600; font-size:13px; }
+  .embed-mock .fval { color:#c9cbe0; white-space:pre-wrap; }
+  .embed-mock .footer { color:#9aa0b5; font-size:11.5px; margin-top:10px; border-top:1px solid #44465e; padding-top:6px; }
+  .embed-mock a { color:#7aa2ff; }
+  .btn { display:inline-block; background:#313452; color:#cdd2ff; border:1px solid #4a4e7a; border-radius:6px; padding:3px 12px; font-size:12.5px; margin:2px 4px 0 0; text-decoration:none; }
+  .small { color:var(--dim); font-size:12.5px; }
+  .commits { columns:2; font-size:12.5px; color:var(--dim); }
+  .commits div { break-inside:avoid; margin-bottom:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛡️ Cybernews Agent</h1>
+  <p>Veille CTI automatisée — pydantic-ai + Responses API Mistral, rapports revus par GLM 5.3 &amp; Deepseek, livrés en embeds Discord riches, déployé sur Kubernetes (Helm).</p>
+  <div class="badges">
+    <span class="ok">82 tests ✅</span><span class="ok">CI image ghcr.io ✅</span><span>repo: SoulKyu/cybernews (private)</span><span>branche: main</span><span>42 commits</span>
+  </div>
+</header>
+<main>
+
+<h2>🔁 Pipeline</h2>
+<div class="flow">
+  <span class="node">Flux RSS (feeds.yaml)</span><span class="arrow">→</span>
+  <span class="node">Dédup SQLite (hash guid/link)</span><span class="arrow">→</span>
+  <span class="node">Agent analyste<br><small>mistral-large-latest · POST /v1/responses</small></span><span class="arrow">→</span>
+  <span class="node ok">Revue zai-glm-5-3</span><span class="arrow">→</span>
+  <span class="node ok">Revue deepseek-v4-1-flash-1017</span><span class="arrow">→</span>
+  <span class="node">boucle correction ≤3</span><span class="arrow">→</span>
+  <span class="node">rapports .md/.json (PVC)</span><span class="arrow">→</span>
+  <span class="node warn">Discord embed riche</span>
+</div>
+<p class="small">Déclenchement « event-like » : watcher poll toutes les 600 s (10 min) + dédup → un rapport part <b>uniquement quand un flux publie du nouveau</b>. Sans nouveauté : silence. Échec : alerte embed rouge. <code>cybernews-agent canary</code> valide le webhook.</p>
+
+<h2>🧠 Ce que produit le rapport (par flux)</h2>
+<div class="grid">
+  <div class="card">
+    <h3>Contenu</h3>
+    <ul>
+      <li>Synthèse + items analysés</li>
+      <li>Vulnérabilités (CVE, sévérité, CVSS, in-the-wild)</li>
+      <li><b>Perspective attaquant</b> : chaîne d'attaque, TTP MITRE ATT&amp;CK, prérequis, IoC — niveau TTP, orienté défense, sans payload opérationnel</li>
+      <li>Mitigations + règles de détection (Sigma/YARA)</li>
+      <li>Verdicts des 2 reviewers + coût en tokens</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Modèle LLM</h3>
+    <p>Tous les appels passent par la <b>Responses API de Mistral</b> : <code>OpenAIResponsesModel</code> + <code>OpenAIProvider(base_url="https://api.mistral.ai/v1")</code> → <code>POST /v1/responses</code>. <code>LLM_BASE_URL</code> configurable (passerelle IA).</p>
+    <p>Sortie typée end-to-end : <code>output_type=FeedReport</code> (pydantic), tools RSS <code>list_new_items</code> / <code>fetch_article</code> (allowlist d'hôtes anti-SSRF, no redirects, troncature).</p>
+  </div>
+</div>
+
+<h2>💬 Aperçu du rendu Discord (embed)</h2>
+<div class="embed-mock">
+  <div class="author">Veille CTI — cert-fr</div>
+  <h4>Rapport du 2026-11-05</h4>
+  <b>2 item(s) analysé(s) — 1 vulnérabilité(s)</b><br>
+  Sévérité max : <b>critical</b> — La plus sévère : <b>CVE-2026-1</b> (CVSS 9.8) ⚠️ exploitée dans la nature
+  <div class="field">
+    <div class="fname">🚨 Vulnérabilités</div>
+    <div class="fval">```
+| Identifiant  | Sévérité | CVSS | In-the-wild |
+| CVE-2026-1   | critical | 9.8  | oui ⚠️      |
+```</div>
+  </div>
+  <div class="field">
+    <div class="fname">🔗 Liens importants</div>
+    <div class="fval">- <a href="#">CVE-2026-1 détaillée</a> · - <a href="#">Item 2</a></div>
+  </div>
+  <div class="field">
+    <div class="fname">🎯 Chaîne d'attaque</div>
+    <div class="fval">1. recon OSINT
+2. scan ports exposés
+3. exploitation CVE-2026-1 (T1190) …</div>
+  </div>
+  <div>
+    <a class="btn" href="#">CVE-2026-1 détaillée</a><a class="btn" href="#">Item 2</a>
+  </div>
+  <div class="footer">cybernews-agent • période 2026-11-05 • 856 tokens • reviewers : ✅ zai-glm-5-3 ✅ deepseek-v4-1-flash-1017</div>
+</div>
+<p class="small">Limites Discord respectées : champs ≤1024 unités UTF-16 (chunking lossless), ≤25 champs, budget total 6000 unités, tableaux en blocs de code monospace, liens masqués nettoyés (safe_url), <code>allowed_mentions:{parse:[]}</code>, boutons lien via <code>with_components=true</code>.</p>
+
+<h2>☸️ Déploiement Kubernetes (Helm)</h2>
+<div class="grid">
+  <div class="card">
+    <h3>Chart <code>agent/helm/cybernews-agent</code></h3>
+    <ul>
+      <li>Deployment watcher 1 replica, <code>strategy: Recreate</code> (PVC RWO)</li>
+      <li>securityContext : runAsNonRoot 1000, fsGroup 1000, seccomp RuntimeDefault, drop ALL, readOnlyRootFilesystem</li>
+      <li>PVC <code>/data</code> (state.db + reports), ConfigMap feeds, Secret (MISTRAL_API_KEY, DISCORD_WEBHOOK_URL)</li>
+      <li><code>automountServiceAccountToken: false</code></li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>Image & CI</h3>
+    <ul>
+      <li>Dockerfile depuis PyPI épinglé (<code>uv sync --no-sources</code>), non-root, <code>ENTRYPOINT cybernews-agent</code></li>
+      <li>Workflow <code>.github/workflows/image.yml</code> : pytest + build/push <b>ghcr.io</b> — runs green</li>
+      <li>Local : path dep sur le checkout <code>pydantic-ai/</code> ; clone frais : <code>uv sync --no-sources --group dev</code></li>
+    </ul>
+  </div>
+</div>
+
+<h2>🗺️ Roadmap — Feature Requests (Deepseek + GLM 5.3 + Mistral Large 4)</h2>
+<table>
+  <tr><th>FR</th><th>Titre</th><th>Priorité</th><th>Effort</th></tr>
+  <tr><td>FR-A</td><td>Enrichissement déterministe CVE (CISA KEV + NVD/EPSS, cache SQLite, KEV fait foi sur severity/cvss/exploited_in_wild)</td><td class="p0">P0</td><td>M</td></tr>
+  <tr><td>FR-B</td><td>Triage pré-LLM + ranking (KEV&gt;CVSS&gt;date) + dédup cross-feeds (1 CVE = 1 rapport fusionné)</td><td class="p0">P0</td><td>M</td></tr>
+  <tr><td>FR-C</td><td>Budget tokens dur + timeout appel LLM + gating review par sévérité + reviewers avec sources</td><td class="p0">P0</td><td>S-M</td></tr>
+  <tr><td>FR-D</td><td>Observabilité : /metrics Prometheus, santé feeds (ETag/304, backoff, alerte flux mort), probes</td><td class="p1">P1</td><td>M</td></tr>
+  <tr><td>FR-E</td><td>Mémoire/continuité : delta new/updated/escalated, tags Discord, threads</td><td class="p1">P1</td><td>M</td></tr>
+  <tr><td>FR-F</td><td>Delivery : outbox retry (mark_seen après succès), routage sévérité, digest, multi-canal Slack/Teams/email</td><td class="p1">P1</td><td>M</td></tr>
+  <tr><td>FR-G</td><td>Sécurité : garde-fou fuite clé API (allowlist LLM_BASE_URL), NetworkPolicy, scan image CI, digest pin</td><td class="p1">P1</td><td>S</td></tr>
+  <tr><td>FR-H</td><td>Qualité : eval harness, golden files, failure-injection, CI helm lint + docker build</td><td class="p1">P1</td><td>S-M</td></tr>
+  <tr><td>FR-I</td><td>Ops K8s : backup state.db (CronJob), rétention rapports, refus secret placeholder, option CronJob</td><td class="p1">P1</td><td>S-M</td></tr>
+  <tr><td>FR-J</td><td>Export STIX 2.1 / IoC typés / MISP</td><td class="p2">P2</td><td>M</td></tr>
+  <tr><td>FR-K</td><td>API read-only + UI minimale (dernier — scope creep signalé par les 3 modèles)</td><td class="p2">P2</td><td>L</td></tr>
+</table>
+<p class="small">Ordre conseillé : FR-C → FR-A → FR-B → FR-H → FR-D → FR-E → FR-F → FR-G/I → FR-J → FR-K. Doc complet : <code>docs/superpowers/specs/2026-11-06-cybernews-feature-requests.md</code></p>
+
+<h2>🔍 Process qualité</h2>
+<div class="card">
+  <ul>
+    <li>Workflow superpowers : brainstorming → spec (<code>docs/superpowers/specs/</code>) → plan (<code>docs/superpowers/plans/</code>) → TDD → reviews</li>
+    <li>Chaque feature passe par des <b>reviews de GLM 5.3 (<code>mistral/zai-glm-5-3</code>) et Deepseek (<code>mistral/deepseek-v4-1-flash-1017</code>) via Mistral</b> — 4 rounds sur ce projet (build cassé, SSRF, limites Discord, fuites de secrets… tous corrigés et testés)</li>
+    <li>Tests 100 % mockés (TestModel pydantic-ai, respx, httpx2 MockTransport pour le contrat <code>/v1/responses</code>)</li>
+  </ul>
+</div>
+
+<h2>📜 Commits récents</h2>
+<div class="commits">
+<div>ff401e9 docs: consolidated feature requests (3 modèles)</div>
+<div>48e7267 fix: tables code-block UTF-16 + hard-split</div>
+<div>a3fb88b feat: embeds Discord — tableaux + liens cliquables</div>
+<div>06d25ee fix: canary CLI, anti-fuite token logs, exit codes</div>
+<div>4fa165b feat: cybernews-agent canary (test webhook)</div>
+<div>c67a06a fix: safe_url liens, labels UTF-16</div>
+<div>e53503f fix: budget 6000 unités, md_escape, isolation rapports, budget 429, UTF-16</div>
+<div>a475f98 feat: rapports Discord en embeds riches (plus de .md joints)</div>
+<div>2d69b93 fix(cli): shadowing watch (#2)</div>
+<div>a842979 feat: LLM_BASE_URL + CI ghcr.io (#1)</div>
+</div>
+<p class="small">Généré le 2026-11-06 — page statique autonome, aucun tracker.</p>
+
+</main>
+</body>
+</html>

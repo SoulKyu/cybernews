@@ -19,6 +19,7 @@ async def watch(settings: Settings, *, max_cycles: int | None = None) -> None:
     from . import metrics as M
 
     if settings.metrics_enabled:
+        M.set_poll_interval(settings.poll_interval_s)
         M.start_metrics_server(settings.metrics_port)
     cycle = 0
     while max_cycles is None or cycle < max_cycles:
