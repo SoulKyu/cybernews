@@ -289,3 +289,40 @@ def test_items_link_slot_cannot_break_out():
     assert 'phish.example%29' in v               # phish host only survives encoded inside the single legit link
     assert '](https://ok.example/a%29' in v      # legit masked link intact, its ')' encoded
     assert 'b\n' not in v                         # newline inside the hostile link stripped
+
+
+@respx.mock
+async def test_notify_canary_sends_green_embed_with_button():
+    from cybernews_agent.discord import notify_canary
+
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        await notify_canary(WEBHOOK, client=client)
+    assert route.called
+    req = route.calls.last.request
+    assert 'with_components=true' in str(req.url)
+    body = json.loads(req.content)
+    e = body['embeds'][0]
+    assert e['color'] == 0x2ECC71
+    assert 'Webhook Discord OK' in e['title']
+    assert body['components'][0]['components'][0]['style'] == 5
+    assert body['allowed_mentions'] == {'parse': []}
+
+
+@respx.mock
+async def test_notify_canary_never_raises():
+    from cybernews_agent.discord import notify_canary
+
+    respx.post(WEBHOOK).mock(side_effect=httpx.ConnectError('x'))
+    async with httpx.AsyncClient() as client:
+        await notify_canary(WEBHOOK, client=client)  # must not raise
+
+
+def test_cli_canary_requires_webhook(monkeypatch):
+    from typer.testing import CliRunner
+
+    from cybernews_agent.cli import app
+
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', '')
+    result = CliRunner().invoke(app, ['canary'])
+    assert result.exit_code != 0

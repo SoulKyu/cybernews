@@ -253,6 +253,47 @@ async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client:
             log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)
 
 
+async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> None:
+    """Test message (canary) to validate the webhook end-to-end. Never raises."""
+    try:
+        from datetime import datetime
+
+        payload = {
+            'embeds': [
+                {
+                    'author': {'name': 'cybernews-agent — canary'},
+                    'title': '✅ Webhook Discord OK',
+                    'description': (
+                        'Ce message de test valide la configuration du webhook.\n'
+                        'Rendu attendu : embed vert, ce lien masqué fonctionne — '
+                        '[docs Discord webhooks](https://discord.com/developers/docs/resources/webhook), '
+                        'et les boutons lien ci-dessous si présents.'
+                    ),
+                    'color': 0x2ECC71,
+                    'timestamp': datetime.now().astimezone().isoformat(),
+                    'footer': {'text': 'cybernews-agent canary — supprimer ce message si besoin'},
+                }
+            ],
+            'components': [
+                {
+                    'type': 1,
+                    'components': [
+                        {
+                            'type': 2,
+                            'style': 5,
+                            'label': 'Docs webhooks Discord',
+                            'url': 'https://discord.com/developers/docs/resources/webhook',
+                        }
+                    ],
+                }
+            ],
+            'allowed_mentions': {'parse': []},
+        }
+        await _post_with_retry(webhook_url, client=client, payload=payload)
+    except Exception:
+        log.exception('notify_canary failed')
+
+
 async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncClient) -> None:
     """Alert embed on pipeline failure. Never raises."""
     try:
