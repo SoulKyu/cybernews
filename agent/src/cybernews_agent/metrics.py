@@ -20,6 +20,7 @@ HEARTBEAT = Gauge('cybernews_watcher_heartbeat_timestamp', 'Dernier cycle termin
 _servers: dict[int, ThreadingHTTPServer] = {}
 _servers_lock = threading.Lock()
 _poll_interval_s = 600.0  # défini par le watcher — /healthz devient 503 si le heartbeat vieillit
+_last_heartbeat: float = 0.0  # 0 = jamais tourné → /healthz 503 tant que le 1er cycle n'a pas démarré
 
 
 def set_poll_interval(seconds: float) -> None:
@@ -28,7 +29,9 @@ def set_poll_interval(seconds: float) -> None:
 
 
 def heartbeat() -> None:
-    HEARTBEAT.set(time.time())
+    global _last_heartbeat
+    _last_heartbeat = time.time()
+    HEARTBEAT.set(_last_heartbeat)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -37,7 +40,7 @@ class _Handler(BaseHTTPRequestHandler):
             code, body, ctype = 200, b'ok\n', 'text/plain'  # liveness process : toujours vivant
         elif self.path == '/healthz':
             # dead-man switch : 503 si le watcher n'a pas tourné depuis ~3x la cadence de poll
-            age = time.time() - HEARTBEAT._value.get() if hasattr(HEARTBEAT, '_value') else 0
+            age = time.time() - _last_heartbeat
             if age > 3 * _poll_interval_s:
                 code, body, ctype = 503, f'stale heartbeat ({age:.0f}s)\n'.encode(), 'text/plain'
             else:

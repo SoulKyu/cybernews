@@ -69,6 +69,8 @@ async def refresh_kev(client: httpx.AsyncClient, settings: Settings, store: Stor
     resp = await _get_capped(client, settings.kev_url, max_bytes=KEV_MAX_BYTES)
     data = resp.json()
     entries = {e['cveID'].upper(): e for e in data.get('vulnerabilities', [])}
+    if not entries:
+        raise ValueError('catalogue KEV vide ou malformé — cache existant conservé')
     store.kev_set(entries)  # prune les CVE retirées du catalogue
     store.set_meta('kev_fetched_at', datetime.now().astimezone().isoformat())
     store.set_meta('kev_count', str(len(entries)))

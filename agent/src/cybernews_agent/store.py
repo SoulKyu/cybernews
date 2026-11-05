@@ -229,7 +229,7 @@ class Store:
             (feed, report_id, (datetime.now().astimezone() - timedelta(days=days)).isoformat()),
         ).fetchall()
         return [
-            {'cve': r[0] if r[0].upper().startswith('CVE-') else None, 'title': r[1],
+            {'key': r[0], 'cve': r[0][4:] if r[0].startswith('cve:') else None, 'title': r[1],
              'link': r[0], 'severity': r[2], 'exploited_in_wild': bool(r[3])}
             for r in rows
         ]

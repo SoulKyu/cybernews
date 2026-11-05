@@ -24,6 +24,7 @@ async def watch(settings: Settings, *, max_cycles: int | None = None) -> None:
     cycle = 0
     while max_cycles is None or cycle < max_cycles:
         cycle += 1
+        M.heartbeat()  # dès le début du cycle : un 1er cycle long ne doit pas déclencher la liveness
         try:
             await run_once(settings)
         except Exception as e:

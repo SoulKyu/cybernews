@@ -37,8 +37,8 @@ def make_report(changes=None) -> FeedReport:
 def test_compute_changes_new_escalated_no_false_resolved():
     report = make_report()
     previous = [
-        {'cve': 'CVE-2026-1', 'title': 'old', 'link': 'https://old', 'severity': 'high', 'exploited_in_wild': False},
-        {'cve': 'CVE-2026-2', 'title': 'gone', 'link': 'https://gone', 'severity': 'low', 'exploited_in_wild': False},
+        {'key': 'cve:CVE-2026-1', 'cve': 'CVE-2026-1', 'title': 'old', 'link': 'cve:CVE-2026-1', 'severity': 'high', 'exploited_in_wild': False},
+        {'key': 'cve:CVE-2026-2', 'cve': 'CVE-2026-2', 'title': 'gone', 'link': 'cve:CVE-2026-2', 'severity': 'low', 'exploited_in_wild': False},
     ]
     changes = compute_changes(report, previous)
     kinds = {c.kind for c in changes}
@@ -74,7 +74,7 @@ async def test_run_once_computes_delta_and_writes_stix(tmp_path):
     # rapport précédent avec la même CVE non exploitée
     prev_id = store.save_report('t', '2026-11-04', tmp_path / 'p.md', tmp_path / 'p.json', reviews=[])
     store.save_report_items(prev_id, [
-        {'kind': 'vuln', 'key': 'CVE-2026-9999', 'title': 'CVE-2026-9999 announced',
+        {'kind': 'vuln', 'key': 'cve:CVE-2026-9999', 'title': 'CVE-2026-9999 announced',
          'severity': 'medium', 'exploited_in_wild': False, 'score': 0}
     ])
     store.close()
@@ -213,3 +213,118 @@ async def test_feed_failure_backoff_disables_feed(tmp_path):
     calls_after = route.call_count
     await run_once(settings, models=fake_models())  # 3e run: flux désactivé → pas de fetch
     assert route.call_count == calls_after
+
+
+# ---------- fix-round: etag non persisté si livraison échoue, migration, dead-letter ----------
+
+@respx.mock
+async def test_etag_not_persisted_when_delivery_fails(tmp_path):
+    """L'ETag ne doit être écrit qu'avec mark_seen après livraison OK — sinon 304 = perte de rapport."""
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE, headers={'ETag': '"v1"'}))
+    respx.post('https://discord.com/api/webhooks/1/abc').mock(return_value=httpx.Response(404))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL})
+    settings = Settings(
+        mistral_api_key='k', feeds_config=feeds_path, data_dir=tmp_path / 'data',
+        reports_dir=tmp_path / 'reports', enrichment_enabled=False,
+        discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+    )
+    await run_once(settings, models=fake_models())
+    store = Store(settings.db_path)
+    st = store.feed_state('t')
+    store.close()
+    assert st is None or st.get('etag') is None  # pas d'etag persisté sans livraison
+
+
+@respx.mock
+async def test_etag_persisted_after_successful_delivery(tmp_path):
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE, headers={'ETag': '"v1"'}))
+    respx.post('https://discord.com/api/webhooks/1/abc').mock(return_value=httpx.Response(204))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL})
+    settings = Settings(
+        mistral_api_key='k', feeds_config=feeds_path, data_dir=tmp_path / 'data',
+        reports_dir=tmp_path / 'reports', enrichment_enabled=False,
+        discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+    )
+    await run_once(settings, models=fake_models())
+    store = Store(settings.db_path)
+    st = store.feed_state('t')
+    store.close()
+    assert st['etag'] == '"v1"'
+
+
+def test_report_items_migration_drops_old_pk(tmp_path):
+    import sqlite3
+
+    db = tmp_path / 'old.db'
+    con = sqlite3.connect(db)
+    con.executescript(
+        "CREATE TABLE report_items (report_id INTEGER NOT NULL, cve TEXT, title TEXT NOT NULL, link TEXT NOT NULL,"
+        " severity TEXT NOT NULL DEFAULT 'unknown', exploited_in_wild INTEGER NOT NULL DEFAULT 0,"
+        " score REAL NOT NULL DEFAULT 0, PRIMARY KEY (report_id, link));"
+    )
+    con.commit()
+    con.close()
+    store = Store(db)  # migration automatique
+    cols = [r[1] for r in store._db.execute('PRAGMA table_info(report_items)').fetchall()]
+    store.close()
+    assert 'kind' in cols and 'key' in cols
+
+
+@respx.mock
+async def test_dead_letter_marks_seen_after_streak(tmp_path):
+    """Webhook cassé (404) : après discord_fail_mark_seen_after cycles, les items sont marqués vus (dead-letter)."""
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    respx.post('https://discord.com/api/webhooks/1/abc').mock(return_value=httpx.Response(404))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL})
+    settings = Settings(
+        mistral_api_key='k', feeds_config=feeds_path, data_dir=tmp_path / 'data',
+        reports_dir=tmp_path / 'reports', enrichment_enabled=False,
+        discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+        discord_fail_mark_seen_after=2,
+    )
+    await run_once(settings, models=fake_models())
+    await run_once(settings, models=fake_models())  # 2e échec → dead-letter
+    from cybernews_agent.feeds import item_hash, parse_feed
+
+    store = Store(settings.db_path)
+    assert store.is_seen('t', item_hash(parse_feed(FIXTURE)[0]))
+    assert store.get_meta('discord_fail_streak') == '2'
+    store.close()
+
+
+def test_kev_empty_payload_rejected(tmp_path):
+    import asyncio
+
+    import httpx
+    import respx
+
+    from cybernews_agent.enrich import refresh_kev
+
+    @respx.mock
+    def run():
+        respx.get('https://kev.example/empty').mock(return_value=httpx.Response(200, json={'vulnerabilities': []}))
+        store = Store(tmp_path / 's.db')
+        settings = Settings(mistral_api_key='k', kev_url='https://kev.example/empty')
+
+        async def go():
+            async with httpx.AsyncClient() as client:
+                try:
+                    await refresh_kev(client, settings, store)
+                    return False
+                except ValueError:
+                    return True
+
+        return asyncio.run(go())
+
+    assert run() is True
+
+
+def test_compute_changes_adv_key_matches_store():
+    from cybernews_agent.report import Vulnerability as V
+
+    report = make_report()
+    report.vulnerabilities = [V(identifier='GHSA-1234-abcd', severity='high')]
+    previous = [{'key': 'adv:GHSA-1234-ABCD', 'cve': None, 'title': 'GHSA-1234-abcd',
+                 'link': 'adv:GHSA-1234-ABCD', 'severity': 'high', 'exploited_in_wild': False}]
+    changes = compute_changes(report, previous)
+    assert all(c.kind != 'new' for c in changes)  # retrouvé via la même clé → pas de faux "new"

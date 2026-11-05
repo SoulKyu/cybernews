@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cybernews-agent.fullname" . }}-metrics
+  labels:
+    app.kubernetes.io/name: {{ include "cybernews-agent.name" . }}
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: {{ .Values.metrics.port | quote }}
+    prometheus.io/path: /metrics
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "cybernews-agent.name" . }}
+  ports:
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics

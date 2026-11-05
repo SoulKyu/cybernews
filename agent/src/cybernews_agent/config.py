@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     metrics_enabled: bool = True
     metrics_port: int = 8080
     feed_failure_alert_after: int = 3  # alertes Discord après N échecs consécutifs d'un flux
+    discord_fail_mark_seen_after: int = 3  # après N cycles en échec de livraison Discord, on marque vu (dead-letter)
     # FR-E: mémoire / delta entre rapports
     memory_days: int = 7
     # FR-J: export STIX 2.1

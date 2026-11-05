@@ -40,14 +40,13 @@ def compute_changes(report: FeedReport, previous: list[dict]) -> list[Change]:
     new / updated / escalated uniquement — l'absence d'un item dans le flux courant ne veut pas dire
     "résolu" (les flux RSS font tourner leur contenu), donc pas de 'resolved' ici.
     """
-    prev_by_key = {('cve:' + p['cve'].upper()) if p.get('cve') else ('link:' + p['link']): p for p in previous}
+    prev_by_key = {p['key']: p for p in previous}
     changes: list[Change] = []
-    seen: set[str] = set()
     for v in report.vulnerabilities:
         cves = extract_cves(v.identifier)
-        key = 'cve:' + cves[0].upper() if cves else 'link:' + (report.sources[0] if report.sources else v.identifier)
+        # même convention de clé que save_report_items : cve:XXX ou adv:IDENTIFIANT
+        key = ('cve:' + cves[0].upper()) if cves else ('adv:' + v.identifier.upper())
         prev = prev_by_key.get(key)
-        seen.add(key)
         if prev is None:
             changes.append(Change(kind='new', title=v.identifier, cve=cves[0] if cves else None, detail=v.description[:120]))
         elif not prev.get('exploited_in_wild') and (v.exploited_in_wild or v.kev_listed):
@@ -56,8 +55,6 @@ def compute_changes(report: FeedReport, previous: list[dict]) -> list[Change]:
         elif prev.get('severity') != v.severity:
             changes.append(Change(kind='updated', title=v.identifier, cve=cves[0] if cves else None,
                                   detail=f"sévérité {prev.get('severity')} → {v.severity}"))
-    for it in report.items:
-        seen.add('link:' + it.link)
     return changes
 
 
@@ -143,7 +140,7 @@ async def process_feed(
     ranked = rank(to_analyze)
     # split par seuil de score, puis cap à max_items_per_feed ; le reste → digest
     top = [s for s in ranked if s.score >= settings.digest_score_threshold][: settings.max_items_per_feed]
-    digest = [s for s in ranked if s.score < settings.digest_score_threshold or s not in top]
+    digest = ranked[len(top):]  # top est un préfixe de ranked
     if not top:
         # tout est sous le seuil → on analyse quand même le meilleur item (rien ne doit disparaître)
         top = ranked[:1]
@@ -203,8 +200,9 @@ async def process_feed(
     store.save_report_items(
         report_id,
         [
-            {'kind': 'vuln', 'key': (extract_cves(v.identifier) or [v.identifier])[0].upper(), 'title': v.identifier,
-             'severity': v.severity, 'exploited_in_wild': v.exploited_in_wild, 'score': 0.0}
+            {'kind': 'vuln',
+             'key': ('cve:' + extract_cves(v.identifier)[0].upper()) if extract_cves(v.identifier) else ('adv:' + v.identifier.upper()),
+             'title': v.identifier, 'severity': v.severity, 'exploited_in_wild': v.exploited_in_wild, 'score': 0.0}
             for v in report.vulnerabilities
         ]
         + [
@@ -291,8 +289,17 @@ async def run_once(
                     delivery[feed] = False
         if store is not None:
             now = datetime.now().astimezone()
+            # dead-letter: un webhook cassé en permanence ne doit pas re-brûler des tokens LLM indéfiniment
+            streak = int(store.get_meta('discord_fail_streak') or 0)
+            if reports and settings.discord_enabled and not all(delivery.get(f, True) for f, *_ in pending):
+                streak += 1
+                errors.append(f'discord: échec de livraison x{streak} (dead-letter après {settings.discord_fail_mark_seen_after})')
+            else:
+                streak = 0
+            store.set_meta('discord_fail_streak', str(streak))
+            dead_letter = streak >= settings.discord_fail_mark_seen_after
             for feed_name, items, etag, lm in pending:
-                if delivery.get(feed_name, True) or not settings.discord_enabled:
+                if delivery.get(feed_name, True) or not settings.discord_enabled or dead_letter:
                     store.mark_seen(feed_name, [item_hash(it) for it in items])
                     store.feed_state_update(feed_name, etag=etag, last_modified=lm,
                                             last_success=now.isoformat(), consecutive_failures=0)
