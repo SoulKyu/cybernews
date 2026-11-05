@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>t</title>
+<item><title>CVE-2026-9999 announced</title><link>https://example.com/a</link><guid>g1</guid><pubDate>Wed, 05 Nov 2026 10:00:00 GMT</pubDate><description>RCE in product</description></item>
+<item><title>Second item</title><link>https://example.com/b</link><guid>g2</guid><pubDate>Wed, 05 Nov 2026 11:00:00 GMT</pubDate><description>other</description></item>
+</channel></rss>
