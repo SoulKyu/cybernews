@@ -40,3 +40,20 @@ def test_cli_help():
     result = CliRunner().invoke(app, ['--help'])
     assert result.exit_code == 0
     assert 'run' in result.output and 'watch' in result.output
+
+
+def test_watch_command_calls_the_loop(monkeypatch):
+    """Régression: la commande `watch` ne doit pas masquer la boucle importée (TypeError en prod)."""
+    from typer.testing import CliRunner
+
+    import cybernews_agent.cli as cli
+
+    calls = {}
+
+    async def fake_loop(settings, *, max_cycles=None):
+        calls['max_cycles'] = max_cycles
+
+    monkeypatch.setattr(cli, 'watch_loop', fake_loop)
+    result = CliRunner().invoke(cli.app, ['watch', '--max-cycles', '1'])
+    assert result.exit_code == 0, result.output
+    assert calls == {'max_cycles': 1}
