@@ -91,14 +91,25 @@ def test_format_items():
     assert format_items([]) == '(no items)'
 
 
-def test_host_allowed_allowlist_and_private_ips():
-    assert host_allowed('https://example.com/a', ALLOWED)
-    assert not host_allowed('https://evil.com/a', ALLOWED)
-    assert not host_allowed('http://169.254.169.254/latest/meta-data', frozenset({'169.254.169.254'}))
-    assert not host_allowed('http://127.0.0.1/x', frozenset({'127.0.0.1'}))
-    assert not host_allowed('http://10.0.0.5/x', frozenset({'10.0.0.5'}))
-    assert not host_allowed('file:///etc/passwd', ALLOWED)
-    assert not host_allowed('ftp://example.com/x', ALLOWED)
+async def test_host_allowed_allowlist_and_private_ips():
+    assert await host_allowed('https://example.com/a', ALLOWED)
+    assert not await host_allowed('https://evil.com/a', ALLOWED)
+    assert not await host_allowed('http://169.254.169.254/latest/meta-data', frozenset({'169.254.169.254'}))
+    assert not await host_allowed('http://127.0.0.1/x', frozenset({'127.0.0.1'}))
+    assert not await host_allowed('http://10.0.0.5/x', frozenset({'10.0.0.5'}))
+    assert not await host_allowed('file:///etc/passwd', ALLOWED)
+    assert not await host_allowed('ftp://example.com/x', ALLOWED)
+
+
+async def test_host_allowed_rejects_numeric_ip_forms_and_loopback_dns():
+    # decimal IP for 127.0.0.1 — even if a hostile feed puts it in its own link (allowlist is untrusted)
+    assert not await host_allowed('http://2130706433/x', frozenset({'2130706433'}))
+    assert not await host_allowed('http://0x7f000001/x', frozenset({'0x7f000001'}))
+    # hostname allowlisted but resolving to loopback
+    assert not await host_allowed('http://localhost/x', frozenset({'localhost'}))
+    # userinfo trick: hostname is the real target
+    assert not await host_allowed('http://example.com@169.254.169.254/x', ALLOWED | {'169.254.169.254'})
+    assert not await host_allowed('http://example.com@169.254.169.254/x', ALLOWED)
 
 
 @respx.mock

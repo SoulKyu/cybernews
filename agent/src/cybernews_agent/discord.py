@@ -10,8 +10,10 @@ from .report import FeedReport
 log = logging.getLogger('cybernews.discord')
 
 _SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'unknown': 0}
-MAX_FILE_BYTES = 8 * 1024 * 1024  # Discord attachment limit
+MAX_FILE_BYTES = 8 * 1024 * 1024  # Discord per-attachment limit
 MAX_FILES = 10
+MAX_TOTAL_BYTES = 20 * 1024 * 1024  # Discord multipart body limit is 25 MiB
+MAX_RETRY_AFTER_S = 30.0  # cap server-supplied retry_after so the watcher is never stalled
 
 
 def _webhook_url(webhook_url: str) -> str:
@@ -40,7 +42,7 @@ async def _post_with_retry(
                     retry_after = float(resp.json().get('retry_after', 1))
                 except (json.JSONDecodeError, AttributeError, ValueError):
                     retry_after = 1.0
-                await asyncio.sleep(retry_after)
+                await asyncio.sleep(min(retry_after, MAX_RETRY_AFTER_S))
                 continue
             if resp.status_code >= 500:
                 log.warning('discord webhook 5xx (%s), retrying', resp.status_code)
@@ -78,12 +80,18 @@ async def notify_reports(
     """Send one message with an embed summary + the .md reports as attachments. Never raises."""
     try:
         files: list[tuple[str, bytes, str]] = []
+        total = 0
         for _report, path in reports[:MAX_FILES]:
             if not path.exists():
                 continue
-            if path.stat().st_size > MAX_FILE_BYTES:
+            size = path.stat().st_size
+            if size > MAX_FILE_BYTES:
                 log.warning('skipping %s: too large for Discord (>8MiB)', path)
                 continue
+            if total + size > MAX_TOTAL_BYTES:
+                log.warning('skipping %s: Discord body cap (%d MiB) reached', path, MAX_TOTAL_BYTES // 2**20)
+                continue
+            total += size
             files.append((path.name, path.read_bytes(), 'text/markdown'))
         payload = {'embeds': [_reports_embed(reports)], 'allowed_mentions': {'parse': []}}
         await _post_with_retry(webhook_url, client=client, payload=payload, files=files or None)

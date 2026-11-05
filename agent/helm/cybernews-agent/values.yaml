@@ -45,4 +45,4 @@ resources:
     cpu: "1"
     memory: 1Gi
 
-replicas: 1
+# replicas is fixed at 1 in the template: the RWO PVC forbids more than one watcher pod.

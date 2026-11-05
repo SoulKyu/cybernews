@@ -15,7 +15,9 @@ Veille CTI automatisée avec **pydantic-ai** et la **Responses API de Mistral** 
 agent/
 ├── pyproject.toml            # dep path: ../pydantic-ai/pydantic_ai_slim
 ├── feeds.yaml                # flux par défaut
-├── Dockerfile                # build depuis la racine cybernews/: docker build -f agent/Dockerfile .
+├── Dockerfile                # build depuis agent/: docker build -t <REGISTRY>/cybernews-agent:0.1.0 agent/
+│                             #   (l'image utilise pydantic-ai-slim épinglé depuis PyPI via --no-sources ;
+│                             #    le checkout local ../pydantic-ai n'est utilisé qu'en dev local)
 ├── helm/cybernews-agent/     # chart K8s (Deployment watcher, PVC, ConfigMap, Secret)
 ├── src/cybernews_agent/
 │   ├── config.py             # settings (env) + feeds.yaml
@@ -45,19 +47,19 @@ cybernews-agent watch                    # boucle (mode pod K8s)
 cybernews-agent watch --max-cycles 1     # test
 ```
 
-Rapports : `reports/<flux>/<YYYY-MM-DD>.md` + `.json` (inclut les avis des reviewers).
+Rapports : `reports/<flux>/<YYYY-MM-DD>-<HHMMSS>.md` + `.json` (inclut les avis des reviewers et le coût en tokens).
 
 ## Kubernetes (Helm)
 
 ```bash
-docker build -f agent/Dockerfile -t <REGISTRY>/cybernews-agent:latest .
-docker push <REGISTRY>/cybernews-agent:latest
+docker build -t <REGISTRY>/cybernews-agent:0.1.0 agent/
+docker push <REGISTRY>/cybernews-agent:0.1.0
 
 kubectl create secret generic cybernews-agent-secrets \
   --from-literal=MISTRAL_API_KEY=... --from-literal=DISCORD_WEBHOOK_URL=...
 
 helm upgrade --install cybernews agent/helm/cybernews-agent \
-  --set image.repository=<REGISTRY>/cybernews-agent
+  --set image.repository=<REGISTRY>/cybernews-agent   # tag par défaut: 0.1.0 (values.yaml)
 ```
 
 Le Deployment tourne `cybernews-agent watch` : poll des flux toutes les 600s, rapport + Discord uniquement quand un flux a publié du nouveau. État (`state.db`) et rapports sur le PVC `/data`.

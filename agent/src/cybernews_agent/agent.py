@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import re
 from dataclasses import dataclass, field
@@ -40,18 +41,33 @@ def _strip_html(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
-def host_allowed(url: str, allowed_hosts: frozenset[str]) -> bool:
-    """SSRF guard: only hosts of the current feed items, and never private/loopback/link-local IPs."""
+def _ip_unsafe(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+
+
+async def host_allowed(url: str, allowed_hosts: frozenset[str]) -> bool:
+    """SSRF guard: only hosts of the current feed items, and never unsafe resolved addresses.
+
+    The allowlist comes from untrusted feed links, so a hostname is accepted only if it is in
+    the allowlist AND every address it resolves to is public. This also rejects non-canonical
+    numeric IP forms (http://2130706433/ == 127.0.0.1) via getaddrinfo resolution.
+    """
     if not url.startswith(('http://', 'https://')):
         return False
     host = (urlparse(url).hostname or '').lower()
-    if host in allowed_hosts:
-        try:
-            ip = ipaddress.ip_address(host)
-            return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved)
-        except ValueError:
-            return True  # a hostname from the allowlist, not an IP literal
-    return False
+    if host not in allowed_hosts:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return not _ip_unsafe(ip)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+    except OSError:
+        return False
+    return not any(_ip_unsafe(ipaddress.ip_address(info[4][0])) for info in infos)
 
 
 async def fetch_article_text(
@@ -61,8 +77,8 @@ async def fetch_article_text(
 
     Returns an error string on failure — never raises.
     """
-    if not host_allowed(url, allowed_hosts):
-        return 'refused: url not in the feed items allowlist'
+    if not await host_allowed(url, allowed_hosts):
+        return 'refused: url not in the feed items allowlist or resolves to a private address'
     try:
         # no follow_redirects: a redirect could leave the allowlisted host
         async with client.stream('GET', url, timeout=settings.fetch_timeout_s, follow_redirects=False) as resp:

@@ -106,3 +106,17 @@ async def test_review_and_fix_mixed_verdicts():
     # glm rejects every iteration -> loop runs to the max, deepseek approves each time
     assert len(reviews) == 2 * 3
     assert [v.approved for v in reviews] == [False, True] * 3
+
+
+async def test_review_and_fix_missing_reviewer_model_raises():
+    import pytest
+
+    settings = make_settings()
+    with pytest.raises(ValueError, match='no model instance'):
+        await review_and_fix(
+            draft(),
+            settings,
+            analyst_model=TestModel(custom_output_args=report_args()),
+            reviewer_models={'zai-glm-5-3': TestModel(custom_output_args=verdict_args(True))},  # deepseek missing
+            analyst_deps=make_deps(settings),
+        )

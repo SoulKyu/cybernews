@@ -111,3 +111,15 @@ async def test_run_once_discord_alert_on_failure(tmp_path):
     assert reports == []
     assert webhook.called
     assert b'ERREUR' in webhook.calls.last.request.content
+
+
+@respx.mock
+async def test_run_once_feeds_filter(tmp_path):
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    feeds_path = write_feeds(tmp_path, {'t': GOOD_URL, 'other': GOOD_URL})
+    settings = make_settings(tmp_path, feeds_path)
+    from cybernews_agent.config import load_feeds
+
+    only_t = [f for f in load_feeds(feeds_path) if f.name == 't']
+    reports = await run_once(settings, models=fake_models(), feeds=only_t)
+    assert [r.feed_name for r, _ in reports] == ['t']

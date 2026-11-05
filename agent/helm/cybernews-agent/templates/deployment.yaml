@@ -45,6 +45,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secret.name }}
                   key: {{ .Values.secret.keys.discordWebhookUrl }}
+                  optional: true  # Discord delivery is optional; unset = disabled
             - name: POLL_INTERVAL_S
               value: {{ .Values.pollIntervalS | quote }}
             - name: ANALYST_MODEL

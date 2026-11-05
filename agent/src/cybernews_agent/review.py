@@ -33,6 +33,8 @@ async def review_and_fix(
     Bounded by settings.review_max_iterations: the loop never revises after the last pass, so the
     published report always has verdicts covering its latest draft. Returns (report, verdicts, tokens).
     """
+    if settings.review_max_iterations < 1:
+        raise ValueError('review_max_iterations must be >= 1, otherwise reports are published unreviewed')
     analyst = build_analyst(analyst_model)
     current = draft
     verdicts: list[ReviewVerdict] = []
@@ -41,6 +43,8 @@ async def review_and_fix(
     for iteration in range(settings.review_max_iterations):
         rejected: list[ReviewVerdict] = []
         for name in settings.reviewer_models:
+            if name not in reviewer_models:
+                raise ValueError(f'reviewer model {name!r} has no model instance in reviewer_models')
             reviewer = build_reviewer(reviewer_models[name])
             result = await reviewer.run(f'Review this report draft:\n\n{render_markdown(current)}')
             verdict = result.output

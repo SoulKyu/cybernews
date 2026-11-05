@@ -93,7 +93,7 @@ def render_markdown(report: FeedReport) -> str:
         lines.append('Aucune vulnérabilité critique identifiée sur la période.')
     lines += ['', '## Items', '']
     for i, item in enumerate(report.items, 1):
-        lines.append(f"{i}. **{_md_escape(item.title)}** — {_md_escape(item.summary)} ({item.link})")
+        lines.append(f"{i}. **{_md_escape(item.title)}** — {_md_escape(item.summary)} (<{_md_escape(item.link)}>)")
     lines += ['', '## Vulnérabilités', '']
     if report.vulnerabilities:
         lines += [
@@ -132,7 +132,7 @@ def render_markdown(report: FeedReport) -> str:
     lines += ['', '## Détection', '']
     lines += [f'- {_md_escape(d)}' for d in report.detection] or ['- Aucune règle proposée', '']
     lines += ['', '## Sources', '']
-    lines += [f'- {s}' for s in report.sources] or ['- Aucune', '']
+    lines += [f'- <{_md_escape(s)}>' for s in report.sources] or ['- Aucune', '']
     if report.reviews:
         lines += ['', '## Avis des reviewers', '']
         for r in report.reviews:

@@ -1,5 +1,5 @@
+import calendar
 import hashlib
-import time
 from dataclasses import dataclass
 
 import feedparser
@@ -41,7 +41,7 @@ def _ts(entry: dict) -> float:
     parsed = entry.get('published_parsed') or entry.get('updated_parsed')
     if parsed:
         try:
-            return time.mktime(parsed)
+            return calendar.timegm(parsed)  # feedparser struct_time is UTC; timegm avoids local-TZ skew
         except (OverflowError, ValueError):
             return 0.0
     return 0.0
@@ -61,7 +61,7 @@ def parse_feed(content: bytes) -> list[FeedItem]:
                 title=str(e.get('title', '')).strip(),
                 link=link,
                 guid=guid,
-                published=str(e.get('published', '')),
+                published=str(e.get('published') or e.get('updated', '')),
                 summary=str(e.get('summary', '')),
                 published_ts=_ts(e),
             )

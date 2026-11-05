@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     max_items_per_feed: int = 20
     fetch_timeout_s: float = 30.0
     fetch_max_bytes: int = 2_000_000
-    review_max_iterations: int = 3
+    review_max_iterations: int = Field(default=3, ge=1)  # >=1: never publish unreviewed
 
     @field_validator('reviewer_models', mode='before')
     @classmethod

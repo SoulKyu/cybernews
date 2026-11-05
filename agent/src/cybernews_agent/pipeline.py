@@ -6,7 +6,7 @@ import httpx
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 
-from .agent import AnalystDeps, analyze_feed
+from .agent import AnalystDeps, allowed_hosts_for, analyze_feed
 from .config import FeedConfig, Settings, load_feeds
 from .discord import notify_error, notify_reports
 from .feeds import item_hash, new_items
@@ -50,7 +50,8 @@ async def process_feed(
         return None
     log.info('feed %s: %d new item(s)', feed.name, len(items))
     draft, tokens = await analyze_feed(feed, items, models['analyst'], settings, client)
-    deps = AnalystDeps(items=items, settings=settings, client=client)
+    # revision passes must be able to re-fetch the same allowlisted article links
+    deps = AnalystDeps(items=items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(items))
     report, _verdicts, review_tokens = await review_and_fix(
         draft,
         settings,
@@ -89,10 +90,14 @@ async def run_once(
     reports: list[tuple[FeedReport, Path]] = []
     errors: list[str] = []
     tokens = 0
-    store = store if store is not None else Store(settings.db_path)
-    client = client if client is not None else httpx.AsyncClient()
-    models = models if models is not None else build_models(settings)
     try:
+        # construction inside the try: a broken PVC or missing API key must be recorded + alerted, not raised bare
+        if store is None:
+            store = Store(settings.db_path)
+        if client is None:
+            client = httpx.AsyncClient()
+        if models is None:
+            models = build_models(settings)
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
                 result = await process_feed(feed, settings, store, client, models)
@@ -107,21 +112,25 @@ async def run_once(
         log.exception('run failed')
         errors.append(f'pipeline: {type(e).__name__}: {e}')
     finally:
-        try:
-            store.record_run(started, ok=not errors, error='\n'.join(errors) or None, tokens=tokens)
-        except Exception:
-            log.exception('record_run failed')
+        if store is not None:
+            try:
+                store.record_run(started, ok=not errors, error='\n'.join(errors) or None, tokens=tokens)
+            except Exception:
+                log.exception('record_run failed')
         if settings.discord_enabled and settings.discord_webhook_url:
             try:
+                notify_client = client or httpx.AsyncClient()
                 if reports:
-                    await notify_reports(settings.discord_webhook_url, reports, client=client)
+                    await notify_reports(settings.discord_webhook_url, reports, client=notify_client)
                 if errors:
-                    await notify_error(settings.discord_webhook_url, '\n'.join(errors), client=client)
+                    await notify_error(settings.discord_webhook_url, '\n'.join(errors), client=notify_client)
+                if client is None:
+                    await notify_client.aclose()
             except Exception:
                 log.exception('discord notification failed')
-        if own_client:
+        if own_client and client is not None:
             await client.aclose()
-        if own_store:
+        if own_store and store is not None:
             store.close()
     log.info('run finished: %d report(s), %d error(s), %d tokens', len(reports), len(errors), tokens)
     return reports
