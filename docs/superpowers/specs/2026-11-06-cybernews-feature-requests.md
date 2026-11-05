@@ -16,19 +16,19 @@ Sources : revues "feature request" de `mistral/deepseek-v4-1-flash-1017`, `mistr
 
 ## FR consolidées
 
-| FR | Titre | Priorité | Effort | Proposée par |
+| FR | Titre | Priorité | Effort | Statut | Proposée par |
 |---|---|---|---|---|
-| FR-A | Enrichissement déterministe CVE (CISA KEV + NVD/EPSS, cache SQLite, override des champs severity/cvss/exploited_in_wild) | P0 | M | les 3 |
-| FR-B | Triage pré-LLM + ranking (score KEV>CVSS>date, seuil configurable) + dédup cross-feeds (CVE id / titre normalisé, sources fusionnées) | P0 | M | les 3 |
-| FR-C | Budget de coût dur (tokens/run + /jour, circuit breaker, mode dégradé + alerte) + timeout par appel LLM + gating de review par sévérité + reviewers reçoivent les sources | P0 | S-M | les 3 |
-| FR-D | Observabilité : /metrics Prometheus, santé des feeds (dernier succès, ETag/Last-Modified → GET conditionnel, backoff, alerte flux mort), probes liveness/readiness, dead-man switch | P1 | M | deepseek, glm, large-4 |
-| FR-E | Mémoire/continuité : delta new/updated/escalated vs rapports passés, tag Discord MISE À JOUR/ESCALADE, thread de réponse | P1 | M | deepseek, glm |
-| FR-F | Delivery : outbox avec retry (mark_seen après succès), routage par sévérité (webhook critique + rôle), mode digest, multi-canal (Slack/Teams/email) derrière interface Notifier | P1 | M | les 3 |
-| FR-G | Sécurité : garde-fou fuite de clé (allowlist LLM_BASE_URL / clé dédiée), NetworkPolicy egress, scan image CI (trivy/SBOM/cosign), base image pin digest | P1 | S | deepseek, large-4 |
-| FR-H | Qualité : harnais d'eval (fixtures + invariants), golden files render_markdown + payloads Discord, tests failure-injection (crash mi-run, webhook 400/429), CI helm lint + docker build | P1 | S-M | les 3 |
-| FR-I | Ops K8s : backup CronJob state.db, rétention/purge rapports, refus du déploiement si secret placeholder, option CronJob vs Deployment | P1 | S-M | glm, large-4, deepseek |
-| FR-J | STIX 2.1 / export IoC typés (ip/domain/url/hash/cve), MISP optionnel | P2 | M | glm |
-| FR-K | API read-only (/healthz, /metrics, /reports, POST /run) + UI minimale | P2 | L | les 3 (tous : scope creep, dernier) |
+| FR-A | Enrichissement déterministe CVE (CISA KEV + NVD/EPSS, cache SQLite, override des champs severity/cvss/exploited_in_wild) | P0 | M  | ✅ livré (e9813df+fixes) | les 3 |
+| FR-B | Triage pré-LLM + ranking (score KEV>CVSS>date, seuil configurable) + dédup cross-feeds (CVE id / titre normalisé, sources fusionnées) | P0 | M  | ✅ livré (e9813df+fixes) | les 3 |
+| FR-C | Budget de coût dur (tokens/run + /jour, circuit breaker, mode dégradé + alerte) + timeout par appel LLM + gating de review par sévérité + reviewers reçoivent les sources | P0 | S-M  | ⬜ ouvert | les 3 |
+| FR-D | Observabilité : /metrics Prometheus, santé des feeds (dernier succès, ETag/Last-Modified → GET conditionnel, backoff, alerte flux mort), probes liveness/readiness, dead-man switch | P1 | M  | ✅ livré (e9813df+fixes) | deepseek, glm, large-4 |
+| FR-E | Mémoire/continuité : delta new/updated/escalated vs rapports passés, tag Discord MISE À JOUR/ESCALADE, thread de réponse | P1 | M  | ✅ livré (e9813df+fixes) | deepseek, glm |
+| FR-F | Delivery : outbox avec retry (mark_seen après succès), routage par sévérité (webhook critique + rôle), mode digest, multi-canal (Slack/Teams/email) derrière interface Notifier | P1 | M  | ⬜ ouvert | les 3 |
+| FR-G | Sécurité : garde-fou fuite de clé (allowlist LLM_BASE_URL / clé dédiée), NetworkPolicy egress, scan image CI (trivy/SBOM/cosign), base image pin digest | P1 | S  | ⬜ ouvert | deepseek, large-4 |
+| FR-H | Qualité : harnais d'eval (fixtures + invariants), golden files render_markdown + payloads Discord, tests failure-injection (crash mi-run, webhook 400/429), CI helm lint + docker build | P1 | S-M  | ✅ livré (e9813df+fixes) | les 3 |
+| FR-I | Ops K8s : backup CronJob state.db, rétention/purge rapports, refus du déploiement si secret placeholder, option CronJob vs Deployment | P1 | S-M  | ⬜ ouvert | glm, large-4, deepseek |
+| FR-J | STIX 2.1 / export IoC typés (ip/domain/url/hash/cve), MISP optionnel | P2 | M  | ✅ livré (e9813df+fixes) | glm |
+| FR-K | API read-only (/healthz, /metrics, /reports, POST /run) + UI minimale | P2 | L  | ⬜ ouvert | les 3 (tous : scope creep, dernier) |
 
 ## Ordre suggéré (consensus)
 

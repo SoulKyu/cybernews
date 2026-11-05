@@ -301,10 +301,15 @@ async def run_once(
             for feed_name, items, etag, lm in pending:
                 if delivery.get(feed_name, True) or not settings.discord_enabled or dead_letter:
                     store.mark_seen(feed_name, [item_hash(it) for it in items])
-                    store.feed_state_update(feed_name, etag=etag, last_modified=lm,
-                                            last_success=now.isoformat(), consecutive_failures=0)
-                    M.FEED_LAST_SUCCESS.labels(feed_name).set(now.timestamp())
-                    M.FEED_FAILURES.labels(feed_name).set(0)
+                    if delivery.get(feed_name, True) or not settings.discord_enabled:
+                        # last_success reflète une LIVRAISON réussie (pas un dead-letter)
+                        store.feed_state_update(feed_name, etag=etag, last_modified=lm,
+                                                last_success=now.isoformat(), consecutive_failures=0)
+                        M.FEED_LAST_SUCCESS.labels(feed_name).set(now.timestamp())
+                        M.FEED_FAILURES.labels(feed_name).set(0)
+                    else:
+                        # dead-letter : on marque vu pour ne pas re-brûler de tokens, mais on garde l'etag courant
+                        store.feed_state_update(feed_name, etag=etag, last_modified=lm)
             try:
                 store.record_run(started, ok=not errors, error='\n'.join(errors) or None, tokens=tokens)
             except Exception:
