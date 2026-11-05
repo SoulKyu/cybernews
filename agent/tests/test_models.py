@@ -66,3 +66,9 @@ def test_responses_api_request_shape():
     assert captured['url'] == 'https://api.mistral.ai/v1/responses'
     assert captured['body']['model'] == 'mistral-large-latest'
     assert 'input' in captured['body']
+
+
+def test_base_url_is_configurable():
+    s = Settings(mistral_api_key='gw-key', llm_base_url='http://gateway.example:4000/v1')
+    m = mistral_responses('cyber/zai-glm-5-3', s)
+    assert str(m.client.base_url) == 'http://gateway.example:4000/v1/'

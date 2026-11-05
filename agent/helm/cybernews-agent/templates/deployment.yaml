@@ -46,6 +46,10 @@ spec:
                   name: {{ .Values.secret.name }}
                   key: {{ .Values.secret.keys.discordWebhookUrl }}
                   optional: true  # Discord delivery is optional; unset = disabled
+            {{- if .Values.llmBaseUrl }}
+            - name: LLM_BASE_URL
+              value: {{ .Values.llmBaseUrl | quote }}
+            {{- end }}
             - name: POLL_INTERVAL_S
               value: {{ .Values.pollIntervalS | quote }}
             - name: ANALYST_MODEL

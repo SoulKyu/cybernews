@@ -5,6 +5,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+MISTRAL_BASE_URL = 'https://api.mistral.ai/v1'
 DEFAULT_REVIEWER_MODELS = ['zai-glm-5-3', 'deepseek-v4-1-flash-1017']
 
 
@@ -17,7 +18,8 @@ class FeedConfig(BaseModel):
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')
 
-    mistral_api_key: str = ''
+    mistral_api_key: str = ''  # clé Mistral, ou clé d'un client de la passerelle IA quand llm_base_url pointe dessus
+    llm_base_url: str = MISTRAL_BASE_URL  # LLM_BASE_URL: ex. http://agentgateway.ai-gateway.svc:4000/v1 (Responses API relayée)
     discord_webhook_url: str | None = None
     feeds_config: Path = Path('feeds.yaml')
     data_dir: Path = Path('data')
