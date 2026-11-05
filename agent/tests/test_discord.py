@@ -326,3 +326,50 @@ def test_cli_canary_requires_webhook(monkeypatch):
     monkeypatch.setenv('DISCORD_WEBHOOK_URL', '')
     result = CliRunner().invoke(app, ['canary'])
     assert result.exit_code != 0
+
+
+@respx.mock
+async def test_notify_canary_returns_false_on_failure():
+    from cybernews_agent.discord import notify_canary
+
+    respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
+    async with httpx.AsyncClient() as client:
+        ok = await notify_canary(WEBHOOK, client=client)
+    assert ok is False
+
+
+@respx.mock
+async def test_notify_canary_returns_true_on_success():
+    from cybernews_agent.discord import notify_canary
+
+    respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        ok = await notify_canary(WEBHOOK, client=client)
+    assert ok is True
+
+
+@respx.mock
+def test_cli_canary_happy_path(monkeypatch):
+    from typer.testing import CliRunner
+
+    from cybernews_agent.cli import app
+
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', WEBHOOK)
+    result = CliRunner().invoke(app, ['canary'])
+    assert result.exit_code == 0, result.output
+    assert route.called
+    assert '✅' in result.output
+
+
+@respx.mock
+def test_cli_canary_failure_exit_1(monkeypatch):
+    from typer.testing import CliRunner
+
+    from cybernews_agent.cli import app
+
+    respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', WEBHOOK)
+    result = CliRunner().invoke(app, ['canary'])
+    assert result.exit_code == 1
+    assert 'NON délivré' in result.output

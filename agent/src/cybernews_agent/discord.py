@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from urllib.parse import urlencode
 
 import httpx
@@ -196,7 +197,7 @@ def _webhook_url(webhook_url: str, *, with_components: bool) -> str:
     return f'{webhook_url}{sep}{urlencode(params)}'
 
 
-async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> None:
+async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> bool:
     """POST with retries: 3 transport attempts (5xx/network, backoff), plus a separate budget
     of MAX_RATE_LIMIT_HITS for 429s (which don't consume the transport attempts)."""
     url = _webhook_url(webhook_url, with_components=bool(payload.get('components')))
@@ -213,7 +214,7 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             await asyncio.sleep(2 ** (attempt - 1))
             continue
         if resp.status_code in (200, 204):
-            return
+            return True
         if resp.status_code == 429:
             rate_limit_hits += 1
             if rate_limit_hits > MAX_RATE_LIMIT_HITS:
@@ -232,8 +233,9 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             await asyncio.sleep(2 ** (attempt - 1))
             continue
         log.warning('discord webhook %s: %s', resp.status_code, resp.text[:200])
-        return  # 4xx (bad webhook/payload) is not retryable
+        return False  # 4xx (bad webhook/payload) is not retryable
     log.error('discord webhook failed after retries')
+    return False
 
 
 async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient) -> None:
@@ -253,11 +255,9 @@ async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client:
             log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)
 
 
-async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> None:
-    """Test message (canary) to validate the webhook end-to-end. Never raises."""
+async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> bool:
+    """Test message (canary) to validate the webhook end-to-end. Never raises; returns success."""
     try:
-        from datetime import datetime
-
         payload = {
             'embeds': [
                 {
@@ -267,10 +267,10 @@ async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> None:
                         'Ce message de test valide la configuration du webhook.\n'
                         'Rendu attendu : embed vert, ce lien masqué fonctionne — '
                         '[docs Discord webhooks](https://discord.com/developers/docs/resources/webhook), '
-                        'et les boutons lien ci-dessous si présents.'
+                        'et le bouton lien ci-dessous.'
                     ),
                     'color': 0x2ECC71,
-                    'timestamp': datetime.now().astimezone().isoformat(),
+                    'timestamp': datetime.now(timezone.utc).isoformat(),
                     'footer': {'text': 'cybernews-agent canary — supprimer ce message si besoin'},
                 }
             ],
@@ -289,9 +289,10 @@ async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> None:
             ],
             'allowed_mentions': {'parse': []},
         }
-        await _post_with_retry(webhook_url, client=client, payload=payload)
+        return await _post_with_retry(webhook_url, client=client, payload=payload)
     except Exception:
         log.exception('notify_canary failed')
+        return False
 
 
 async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncClient) -> None:

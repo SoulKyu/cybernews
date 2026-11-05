@@ -47,6 +47,7 @@ cybernews-agent run                      # one-shot, tous les flux
 cybernews-agent run --feed cert-fr       # un seul flux
 cybernews-agent watch                    # boucle (mode pod K8s)
 cybernews-agent watch --max-cycles 1     # test
+cybernews-agent canary                   # message de test sur le webhook Discord (valide la config)
 ```
 
 Rapports : `reports/<flux>/<YYYY-MM-DD>-<HHMMSS>.md` + `.json` (inclut les avis des reviewers et le coût en tokens).
