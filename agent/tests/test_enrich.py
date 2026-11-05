@@ -108,3 +108,22 @@ async def test_epss_failure_returns_none(tmp_path):
     async with httpx.AsyncClient() as client:
         assert await epss_score(client, 'CVE-2026-1', settings, store) is None
     store.close()
+
+
+async def test_get_capped_handles_gzip_responses():
+    """Régression: KEV/EPSS sont servis en gzip; la réponse reconstruite ne doit pas être décompressée deux fois."""
+    import gzip
+    import json
+
+    import httpx
+
+    from cybernews_agent.enrich import _get_capped
+
+    payload = json.dumps({'ok': True, 'data': 'x' * 1000}).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=gzip.compress(payload), headers={'content-encoding': 'gzip', 'content-type': 'application/json'})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        resp = await _get_capped(client, 'https://example.test/kev.json', max_bytes=1_000_000)
+    assert resp.json()['ok'] is True
