@@ -35,16 +35,27 @@ def _top_severity(report: FeedReport) -> str:
 
 
 def _chunk_field(name: str, lines: list[str]) -> list[dict]:
-    """One embed field per chunk of lines, each value <= 1024 chars (Discord limit)."""
+    """One embed field per chunk of lines, each value <= 1024 chars (Discord limit).
+
+    Lines longer than the limit are hard-split — a single oversized line would produce
+    a >1024 field value, Discord would 400, and the whole report message would be lost.
+    """
     if not lines:
         return []
     chunks: list[str] = []
     current = ''
     for line in lines:
+        # hard-split any single line exceeding the field value limit
+        while len(line) > FIELD_VALUE_MAX:
+            if current:
+                chunks.append(current)
+                current = ''
+            chunks.append(line[:FIELD_VALUE_MAX])
+            line = line[FIELD_VALUE_MAX:]
         candidate = f'{current}\n{line}' if current else line
         if len(candidate) > FIELD_VALUE_MAX and current:
             chunks.append(current)
-            current = line[:FIELD_VALUE_MAX]
+            current = line
         else:
             current = candidate
     if current:
@@ -89,18 +100,27 @@ def build_report_embed(report: FeedReport) -> dict:
     fields += _chunk_field('🛡️ Mitigations', [f'- {m}' for m in report.mitigations])
     fields += _chunk_field('👁️ Détection', [f'- {d}' for d in report.detection])
     fields += _chunk_field(
-        '📰 Items', [f'- [{it.title[:80]}]({it.link})' if it.link else f'- {it.title[:80]}' for it in report.items[:10]]
+        '📰 Items',
+        [
+            f'- [{it.title[:80]}]({it.link})'
+            if it.link.startswith(('http://', 'https://'))
+            else f'- {it.title[:80]}'
+            for it in report.items[:10]
+        ],
     )
     reviewers = ' '.join(f'{"✅" if r.approved else "❌"} {r.reviewer_model}' for r in report.reviews)
     footer = f'cybernews-agent • période {report.period} • {report.run_tokens} tokens'
     if reviewers:
         footer += f' • reviewers : {reviewers}'
+    if len(fields) > 25:  # Discord: 25 fields max per embed
+        log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - 25)
+        fields = fields[:25]
     return {
         'author': {'name': f'Veille CTI — {report.feed_name}'},
         'title': f'Rapport du {report.period}',
         'description': '\n'.join(desc_lines)[:EMBED_DESC_MAX],
         'color': color,
-        'fields': fields[:25],  # Discord: 25 fields max per embed
+        'fields': fields,
         'timestamp': report.generated_at.isoformat(),
         'footer': {'text': footer[:2048]},
     }
@@ -145,15 +165,18 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
                     retry_after = 1.0
                 await asyncio.sleep(min(retry_after, MAX_RETRY_AFTER_S))
                 continue
-            if resp.status_code >= 500:
+            if resp.status_code >= 500 and attempt < 2:
                 log.warning('discord webhook 5xx (%s), retrying', resp.status_code)
                 await asyncio.sleep(2**attempt)
                 continue
+            if resp.status_code >= 500:
+                break  # last attempt: fall through to the final error log
             log.warning('discord webhook %s: %s', resp.status_code, resp.text[:200])
             return  # 4xx (bad webhook/payload) is not retryable
         except httpx.HTTPError as e:
             log.warning('discord webhook attempt %d failed: %s', attempt + 1, e)
-            await asyncio.sleep(2**attempt)
+            if attempt < 2:
+                await asyncio.sleep(2**attempt)
     log.error('discord webhook failed after 3 attempts')
 
 

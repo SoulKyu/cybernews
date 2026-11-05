@@ -118,7 +118,7 @@ async def test_notify_reports_sends_rich_embed_no_files():
         await notify_reports(WEBHOOK, [make_report()], client=client)
     assert route.called
     req = route.calls.last.request
-    assert b'payload_json' not in req.content or b'files[' not in req.content  # plus de pièce jointe
+    assert b'files[' not in req.content and req.headers['content-type'].startswith('application/json')  # plus de pièce jointe
     assert 'with_components=true' in str(req.url)  # boutons lien activés
     assert 'wait=true' in str(req.url)
     body = json.loads(req.content)  # mode json (pas multipart)
@@ -183,3 +183,22 @@ def test_webhook_url_already_has_query():
     u = _webhook_url('https://discord.com/api/webhooks/1/abc?foo=bar', with_components=True)
     assert 'foo=bar' in u and 'wait=true' in u and 'with_components=true' in u and '?' in u
     assert u.count('?') == 1
+
+
+def test_chunk_field_hard_splits_oversized_line():
+    from cybernews_agent.discord import _chunk_field
+
+    fields = _chunk_field('X', ['a' * 2500])
+    assert len(fields) == 3
+    assert all(len(f['value']) <= 1024 for f in fields)
+    assert ''.join(f['value'] for f in fields) == 'a' * 2500
+
+
+def test_items_field_skips_non_http_links():
+    from cybernews_agent.report import FeedItemSummary
+
+    r = make_report()
+    r.items = [FeedItemSummary(title='evil', link='javascript:alert(1)')]
+    e = build_report_embed(r)
+    items_field = next(f for f in e['fields'] if 'Items' in f['name'])
+    assert 'javascript:' not in items_field['value']
