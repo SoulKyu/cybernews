@@ -20,6 +20,7 @@ _SEVERITY_COLOR = {
 _COLOR_NONE = 0x2ECC71  # vert : rien de notable
 
 EMBED_DESC_MAX = 4096
+EMBED_TOTAL_MAX = 6000  # Discord: total chars of one message's embeds (title+desc+fields+footer)
 FIELD_VALUE_MAX = 1024
 FIELD_NAME_MAX = 256
 MAX_BUTTONS = 5  # 5 boutons max par action row
@@ -115,14 +116,26 @@ def build_report_embed(report: FeedReport) -> dict:
     if len(fields) > 25:  # Discord: 25 fields max per embed
         log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - 25)
         fields = fields[:25]
+    title = f'Rapport du {report.period}'
+    description = '\n'.join(desc_lines)[:EMBED_DESC_MAX]
+    author = f'Veille CTI — {report.feed_name}'
+    footer_text = footer[:2048]
+    # Discord caps the whole message at 6000 chars: drop lowest-priority fields (end of list) until it fits
+    total = len(author) + len(title) + len(description) + len(footer_text) + sum(
+        len(f['name']) + len(f['value']) for f in fields
+    )
+    while total > EMBED_TOTAL_MAX and fields:
+        dropped = fields.pop()
+        total -= len(dropped['name']) + len(dropped['value'])
+        log.warning('embed %s: field %r dropped to fit the 6000-char Discord limit', report.feed_name, dropped['name'])
     return {
-        'author': {'name': f'Veille CTI — {report.feed_name}'},
-        'title': f'Rapport du {report.period}',
-        'description': '\n'.join(desc_lines)[:EMBED_DESC_MAX],
+        'author': {'name': author},
+        'title': title,
+        'description': description,
         'color': color,
         'fields': fields,
         'timestamp': report.generated_at.isoformat(),
-        'footer': {'text': footer[:2048]},
+        'footer': {'text': footer_text},
     }
 
 

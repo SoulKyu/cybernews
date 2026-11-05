@@ -202,3 +202,24 @@ def test_items_field_skips_non_http_links():
     e = build_report_embed(r)
     items_field = next(f for f in e['fields'] if 'Items' in f['name'])
     assert 'javascript:' not in items_field['value']
+
+
+def test_embed_total_under_6000_chars():
+    r = make_report()
+    r.attacker_perspective.attack_chain = [f'step {i} ' + 'x' * 900 for i in range(10)]
+    r.mitigations = [f'mitigation {i} ' + 'y' * 900 for i in range(10)]
+    from cybernews_agent.report import Vulnerability
+
+    r.vulnerabilities = [
+        Vulnerability(identifier=f'CVE-2026-{i}', severity='critical', cvss=9.9, affected=[],
+                      exploited_in_wild=True, description='z' * 500)
+        for i in range(10)
+    ]
+    e = build_report_embed(r)
+    total = len(e['author']['name']) + len(e['title']) + len(e['description']) + len(e['footer']['text']) + sum(
+        len(f['name']) + len(f['value']) for f in e['fields']
+    )
+    assert total <= 6000
+    # the most important fields survive the cap
+    names = [f['name'] for f in e['fields']]
+    assert any('Vulnérabilités' in n for n in names)
