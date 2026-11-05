@@ -1,6 +1,7 @@
 pydantic-ai/
 agent/.venv/
 agent/.env
+agent/data/
 agent/reports/
 __pycache__/
 *.pyc
