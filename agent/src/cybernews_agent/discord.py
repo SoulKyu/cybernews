@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from .report import FeedReport, md_escape
+from .report import FeedReport, md_escape, safe_url
 
 log = logging.getLogger('cybernews.discord')
 
@@ -20,7 +20,7 @@ _SEVERITY_COLOR = {
 _COLOR_NONE = 0x2ECC71  # vert : rien de notable
 
 # Discord counts lengths in UTF-16 code units, not code points (astral emoji = 2 units)
-EMBED_TOTAL_MAX = 6000  # total chars of one message's embeds (author+title+desc+fields+footer)
+EMBED_TOTAL_MAX = 6000  # total UTF-16 units of one message's embeds (author+title+desc+fields+footer)
 EMBED_DESC_MAX = 4096
 EMBED_TITLE_MAX = 256
 EMBED_AUTHOR_MAX = 256
@@ -126,7 +126,7 @@ def build_report_embed(report: FeedReport) -> dict:
     fields += _chunk_field(
         '📰 Items',
         [
-            f'- [{md_escape(it.title[:80])}]({it.link})'
+            f'- [{md_escape(it.title[:80])}]({safe_url(it.link)})'
             if it.link.startswith(('http://', 'https://'))
             else f'- {md_escape(it.title[:80])}'
             for it in report.items[:10]
@@ -180,7 +180,7 @@ def build_link_buttons(report: FeedReport) -> list[dict]:
     for it in report.items:
         if it.link and it.link not in seen and it.link.startswith(('http://', 'https://')):
             seen.add(it.link)
-            buttons.append({'type': 2, 'style': 5, 'label': it.title[:80] or it.link[:80], 'url': it.link})
+            buttons.append({'type': 2, 'style': 5, 'label': _truncate(it.title, 80) or it.link[:80], 'url': it.link})
         if len(buttons) >= MAX_BUTTONS:
             break
     if not buttons:

@@ -215,11 +215,10 @@ def test_embed_total_under_6000_chars():
                       exploited_in_wild=True, description='z' * 500)
         for i in range(10)
     ]
+    from cybernews_agent.discord import _embed_size
+
     e = build_report_embed(r)
-    total = len(e['author']['name']) + len(e['title']) + len(e['description']) + len(e['footer']['text']) + sum(
-        len(f['name']) + len(f['value']) for f in e['fields']
-    )
-    assert total <= 6000
+    assert _embed_size(e) <= 6000  # counted in UTF-16 units, like Discord
     # the most important fields survive the cap
     names = [f['name'] for f in e['fields']]
     assert any('Vulnérabilités' in n for n in names)
@@ -234,7 +233,6 @@ def test_embed_escapes_hostile_feed_title():
     e = build_report_embed(r)
     blob = json.dumps(e, ensure_ascii=False)
     assert '](https://evil.example)' not in blob  # no masked-link breakout
-    assert 'evil.example' not in blob.split('components')[0] or True  # buttons only carry allowlisted item links
     items_field = next(f for f in e['fields'] if 'Items' in f['name'])
     assert '(https://evil.example)' not in items_field['value']  # '(' escaped -> no masked-link breakout
     assert 'x\\]\\(' in items_field['value']  # hostile title visibly escaped
@@ -249,7 +247,7 @@ async def test_notify_reports_isolates_broken_report(monkeypatch):
     def boom(report):
         if report.feed_name == 'bad':
             raise ValueError('broken report')
-        return d.build_report_embed.__wrapped__(report) if hasattr(d.build_report_embed, '__wrapped__') else orig(report)
+        return orig(report)
 
     orig = d.build_report_embed
     monkeypatch.setattr(d, 'build_report_embed', boom)
@@ -274,3 +272,20 @@ def test_chunk_field_utf16_units():
     fields = _chunk_field('X', ['🚨' * 600])  # 600 astral chars = 1200 UTF-16 units > 1024
     assert len(fields) >= 2
     assert all(_clen(f['value']) <= 1024 for f in fields)
+
+
+def test_items_link_slot_cannot_break_out():
+    from cybernews_agent.report import FeedItemSummary
+
+    r = make_report()
+    r.items = [
+        FeedItemSummary(title='legit', link='https://ok.example/a) [click](https://phish.example)'),
+        FeedItemSummary(title='nl', link='https://ok.example/b\n## INJECTED'),
+    ]
+    e = build_report_embed(r)
+    items_field = next(f for f in e['fields'] if 'Items' in f['name'])
+    v = items_field['value']
+    assert '](https://phish.example)' not in v and '(https://phish.example)' not in v  # no breakout into a 2nd link
+    assert 'phish.example%29' in v               # phish host only survives encoded inside the single legit link
+    assert '](https://ok.example/a%29' in v      # legit masked link intact, its ')' encoded
+    assert 'b\n' not in v                         # newline inside the hostile link stripped
