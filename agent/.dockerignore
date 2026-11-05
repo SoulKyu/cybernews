@@ -1,0 +1,10 @@
+.venv/
+.uv-cache/
+data/
+reports/
+tests/
+helm/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/

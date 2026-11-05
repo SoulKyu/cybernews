@@ -1,4 +1,5 @@
 import hashlib
+import time
 from dataclasses import dataclass
 
 import feedparser
@@ -15,6 +16,7 @@ class FeedItem:
     guid: str
     published: str
     summary: str
+    published_ts: float = 0.0  # epoch seconds, 0 when unparsed — sorts last
 
 
 def item_hash(item: FeedItem) -> str:
@@ -35,6 +37,16 @@ async def fetch_feed(url: str, *, client: httpx.AsyncClient, timeout_s: float, m
     return b''.join(chunks)
 
 
+def _ts(entry: dict) -> float:
+    parsed = entry.get('published_parsed') or entry.get('updated_parsed')
+    if parsed:
+        try:
+            return time.mktime(parsed)
+        except (OverflowError, ValueError):
+            return 0.0
+    return 0.0
+
+
 def parse_feed(content: bytes) -> list[FeedItem]:
     """Parse RSS/Atom; never raises on garbage — returns [] so one bad feed can't kill the run."""
     parsed = feedparser.parse(content)
@@ -42,13 +54,16 @@ def parse_feed(content: bytes) -> list[FeedItem]:
         return []
     items: list[FeedItem] = []
     for e in parsed.entries:
+        link = str(e.get('link', '')).strip()
+        guid = str(e.get('id', e.get('guid', '')) or link)
         items.append(
             FeedItem(
                 title=str(e.get('title', '')).strip(),
-                link=str(e.get('link', '')).strip(),
-                guid=str(e.get('id', e.get('guid', '')) or e.get('link', '')),
+                link=link,
+                guid=guid,
                 published=str(e.get('published', '')),
                 summary=str(e.get('summary', '')),
+                published_ts=_ts(e),
             )
         )
     return items
@@ -65,6 +80,6 @@ async def new_items(
 ) -> list[FeedItem]:
     content = await fetch_feed(feed.url, client=client, timeout_s=timeout_s, max_bytes=max_bytes)
     items = parse_feed(content)
-    fresh = [it for it in items if it.link and not store.is_seen(feed.name, item_hash(it))]
-    fresh.sort(key=lambda it: it.published, reverse=True)
+    fresh = [it for it in items if (it.guid or it.link) and not store.is_seen(feed.name, item_hash(it))]
+    fresh.sort(key=lambda it: it.published_ts, reverse=True)  # newest first, unparsed last
     return fresh[:limit]

@@ -1,7 +1,10 @@
 import asyncio
 import logging
 
+import httpx
+
 from .config import Settings
+from .discord import notify_error
 from .pipeline import run_once
 
 log = logging.getLogger('cybernews.watcher')
@@ -18,8 +21,16 @@ async def watch(settings: Settings, *, max_cycles: int | None = None) -> None:
         cycle += 1
         try:
             await run_once(settings)
-        except Exception:
+        except Exception as e:
             log.exception('cycle %d failed', cycle)
+            if settings.discord_enabled and settings.discord_webhook_url:
+                try:
+                    async with httpx.AsyncClient() as client:
+                        await notify_error(
+                            settings.discord_webhook_url, f'watch cycle {cycle}: {type(e).__name__}: {e}', client=client
+                        )
+                except Exception:
+                    log.exception('discord alert failed')
         if max_cycles is not None and cycle >= max_cycles:
             return
         await asyncio.sleep(settings.poll_interval_s)

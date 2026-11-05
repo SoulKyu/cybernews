@@ -1,4 +1,9 @@
+import json
+
+import pytest
+from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 from cybernews_agent.config import Settings
 from cybernews_agent.models import MISTRAL_BASE_URL, mistral_responses
@@ -12,3 +17,52 @@ def test_factory_targets_mistral_responses_api():
     # the underlying client must hit Mistral's /v1 base (Responses API lives at /v1/responses)
     assert str(m.client.base_url) == f'{MISTRAL_BASE_URL}/'
     assert MISTRAL_BASE_URL == 'https://api.mistral.ai/v1'
+
+
+def test_factory_fails_fast_without_api_key():
+    with pytest.raises(ValueError, match='MISTRAL_API_KEY'):
+        mistral_responses('mistral-large-latest', Settings(mistral_api_key=''))
+
+
+def test_responses_api_request_shape():
+    """The agent must POST to /v1/responses on api.mistral.ai (Mistral Responses API)."""
+    import httpx2
+
+    captured: dict = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured['url'] = str(request.url)
+        captured['body'] = json.loads(request.content)
+        return httpx2.Response(
+            200,
+            json={
+                'id': 'resp_1',
+                'object': 'response',
+                'created_at': 0,
+                'model': 'mistral-large-latest',
+                'status': 'completed',
+                'output': [
+                    {
+                        'type': 'message',
+                        'id': 'msg_1',
+                        'role': 'assistant',
+                        'status': 'completed',
+                        'content': [{'type': 'output_text', 'text': 'ok', 'annotations': []}],
+                    }
+                ],
+                'usage': {'input_tokens': 5, 'output_tokens': 2, 'total_tokens': 7},
+            },
+        )
+
+    provider = OpenAIProvider(
+        base_url=MISTRAL_BASE_URL,
+        api_key='test-key',
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    model = OpenAIResponsesModel('mistral-large-latest', provider=provider)
+    agent = Agent(model)  # text output
+    result = agent.run_sync('hello')
+    assert result.output == 'ok'
+    assert captured['url'] == 'https://api.mistral.ai/v1/responses'
+    assert captured['body']['model'] == 'mistral-large-latest'
+    assert 'input' in captured['body']

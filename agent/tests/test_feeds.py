@@ -74,3 +74,20 @@ async def test_new_items_limit(tmp_path):
         items = await new_items(feed, store, client=client, timeout_s=5, max_bytes=10**6, limit=1)
         assert len(items) == 1
     store.close()
+
+
+def test_parse_feed_published_ts_sorts_newest_first():
+    items = parse_feed(FIXTURE)
+    ts = {it.guid: it.published_ts for it in items}
+    assert ts['g2'] > ts['g1']  # 11:00 > 10:00
+
+
+def test_parse_feed_atom():
+    atom = b'''<?xml version="1.0"?>
+    <feed xmlns="http://www.w3.org/2005/Atom"><title>a</title>
+    <entry><title>Atom item</title><link href="https://example.com/atom1"/><id>urn:a1</id>
+    <updated>2026-11-05T09:00:00Z</updated><summary>s</summary></entry>
+    </feed>'''
+    items = parse_feed(atom)
+    assert len(items) == 1
+    assert items[0].title == 'Atom item' and items[0].guid == 'urn:a1' and items[0].published_ts > 0

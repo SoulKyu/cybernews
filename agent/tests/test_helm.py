@@ -50,9 +50,14 @@ def test_helm_template_if_available():
     assert len(feeds) >= 1
     assert all(f.url.startswith('http') for f in feeds)
 
-    # deployment must run the watcher with the secret env
+    # deployment must run the watcher via image ENTRYPOINT + args, with hardening
     dep = next(d for d in docs if d['kind'] == 'Deployment')
-    c = dep['spec']['template']['spec']['containers'][0]
-    assert c['command'] == ['cybernews-agent', 'watch']
+    spec = dep['spec']['template']['spec']
+    c = spec['containers'][0]
+    assert c.get('args') == ['watch'] and 'command' not in c  # ENTRYPOINT is cybernews-agent in the image
+    assert spec['securityContext']['fsGroup'] == 1000
+    assert spec['securityContext']['runAsNonRoot'] is True
+    assert dep['spec']['strategy']['type'] == 'Recreate'  # RWO PVC + 1 replica
+    assert spec['automountServiceAccountToken'] is False
     env_names = {e['name'] for e in c['env']}
     assert {'MISTRAL_API_KEY', 'DISCORD_WEBHOOK_URL', 'POLL_INTERVAL_S'} <= env_names

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -63,3 +64,22 @@ async def test_notify_reports_4xx_not_retried():
     async with httpx.AsyncClient() as client:
         await notify_reports(WEBHOOK, [(make_report(), Path('/nonexistent.md'))], client=client)
     assert route.call_count == 1
+
+
+@respx.mock
+async def test_notify_reports_5xx_retried():
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(500), httpx.Response(502), httpx.Response(204)]
+    )
+    async with httpx.AsyncClient() as client:
+        await notify_reports(WEBHOOK, [(make_report(), Path('/nonexistent.md'))], client=client)
+    assert route.call_count == 3
+
+
+@respx.mock
+async def test_notify_disables_mentions():
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        await notify_error(WEBHOOK, 'boom <@everyone>', client=client)
+    body = json.loads(route.calls.last.request.content)
+    assert body['allowed_mentions'] == {'parse': []}

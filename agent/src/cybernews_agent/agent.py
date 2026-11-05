@@ -1,6 +1,8 @@
+import ipaddress
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from urllib.parse import urlparse
 
 import httpx
 from pydantic_ai import Agent, RunContext
@@ -29,6 +31,7 @@ class AnalystDeps:
     items: list[FeedItem] = field(default_factory=list)
     settings: Settings = field(default_factory=lambda: Settings(mistral_api_key=''))
     client: httpx.AsyncClient | None = None
+    allowed_hosts: frozenset[str] = frozenset()  # netlocs of the feed items' links — the only fetchable hosts
 
 
 def _strip_html(text: str) -> str:
@@ -37,12 +40,34 @@ def _strip_html(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
-async def fetch_article_text(url: str, settings: Settings, client: httpx.AsyncClient) -> str:
-    """Fetch one article (http/https only), strip HTML, truncate. Returns an error string on failure."""
+def host_allowed(url: str, allowed_hosts: frozenset[str]) -> bool:
+    """SSRF guard: only hosts of the current feed items, and never private/loopback/link-local IPs."""
     if not url.startswith(('http://', 'https://')):
-        return 'refused: not an http(s) url'
+        return False
+    host = (urlparse(url).hostname or '').lower()
+    if host in allowed_hosts:
+        try:
+            ip = ipaddress.ip_address(host)
+            return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved)
+        except ValueError:
+            return True  # a hostname from the allowlist, not an IP literal
+    return False
+
+
+async def fetch_article_text(
+    url: str, settings: Settings, client: httpx.AsyncClient, allowed_hosts: frozenset[str]
+) -> str:
+    """Fetch one article (allowlisted host only, no redirects), strip HTML, truncate.
+
+    Returns an error string on failure — never raises.
+    """
+    if not host_allowed(url, allowed_hosts):
+        return 'refused: url not in the feed items allowlist'
     try:
-        async with client.stream('GET', url, timeout=settings.fetch_timeout_s, follow_redirects=True) as resp:
+        # no follow_redirects: a redirect could leave the allowlisted host
+        async with client.stream('GET', url, timeout=settings.fetch_timeout_s, follow_redirects=False) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                return 'refused: redirects are not followed'
             resp.raise_for_status()
             chunks: list[bytes] = []
             size = 0
@@ -66,6 +91,10 @@ def format_items(items: list[FeedItem]) -> str:
     )
 
 
+def allowed_hosts_for(items: list[FeedItem]) -> frozenset[str]:
+    return frozenset((urlparse(it.link).hostname or '').lower() for it in items if it.link)
+
+
 def build_analyst(model: Model) -> Agent[AnalystDeps, FeedReport]:
     agent: Agent[AnalystDeps, FeedReport] = Agent(
         model,
@@ -81,10 +110,10 @@ def build_analyst(model: Model) -> Agent[AnalystDeps, FeedReport]:
 
     @agent.tool
     async def fetch_article(ctx: RunContext[AnalystDeps], url: str) -> str:
-        """Fetch the full text of one article (only http/https links from the feed). Max 8000 chars."""
+        """Fetch the full text of one article. Only links from the current feed items are fetchable."""
         if ctx.deps.client is None:
             return 'refused: no http client configured'
-        return await fetch_article_text(url, ctx.deps.settings, ctx.deps.client)
+        return await fetch_article_text(url, ctx.deps.settings, ctx.deps.client, ctx.deps.allowed_hosts)
 
     return agent
 
@@ -95,8 +124,9 @@ async def analyze_feed(
     model: Model,
     settings: Settings,
     client: httpx.AsyncClient,
-) -> FeedReport:
-    deps = AnalystDeps(items=items, settings=settings, client=client)
+) -> tuple[FeedReport, int]:
+    """Run the analyst agent; returns (report, tokens used). Identity fields are pinned locally."""
+    deps = AnalystDeps(items=items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(items))
     agent = build_analyst(model)
     today = datetime.now().astimezone()
     prompt = (
@@ -108,8 +138,7 @@ async def analyze_feed(
     )
     result = await agent.run(prompt, deps=deps)
     report = result.output
-    # pin identity fields locally — never trust the model for these
     report.feed_name = feed.name
     report.generated_at = today
     report.period = today.date().isoformat()
-    return report
+    return report, result.usage.total_tokens

@@ -5,7 +5,9 @@ metadata:
   labels:
     app.kubernetes.io/name: {{ include "cybernews-agent.name" . }}
 spec:
-  replicas: {{ .Values.replicas }}
+  replicas: 1  # single watcher; RWO PVC forbids more
+  strategy:
+    type: Recreate  # RWO PVC + 1 replica: RollingUpdate would deadlock the rollout
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "cybernews-agent.name" . }}
@@ -15,11 +17,23 @@ spec:
         app.kubernetes.io/name: {{ include "cybernews-agent.name" . }}
     spec:
       serviceAccountName: {{ include "cybernews-agent.fullname" . }}
+      automountServiceAccountToken: false  # the pod only egresses; no K8s API needed
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000  # let UID 1000 write the PVC
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: watcher
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["cybernews-agent", "watch"]
+          args: ["watch"]  # image ENTRYPOINT is cybernews-agent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           env:
             - name: MISTRAL_API_KEY
               valueFrom:
@@ -53,6 +67,8 @@ spec:
             - name: feeds
               mountPath: /config
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
           resources: {{ .Values.resources | toYaml | nindent 12 }}
       volumes:
         - name: data
@@ -61,3 +77,5 @@ spec:
         - name: feeds
           configMap:
             name: {{ include "cybernews-agent.fullname" . }}-feeds
+        - name: tmp
+          emptyDir: {}

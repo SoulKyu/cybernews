@@ -50,10 +50,20 @@ class FeedReport(BaseModel):
     detection: list[str] = Field(default_factory=list)  # sigma/yara/ids rules
     sources: list[str] = Field(default_factory=list)
     reviews: list[ReviewVerdict] = Field(default_factory=list)
+    run_tokens: int = 0  # LLM tokens consumed for this report (analyst + reviewers)
+
+
+_MD_CHARS = '\\`*_[]()#>|~'
+
+
+def _md_escape(text: str) -> str:
+    """Escape markdown metacharacters — feed/article text is attacker-controlled."""
+    text = text.replace('\n', ' ')
+    return ''.join(f'\\{c}' if c in _MD_CHARS else c for c in text)
 
 
 def _esc(cell: str) -> str:
-    return cell.replace('|', '\\|').replace('\n', ' ')
+    return _md_escape(cell)  # includes pipe escaping, safe in table cells
 
 
 def render_markdown(report: FeedReport) -> str:
@@ -83,7 +93,7 @@ def render_markdown(report: FeedReport) -> str:
         lines.append('Aucune vulnérabilité critique identifiée sur la période.')
     lines += ['', '## Items', '']
     for i, item in enumerate(report.items, 1):
-        lines.append(f"{i}. **{item.title}** — {item.summary} ({item.link})")
+        lines.append(f"{i}. **{_md_escape(item.title)}** — {_md_escape(item.summary)} ({item.link})")
     lines += ['', '## Vulnérabilités', '']
     if report.vulnerabilities:
         lines += [
@@ -97,7 +107,7 @@ def render_markdown(report: FeedReport) -> str:
             )
         lines.append('')
         for v in report.vulnerabilities:
-            lines += [f'### {v.identifier}', '', v.description, '']
+            lines += [f'### {_md_escape(v.identifier)}', '', _md_escape(v.description), '']
     else:
         lines += ['Aucune.', '']
     ap = report.attacker_perspective
@@ -110,17 +120,17 @@ def render_markdown(report: FeedReport) -> str:
         '### Chaîne d\'attaque',
         '',
     ]
-    lines += [f'{i}. {step}' for i, step in enumerate(ap.attack_chain, 1)] or ['- Non évalué', '']
+    lines += [f'{i}. {_md_escape(step)}' for i, step in enumerate(ap.attack_chain, 1)] or ['- Non évalué', '']
     lines += ['', '### TTP MITRE ATT&CK', '']
-    lines += [f'- {t}' for t in ap.mitre_attack_ttps] or ['- Aucun mapping', '']
+    lines += [f'- {_md_escape(t)}' for t in ap.mitre_attack_ttps] or ['- Aucun mapping', '']
     lines += ['', '### Prérequis', '']
-    lines += [f'- {p}' for p in ap.prerequisites] or ['- Aucun', '']
+    lines += [f'- {_md_escape(p)}' for p in ap.prerequisites] or ['- Aucun', '']
     lines += ['', '### IoC', '']
-    lines += [f'- `{ioc}`' for ioc in ap.iocs] or ['- Aucun publié', '']
+    lines += [f'- `{_md_escape(ioc)}`' for ioc in ap.iocs] or ['- Aucun publié', '']
     lines += ['', '## Mitigations', '']
-    lines += [f'- {m}' for m in report.mitigations] or ['- Aucune', '']
+    lines += [f'- {_md_escape(m)}' for m in report.mitigations] or ['- Aucune', '']
     lines += ['', '## Détection', '']
-    lines += [f'- {d}' for d in report.detection] or ['- Aucune règle proposée', '']
+    lines += [f'- {_md_escape(d)}' for d in report.detection] or ['- Aucune règle proposée', '']
     lines += ['', '## Sources', '']
     lines += [f'- {s}' for s in report.sources] or ['- Aucune', '']
     if report.reviews:
@@ -129,8 +139,10 @@ def render_markdown(report: FeedReport) -> str:
             status = 'APPROUVÉ' if r.approved else 'CHANGEMENTS DEMANDÉS'
             lines.append(f'- **{r.reviewer_model}** — {status} ({r.reviewed_at.isoformat()})')
             for issue in r.issues:
-                lines.append(f'  - issue : {issue}')
+                lines.append(f'  - issue : {_md_escape(issue)}')
             for s in r.suggestions:
-                lines.append(f'  - suggestion : {s}')
+                lines.append(f'  - suggestion : {_md_escape(s)}')
         lines.append('')
+    if report.run_tokens:
+        lines += ['', f'---\n*Coût LLM : {report.run_tokens} tokens (analyste + reviewers).*', '']
     return '\n'.join(lines)

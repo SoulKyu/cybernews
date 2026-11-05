@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -9,6 +10,13 @@ from .report import FeedReport
 log = logging.getLogger('cybernews.discord')
 
 _SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'unknown': 0}
+MAX_FILE_BYTES = 8 * 1024 * 1024  # Discord attachment limit
+MAX_FILES = 10
+
+
+def _webhook_url(webhook_url: str) -> str:
+    sep = '&' if '?' in webhook_url else '?'
+    return f'{webhook_url}{sep}wait=true'
 
 
 async def _post_with_retry(
@@ -16,21 +24,27 @@ async def _post_with_retry(
 ) -> None:
     data: dict[str, str] = {}
     if payload is not None:
-        import json
-
         data['payload_json'] = json.dumps(payload)
+    url = _webhook_url(webhook_url)
     for attempt in range(3):
         try:
             if files:
                 multipart = [(f'files[{i}]', (name, content, mime)) for i, (name, content, mime) in enumerate(files)]
-                resp = await client.post(f'{webhook_url}?wait=true', data=data, files=multipart, timeout=30)
+                resp = await client.post(url, data=data, files=multipart, timeout=30)
             else:
-                resp = await client.post(f'{webhook_url}?wait=true', json=payload, timeout=30)
+                resp = await client.post(url, json=payload, timeout=30)
             if resp.status_code in (200, 204):
                 return
             if resp.status_code == 429:
-                retry_after = resp.json().get('retry_after', 1)
-                await asyncio.sleep(float(retry_after))
+                try:
+                    retry_after = float(resp.json().get('retry_after', 1))
+                except (json.JSONDecodeError, AttributeError, ValueError):
+                    retry_after = 1.0
+                await asyncio.sleep(retry_after)
+                continue
+            if resp.status_code >= 500:
+                log.warning('discord webhook 5xx (%s), retrying', resp.status_code)
+                await asyncio.sleep(2**attempt)
                 continue
             log.warning('discord webhook %s: %s', resp.status_code, resp.text[:200])
             return  # 4xx (bad webhook/payload) is not retryable
@@ -63,12 +77,16 @@ async def notify_reports(
 ) -> None:
     """Send one message with an embed summary + the .md reports as attachments. Never raises."""
     try:
-        files = [
-            (path.name, path.read_bytes(), 'text/markdown') for _report, path in reports if path.exists()
-        ]
-        await _post_with_retry(
-            webhook_url, client=client, payload={'embeds': [_reports_embed(reports)]}, files=files or None
-        )
+        files: list[tuple[str, bytes, str]] = []
+        for _report, path in reports[:MAX_FILES]:
+            if not path.exists():
+                continue
+            if path.stat().st_size > MAX_FILE_BYTES:
+                log.warning('skipping %s: too large for Discord (>8MiB)', path)
+                continue
+            files.append((path.name, path.read_bytes(), 'text/markdown'))
+        payload = {'embeds': [_reports_embed(reports)], 'allowed_mentions': {'parse': []}}
+        await _post_with_retry(webhook_url, client=client, payload=payload, files=files or None)
     except Exception:
         log.exception('notify_reports failed')
 
@@ -76,11 +94,16 @@ async def notify_reports(
 async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncClient) -> None:
     """Alert embed on pipeline failure. Never raises."""
     try:
-        await _post_with_retry(
-            webhook_url,
-            client=client,
-            payload={'embeds': [{'title': 'Cybernews — ERREUR pipeline', 'description': message[:1000], 'color': 0xFF0000}]},
-            files=None,
-        )
+        payload = {
+            'embeds': [
+                {
+                    'title': 'Cybernews — ERREUR pipeline',
+                    'description': message[:1000],
+                    'color': 0xFF0000,
+                }
+            ],
+            'allowed_mentions': {'parse': []},
+        }
+        await _post_with_retry(webhook_url, client=client, payload=payload, files=None)
     except Exception:
         log.exception('notify_error failed')

@@ -58,7 +58,7 @@ async def test_review_and_fix_approves_in_order():
         'zai-glm-5-3': TestModel(custom_output_args=verdict_args(True, 'zai-glm-5-3')),
         'deepseek-v4-1-flash-1017': TestModel(custom_output_args=verdict_args(True, 'deepseek-v4-1-flash-1017')),
     }
-    report, reviews = await review_and_fix(
+    report, reviews, _tokens = await review_and_fix(
         draft(),
         settings,
         analyst_model=TestModel(custom_output_args=report_args()),
@@ -77,7 +77,7 @@ async def test_review_and_fix_correction_loop_terminates():
         'zai-glm-5-3': TestModel(custom_output_args=verdict_args(False)),
         'deepseek-v4-1-flash-1017': TestModel(custom_output_args=verdict_args(False)),
     }
-    report, reviews = await review_and_fix(
+    report, reviews, _tokens = await review_and_fix(
         draft(),
         settings,
         analyst_model=TestModel(custom_output_args=report_args()),
@@ -96,7 +96,7 @@ async def test_review_and_fix_mixed_verdicts():
         'zai-glm-5-3': TestModel(custom_output_args=verdict_args(False)),  # never approves
         'deepseek-v4-1-flash-1017': TestModel(custom_output_args=verdict_args(True)),
     }
-    report, reviews = await review_and_fix(
+    report, reviews, _tokens = await review_and_fix(
         draft(),
         settings,
         analyst_model=TestModel(custom_output_args=report_args()),
