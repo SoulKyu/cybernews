@@ -38,7 +38,9 @@ agent/
 
 ```bash
 cd agent
-uv sync --group dev
+# depuis ce repo seul (sans le checkout pydantic-ai à côté) : deps depuis PyPI
+uv sync --no-sources --group dev
+# avec le checkout local ../pydantic-ai/pydantic_ai_slim à côté : uv sync --group dev (path dep)
 cp .env.example .env   # renseigner MISTRAL_API_KEY, DISCORD_WEBHOOK_URL
 uv run pytest -v        # tests (aucun appel réseau réel)
 cybernews-agent run                      # one-shot, tous les flux
