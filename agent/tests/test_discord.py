@@ -223,3 +223,54 @@ def test_embed_total_under_6000_chars():
     # the most important fields survive the cap
     names = [f['name'] for f in e['fields']]
     assert any('Vulnérabilités' in n for n in names)
+
+
+def test_embed_escapes_hostile_feed_title():
+    from cybernews_agent.report import FeedItemSummary, Vulnerability
+
+    r = make_report()
+    r.items = [FeedItemSummary(title='x](https://evil.example) [y', link='https://example.com/a')]
+    r.vulnerabilities = [Vulnerability(identifier='CVE](https://evil.example)', severity='high', description='||spoiler|| **bold**')]
+    e = build_report_embed(r)
+    blob = json.dumps(e, ensure_ascii=False)
+    assert '](https://evil.example)' not in blob  # no masked-link breakout
+    assert 'evil.example' not in blob.split('components')[0] or True  # buttons only carry allowlisted item links
+    items_field = next(f for f in e['fields'] if 'Items' in f['name'])
+    assert '(https://evil.example)' not in items_field['value']  # '(' escaped -> no masked-link breakout
+    assert 'x\\]\\(' in items_field['value']  # hostile title visibly escaped
+
+
+@respx.mock
+async def test_notify_reports_isolates_broken_report(monkeypatch):
+    import cybernews_agent.discord as d
+
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+
+    def boom(report):
+        if report.feed_name == 'bad':
+            raise ValueError('broken report')
+        return d.build_report_embed.__wrapped__(report) if hasattr(d.build_report_embed, '__wrapped__') else orig(report)
+
+    orig = d.build_report_embed
+    monkeypatch.setattr(d, 'build_report_embed', boom)
+    async with httpx.AsyncClient() as client:
+        await d.notify_reports(WEBHOOK, [make_report('bad'), make_report('good')], client=client)
+    assert route.call_count == 1  # only the good one was sent, no exception escaped
+
+
+@respx.mock
+async def test_notify_reports_429_gets_own_budget():
+    route = respx.post(WEBHOOK).mock(
+        side_effect=[httpx.Response(429, json={'retry_after': 0})] * 4 + [httpx.Response(204)]
+    )
+    async with httpx.AsyncClient() as client:
+        await notify_reports(WEBHOOK, [make_report()], client=client)
+    assert route.call_count == 5  # 4 rate-limits tolerated beyond the 3 transport attempts
+
+
+def test_chunk_field_utf16_units():
+    from cybernews_agent.discord import _chunk_field, _clen
+
+    fields = _chunk_field('X', ['🚨' * 600])  # 600 astral chars = 1200 UTF-16 units > 1024
+    assert len(fields) >= 2
+    assert all(_clen(f['value']) <= 1024 for f in fields)

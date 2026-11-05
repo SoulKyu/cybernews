@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from .report import FeedReport
+from .report import FeedReport, md_escape
 
 log = logging.getLogger('cybernews.discord')
 
@@ -19,12 +19,29 @@ _SEVERITY_COLOR = {
 }
 _COLOR_NONE = 0x2ECC71  # vert : rien de notable
 
+# Discord counts lengths in UTF-16 code units, not code points (astral emoji = 2 units)
+EMBED_TOTAL_MAX = 6000  # total chars of one message's embeds (author+title+desc+fields+footer)
 EMBED_DESC_MAX = 4096
-EMBED_TOTAL_MAX = 6000  # Discord: total chars of one message's embeds (title+desc+fields+footer)
+EMBED_TITLE_MAX = 256
+EMBED_AUTHOR_MAX = 256
 FIELD_VALUE_MAX = 1024
 FIELD_NAME_MAX = 256
+FIELD_MAX_COUNT = 25
+FOOTER_MAX = 2048
 MAX_BUTTONS = 5  # 5 boutons max par action row
 MAX_RETRY_AFTER_S = 30.0  # cap server-supplied retry_after so the watcher is never stalled
+MAX_RATE_LIMIT_HITS = 5  # 429s get their own budget, separate from the 3 transport retries
+
+
+def _clen(s: str) -> int:
+    """UTF-16 code-unit length — what Discord actually counts against its limits."""
+    return len(s.encode('utf-16-le')) // 2
+
+
+def _truncate(s: str, max_units: int) -> str:
+    while _clen(s) > max_units and s:
+        s = s[:-1]
+    return s
 
 
 def _top_severity(report: FeedReport) -> str:
@@ -36,25 +53,27 @@ def _top_severity(report: FeedReport) -> str:
 
 
 def _chunk_field(name: str, lines: list[str]) -> list[dict]:
-    """One embed field per chunk of lines, each value <= 1024 chars (Discord limit).
+    """One embed field per chunk of lines, each value <= 1024 UTF-16 units (Discord limit).
 
     Lines longer than the limit are hard-split — a single oversized line would produce
-    a >1024 field value, Discord would 400, and the whole report message would be lost.
+    an oversized field value, Discord would 400, and the whole report message would be lost.
     """
     if not lines:
         return []
     chunks: list[str] = []
     current = ''
     for line in lines:
-        # hard-split any single line exceeding the field value limit
-        while len(line) > FIELD_VALUE_MAX:
+        while _clen(line) > FIELD_VALUE_MAX:  # hard-split oversized single lines (by UTF-16 units, no loss)
             if current:
                 chunks.append(current)
                 current = ''
-            chunks.append(line[:FIELD_VALUE_MAX])
-            line = line[FIELD_VALUE_MAX:]
+            piece = line[:FIELD_VALUE_MAX]  # code-point slice, then shrink to fit the unit budget
+            while _clen(piece) > FIELD_VALUE_MAX:
+                piece = piece[:-1]
+            chunks.append(piece)
+            line = line[len(piece):]
         candidate = f'{current}\n{line}' if current else line
-        if len(candidate) > FIELD_VALUE_MAX and current:
+        if _clen(candidate) > FIELD_VALUE_MAX and current:
             chunks.append(current)
             current = line
         else:
@@ -65,12 +84,16 @@ def _chunk_field(name: str, lines: list[str]) -> list[dict]:
     fields = []
     for i, chunk in enumerate(chunks):
         fname = name if n == 1 else f'{name} ({i + 1}/{n})'
-        fields.append({'name': fname[:FIELD_NAME_MAX], 'value': chunk, 'inline': False})
+        fields.append({'name': _truncate(fname, FIELD_NAME_MAX), 'value': chunk, 'inline': False})
     return fields
 
 
 def build_report_embed(report: FeedReport) -> dict:
-    """One rich embed per feed report: color by top severity, chunked fields, reviewer footer."""
+    """One rich embed per feed report: color by top severity, chunked fields, reviewer footer.
+
+    All feed/LLM-derived text is markdown-escaped (untrusted input); only URLs stay raw
+    (scheme-checked).
+    """
     top = _top_severity(report)
     color = _SEVERITY_COLOR.get(top, _COLOR_NONE)
     desc_lines = [
@@ -80,55 +103,48 @@ def build_report_embed(report: FeedReport) -> dict:
     if report.vulnerabilities:
         v = max(report.vulnerabilities, key=lambda x: (x.cvss if x.cvss is not None else 0))
         desc_lines.append(
-            f"La plus sévère : **{v.identifier}**"
+            f"La plus sévère : **{md_escape(v.identifier)}**"
             + (f' (CVSS {v.cvss})' if v.cvss is not None else '')
             + (' — ⚠️ exploitée dans la nature' if v.exploited_in_wild else '')
         )
     fields: list[dict] = []
     vuln_lines = [
-        f'**{v.identifier}** — {v.severity}'
+        f'**{md_escape(v.identifier)}** — {md_escape(v.severity)}'
         + (f' CVSS {v.cvss}' if v.cvss is not None else '')
         + (' ⚠️ in-the-wild' if v.exploited_in_wild else '')
-        + (f'\n{v.description[:200]}' if v.description else '')
+        + (f'\n{md_escape(v.description[:200])}' if v.description else '')
         for v in report.vulnerabilities[:10]
     ]
     fields += _chunk_field('🚨 Vulnérabilités', vuln_lines)
     ap = report.attacker_perspective
-    fields += _chunk_field('🎯 Chaîne d\'attaque', [f'{i}. {s}' for i, s in enumerate(ap.attack_chain, 1)])
-    fields += _chunk_field('🗺️ MITRE ATT&CK', [f'`{t}`' for t in ap.mitre_attack_ttps])
-    fields += _chunk_field('📋 Prérequis', [f'- {p}' for p in ap.prerequisites])
-    fields += _chunk_field('🔎 IoC', [f'`{i}`' for i in ap.iocs])
-    fields += _chunk_field('🛡️ Mitigations', [f'- {m}' for m in report.mitigations])
-    fields += _chunk_field('👁️ Détection', [f'- {d}' for d in report.detection])
+    fields += _chunk_field('🎯 Chaîne d\'attaque', [f'{i}. {md_escape(s)}' for i, s in enumerate(ap.attack_chain, 1)])
+    fields += _chunk_field('🗺️ MITRE ATT&CK', [f'`{md_escape(t)}`' for t in ap.mitre_attack_ttps])
+    fields += _chunk_field('📋 Prérequis', [f'- {md_escape(p)}' for p in ap.prerequisites])
+    fields += _chunk_field('🔎 IoC', [f'`{md_escape(i)}`' for i in ap.iocs])
+    fields += _chunk_field('🛡️ Mitigations', [f'- {md_escape(m)}' for m in report.mitigations])
+    fields += _chunk_field('👁️ Détection', [f'- {md_escape(d)}' for d in report.detection])
     fields += _chunk_field(
         '📰 Items',
         [
-            f'- [{it.title[:80]}]({it.link})'
+            f'- [{md_escape(it.title[:80])}]({it.link})'
             if it.link.startswith(('http://', 'https://'))
-            else f'- {it.title[:80]}'
+            else f'- {md_escape(it.title[:80])}'
             for it in report.items[:10]
         ],
     )
-    reviewers = ' '.join(f'{"✅" if r.approved else "❌"} {r.reviewer_model}' for r in report.reviews)
-    footer = f'cybernews-agent • période {report.period} • {report.run_tokens} tokens'
-    if reviewers:
-        footer += f' • reviewers : {reviewers}'
-    if len(fields) > 25:  # Discord: 25 fields max per embed
-        log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - 25)
-        fields = fields[:25]
-    title = f'Rapport du {report.period}'
-    description = '\n'.join(desc_lines)[:EMBED_DESC_MAX]
-    author = f'Veille CTI — {report.feed_name}'
-    footer_text = footer[:2048]
-    # Discord caps the whole message at 6000 chars: drop lowest-priority fields (end of list) until it fits
-    total = len(author) + len(title) + len(description) + len(footer_text) + sum(
-        len(f['name']) + len(f['value']) for f in fields
+    if len(fields) > FIELD_MAX_COUNT:
+        log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - FIELD_MAX_COUNT)
+        fields = fields[:FIELD_MAX_COUNT]
+    author = _truncate(f'Veille CTI — {report.feed_name}', EMBED_AUTHOR_MAX)
+    title = _truncate(f'Rapport du {report.period}', EMBED_TITLE_MAX)
+    description = _truncate('\n'.join(desc_lines), EMBED_DESC_MAX)
+    reviewers = ' '.join(f'{"✅" if r.approved else "❌"} {md_escape(r.reviewer_model)}' for r in report.reviews)
+    footer_text = _truncate(
+        f'cybernews-agent • période {report.period} • {report.run_tokens} tokens'
+        + (f' • reviewers : {reviewers}' if reviewers else ''),
+        FOOTER_MAX,
     )
-    while total > EMBED_TOTAL_MAX and fields:
-        dropped = fields.pop()
-        total -= len(dropped['name']) + len(dropped['value'])
-        log.warning('embed %s: field %r dropped to fit the 6000-char Discord limit', report.feed_name, dropped['name'])
-    return {
+    embed = {
         'author': {'name': author},
         'title': title,
         'description': description,
@@ -137,6 +153,24 @@ def build_report_embed(report: FeedReport) -> dict:
         'timestamp': report.generated_at.isoformat(),
         'footer': {'text': footer_text},
     }
+    # Discord caps the whole message at 6000 UTF-16 units: drop lowest-priority fields
+    # (end of list = items/detection/mitigations) until it fits
+    while _embed_size(embed) > EMBED_TOTAL_MAX and embed['fields']:
+        dropped = embed['fields'].pop()
+        log.warning('embed %s: field %r dropped to fit the 6000-unit Discord limit', report.feed_name, dropped['name'])
+    if _embed_size(embed) > EMBED_TOTAL_MAX:  # still over (huge description): truncate it
+        embed['description'] = _truncate(embed['description'], EMBED_TOTAL_MAX - (_embed_size(embed) - _clen(embed['description'])))
+    return embed
+
+
+def _embed_size(e: dict) -> int:
+    return (
+        _clen(e['author']['name'])
+        + _clen(e['title'])
+        + _clen(e['description'])
+        + _clen(e['footer']['text'])
+        + sum(_clen(f['name']) + _clen(f['value']) for f in e['fields'])
+    )
 
 
 def build_link_buttons(report: FeedReport) -> list[dict]:
@@ -146,9 +180,7 @@ def build_link_buttons(report: FeedReport) -> list[dict]:
     for it in report.items:
         if it.link and it.link not in seen and it.link.startswith(('http://', 'https://')):
             seen.add(it.link)
-            buttons.append(
-                {'type': 2, 'style': 5, 'label': (it.title or it.link)[:80], 'url': it.link}
-            )
+            buttons.append({'type': 2, 'style': 5, 'label': it.title[:80] or it.link[:80], 'url': it.link})
         if len(buttons) >= MAX_BUTTONS:
             break
     if not buttons:
@@ -165,38 +197,50 @@ def _webhook_url(webhook_url: str, *, with_components: bool) -> str:
 
 
 async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> None:
+    """POST with retries: 3 transport attempts (5xx/network, backoff), plus a separate budget
+    of MAX_RATE_LIMIT_HITS for 429s (which don't consume the transport attempts)."""
     url = _webhook_url(webhook_url, with_components=bool(payload.get('components')))
-    for attempt in range(3):
+    attempt = 0
+    rate_limit_hits = 0
+    while True:
         try:
             resp = await client.post(url, json=payload, timeout=30)
-            if resp.status_code in (200, 204):
-                return
-            if resp.status_code == 429:
-                try:
-                    retry_after = float(resp.json().get('retry_after', 1))
-                except (json.JSONDecodeError, AttributeError, ValueError):
-                    retry_after = 1.0
-                await asyncio.sleep(min(retry_after, MAX_RETRY_AFTER_S))
-                continue
-            if resp.status_code >= 500 and attempt < 2:
-                log.warning('discord webhook 5xx (%s), retrying', resp.status_code)
-                await asyncio.sleep(2**attempt)
-                continue
-            if resp.status_code >= 500:
-                break  # last attempt: fall through to the final error log
-            log.warning('discord webhook %s: %s', resp.status_code, resp.text[:200])
-            return  # 4xx (bad webhook/payload) is not retryable
         except httpx.HTTPError as e:
-            log.warning('discord webhook attempt %d failed: %s', attempt + 1, e)
-            if attempt < 2:
-                await asyncio.sleep(2**attempt)
-    log.error('discord webhook failed after 3 attempts')
+            attempt += 1
+            log.warning('discord webhook attempt %d failed: %s', attempt, e)
+            if attempt >= 3:
+                break
+            await asyncio.sleep(2 ** (attempt - 1))
+            continue
+        if resp.status_code in (200, 204):
+            return
+        if resp.status_code == 429:
+            rate_limit_hits += 1
+            if rate_limit_hits > MAX_RATE_LIMIT_HITS:
+                break
+            try:
+                retry_after = float(resp.json().get('retry_after', 1))
+            except (json.JSONDecodeError, AttributeError, ValueError):
+                retry_after = 1.0
+            await asyncio.sleep(min(retry_after, MAX_RETRY_AFTER_S))
+            continue
+        if resp.status_code >= 500:
+            attempt += 1
+            if attempt >= 3:
+                break
+            log.warning('discord webhook 5xx (%s), retrying', resp.status_code)
+            await asyncio.sleep(2 ** (attempt - 1))
+            continue
+        log.warning('discord webhook %s: %s', resp.status_code, resp.text[:200])
+        return  # 4xx (bad webhook/payload) is not retryable
+    log.error('discord webhook failed after retries')
 
 
 async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient) -> None:
-    """One rich embed message per feed report (no file attachments). Never raises."""
-    try:
-        for report in reports:
+    """One rich embed message per feed report (no file attachments). Never raises; one bad
+    report must not abort delivery of the others."""
+    for report in reports:
+        try:
             payload: dict = {
                 'embeds': [build_report_embed(report)],
                 'allowed_mentions': {'parse': []},
@@ -205,8 +249,8 @@ async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client:
             if components:
                 payload['components'] = components
             await _post_with_retry(webhook_url, client=client, payload=payload)
-    except Exception:
-        log.exception('notify_reports failed')
+        except Exception:
+            log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)
 
 
 async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncClient) -> None:
@@ -216,7 +260,7 @@ async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncCli
             'embeds': [
                 {
                     'title': 'Cybernews — ERREUR pipeline',
-                    'description': message[:1000],
+                    'description': md_escape(message)[:1000],
                     'color': 0xFF0000,
                 }
             ],
