@@ -6,7 +6,7 @@ Veille CTI automatisée avec **pydantic-ai** et la **Responses API de Mistral** 
 - détecte les nouveaux items automatiquement (watcher, dédup SQLite) ;
 - produit **un rapport par flux** avec une section **perspective attaquant** (chaîne d'attaque, TTP MITRE ATT&CK, IoC — niveau TTP, orienté défense, sans payload opérationnel), rédigé comme un Senior Cybersecurity Engineer ;
 - chaque rapport est **revu par GLM 5.3 (`zai-glm-5-3`) puis Deepseek (`deepseek-v4-1-flash-1017`)**, via Mistral, avec boucle de correction ;
-- envoie les rapports sur **Discord** (webhook, pièce jointe `.md`) quand il y a du nouveau, alerte en cas d'échec ;
+- envoie les rapports sur **Discord** quand il y a du nouveau : un **message embed riche par flux** (couleur selon la sévérité max, synthèse, vulnérabilités, chaîne d'attaque / ATT&CK / IoC / mitigations / détection en champs découpés, boutons lien vers les articles via `with_components=true`, pied de page avec tokens + verdicts des reviewers, `allowed_mentions` désactivé) ; alerte embed rouge en cas d'échec ;
 - se déploie sur **Kubernetes** (chart Helm) en mode watcher (poll toutes les `POLL_INTERVAL_S` secondes, 1 replica, état sur PVC).
 
 ## Layout

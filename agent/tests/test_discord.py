@@ -1,44 +1,139 @@
 import json
 from datetime import UTC, datetime
-from pathlib import Path
 
 import httpx
 import respx
 
-from cybernews_agent.discord import notify_error, notify_reports
+from cybernews_agent.discord import (
+    build_link_buttons,
+    build_report_embed,
+    notify_error,
+    notify_reports,
+)
 from cybernews_agent.report import FeedReport
 
 WEBHOOK = 'https://discord.com/api/webhooks/1/abc'
 
 
-def make_report(feed: str = 't') -> FeedReport:
+def make_report(feed: str = 't', severity: str = 'critical') -> FeedReport:
     return FeedReport(
         feed_name=feed,
         generated_at=datetime(2026, 11, 5, 12, tzinfo=UTC),
         period='2026-11-05',
-        items=[{'title': 'x', 'link': 'https://x', 'published': '', 'summary': ''}],
-        vulnerabilities=[
-            {'identifier': 'CVE-2026-1', 'severity': 'critical', 'cvss': 9.8, 'affected': [], 'exploited_in_wild': True, 'description': ''}
+        items=[
+            {'title': 'CVE-2026-1 détaillée', 'link': 'https://example.com/a', 'published': '', 'summary': 'RCE'},
+            {'title': 'Item 2', 'link': 'https://example.com/b', 'published': '', 'summary': ''},
         ],
-        attacker_perspective={'attack_chain': [], 'mitre_attack_ttps': [], 'prerequisites': [], 'iocs': []},
-        mitigations=[],
-        detection=[],
-        sources=[],
+        vulnerabilities=[
+            {
+                'identifier': 'CVE-2026-1',
+                'severity': severity,
+                'cvss': 9.8,
+                'affected': ['prod'],
+                'exploited_in_wild': True,
+                'description': 'RCE distante',
+            }
+        ],
+        attacker_perspective={
+            'attack_chain': ['recon', 'exploitation'],
+            'mitre_attack_ttps': ['T1190'],
+            'prerequisites': ['exposé'],
+            'iocs': ['1.2.3.4'],
+        },
+        mitigations=['patch'],
+        detection=['sigma'],
+        sources=['https://example.com/a'],
+        reviews=[
+            {
+                'reviewer_model': 'zai-glm-5-3',
+                'approved': True,
+                'issues': [],
+                'suggestions': [],
+                'reviewed_at': datetime(2026, 11, 5, 13, tzinfo=UTC),
+            }
+        ],
+        run_tokens=856,
     )
 
 
+def test_embed_structure_and_color():
+    e = build_report_embed(make_report(severity='critical'))
+    assert e['color'] == 0xE74C3C
+    assert e['author']['name'] == 'Veille CTI — t'
+    assert 'CVE-2026-1' in e['description']
+    names = [f['name'] for f in e['fields']]
+    assert any('Vulnérabilités' in n for n in names)
+    assert any('Chaîne' in n for n in names)
+    assert any('ATT&CK' in n for n in names)
+    assert any('IoC' in n for n in names)
+    assert '856 tokens' in e['footer']['text']
+    assert '✅ zai-glm-5-3' in e['footer']['text']
+    assert e['timestamp'] == '2026-11-05T12:00:00+00:00'
+
+
+def test_embed_color_follows_severity():
+    assert build_report_embed(make_report(severity='high'))['color'] == 0xE67E22
+    assert build_report_embed(make_report(severity='low'))['color'] == 0x3498DB
+    r = make_report()
+    r.vulnerabilities = []
+    assert build_report_embed(r)['color'] == 0x2ECC71  # vert : rien de notable
+
+
+def test_embed_fields_chunked_under_1024():
+    r = make_report()
+    r.attacker_perspective.attack_chain = [f'step {i} ' + 'x' * 200 for i in range(20)]
+    e = build_report_embed(r)
+    for f in e['fields']:
+        assert len(f['value']) <= 1024
+        assert len(f['name']) <= 256
+    assert len(e['fields']) <= 25
+    chunk_names = [f['name'] for f in e['fields'] if 'Chaîne' in f['name']]
+    assert len(chunk_names) > 1 and any('(1/' in n for n in chunk_names)
+
+
+def test_link_buttons():
+    comps = build_link_buttons(make_report())
+    assert comps and comps[0]['type'] == 1
+    buttons = comps[0]['components']
+    assert all(b['type'] == 2 and b['style'] == 5 for b in buttons)
+    assert buttons[0]['url'] == 'https://example.com/a'
+    assert len(buttons) <= 5
+    # non-http links and duplicates are excluded
+    from cybernews_agent.report import FeedItemSummary
+
+    r = make_report()
+    r.items = [
+        FeedItemSummary(title='x', link='ftp://no'),
+        FeedItemSummary(title='y', link='https://example.com/a'),
+        FeedItemSummary(title='z', link='https://example.com/a'),
+    ]
+    comps = build_link_buttons(r)
+    assert len(comps[0]['components']) == 1
+
+
 @respx.mock
-async def test_notify_reports_sends_embed_and_file(tmp_path: Path):
+async def test_notify_reports_sends_rich_embed_no_files():
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
-    md = tmp_path / '2026-11-05.md'
-    md.write_text('# rapport test')
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [(make_report(), md)], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client)
     assert route.called
-    body = route.calls.last.request.content
-    assert b'2026-11-05.md' in body
-    assert b'# rapport test' in body
-    assert b'nouveaux rapports' in body
+    req = route.calls.last.request
+    assert b'payload_json' not in req.content or b'files[' not in req.content  # plus de pièce jointe
+    assert 'with_components=true' in str(req.url)  # boutons lien activés
+    assert 'wait=true' in str(req.url)
+    body = json.loads(req.content)  # mode json (pas multipart)
+    assert len(body['embeds']) == 1
+    assert body['embeds'][0]['color'] == 0xE74C3C
+    assert body['allowed_mentions'] == {'parse': []}
+    assert body['components'][0]['components'][0]['url'] == 'https://example.com/a'
+
+
+@respx.mock
+async def test_notify_reports_one_message_per_report():
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        await notify_reports(WEBHOOK, [make_report('a'), make_report('b')], client=client)
+    assert route.call_count == 2
 
 
 @respx.mock
@@ -47,23 +142,8 @@ async def test_notify_reports_429_then_ok():
         side_effect=[httpx.Response(429, json={'retry_after': 0}), httpx.Response(204)]
     )
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [(make_report(), Path('/nonexistent.md'))], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client)
     assert route.call_count == 2
-
-
-@respx.mock
-async def test_notify_error_never_raises():
-    respx.post(WEBHOOK).mock(side_effect=httpx.ConnectError('x'))
-    async with httpx.AsyncClient() as client:
-        await notify_error(WEBHOOK, 'boom', client=client)  # must not raise
-
-
-@respx.mock
-async def test_notify_reports_4xx_not_retried():
-    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
-    async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [(make_report(), Path('/nonexistent.md'))], client=client)
-    assert route.call_count == 1
 
 
 @respx.mock
@@ -72,14 +152,34 @@ async def test_notify_reports_5xx_retried():
         side_effect=[httpx.Response(500), httpx.Response(502), httpx.Response(204)]
     )
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [(make_report(), Path('/nonexistent.md'))], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client)
     assert route.call_count == 3
 
 
 @respx.mock
-async def test_notify_disables_mentions():
-    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+async def test_notify_reports_4xx_not_retried():
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
+    async with httpx.AsyncClient() as client:
+        await notify_reports(WEBHOOK, [make_report()], client=client)
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_notify_error_never_raises_and_disables_mentions():
+    route = respx.post(WEBHOOK).mock(side_effect=httpx.ConnectError('x'))
+    async with httpx.AsyncClient() as client:
+        await notify_error(WEBHOOK, 'boom <@everyone>', client=client)  # must not raise
+    respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
         await notify_error(WEBHOOK, 'boom <@everyone>', client=client)
     body = json.loads(route.calls.last.request.content)
+    assert body['embeds'][0]['title'].startswith('Cybernews')
     assert body['allowed_mentions'] == {'parse': []}
+
+
+def test_webhook_url_already_has_query():
+    from cybernews_agent.discord import _webhook_url
+
+    u = _webhook_url('https://discord.com/api/webhooks/1/abc?foo=bar', with_components=True)
+    assert 'foo=bar' in u and 'wait=true' in u and 'with_components=true' in u and '?' in u
+    assert u.count('?') == 1

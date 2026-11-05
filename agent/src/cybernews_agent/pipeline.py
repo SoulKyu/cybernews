@@ -122,7 +122,9 @@ async def run_once(
                 notify_client = client or httpx.AsyncClient()
                 try:
                     if reports:
-                        await notify_reports(settings.discord_webhook_url, reports, client=notify_client)
+                        await notify_reports(
+                            settings.discord_webhook_url, [r for r, _path in reports], client=notify_client
+                        )
                     if errors:
                         await notify_error(settings.discord_webhook_url, '\n'.join(errors), client=notify_client)
                 finally:

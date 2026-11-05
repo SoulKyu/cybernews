@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 
@@ -10,31 +10,132 @@ from .report import FeedReport
 log = logging.getLogger('cybernews.discord')
 
 _SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'unknown': 0}
-MAX_FILE_BYTES = 8 * 1024 * 1024  # Discord per-attachment limit
-MAX_FILES = 10
-MAX_TOTAL_BYTES = 20 * 1024 * 1024  # Discord multipart body limit is 25 MiB
+_SEVERITY_COLOR = {
+    'critical': 0xE74C3C,  # rouge
+    'high': 0xE67E22,      # orange
+    'medium': 0xF1C40F,    # jaune
+    'low': 0x3498DB,       # bleu
+    'unknown': 0x95A5A6,   # gris
+}
+_COLOR_NONE = 0x2ECC71  # vert : rien de notable
+
+EMBED_DESC_MAX = 4096
+FIELD_VALUE_MAX = 1024
+FIELD_NAME_MAX = 256
+MAX_BUTTONS = 5  # 5 boutons max par action row
 MAX_RETRY_AFTER_S = 30.0  # cap server-supplied retry_after so the watcher is never stalled
 
 
-def _webhook_url(webhook_url: str) -> str:
+def _top_severity(report: FeedReport) -> str:
+    return max(
+        (v.severity for v in report.vulnerabilities),
+        key=lambda s: _SEVERITY_ORDER.get(s, 0),
+        default='none',
+    )
+
+
+def _chunk_field(name: str, lines: list[str]) -> list[dict]:
+    """One embed field per chunk of lines, each value <= 1024 chars (Discord limit)."""
+    if not lines:
+        return []
+    chunks: list[str] = []
+    current = ''
+    for line in lines:
+        candidate = f'{current}\n{line}' if current else line
+        if len(candidate) > FIELD_VALUE_MAX and current:
+            chunks.append(current)
+            current = line[:FIELD_VALUE_MAX]
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    n = len(chunks)
+    fields = []
+    for i, chunk in enumerate(chunks):
+        fname = name if n == 1 else f'{name} ({i + 1}/{n})'
+        fields.append({'name': fname[:FIELD_NAME_MAX], 'value': chunk, 'inline': False})
+    return fields
+
+
+def build_report_embed(report: FeedReport) -> dict:
+    """One rich embed per feed report: color by top severity, chunked fields, reviewer footer."""
+    top = _top_severity(report)
+    color = _SEVERITY_COLOR.get(top, _COLOR_NONE)
+    desc_lines = [
+        f'**{len(report.items)}** item(s) analysé(s) — **{len(report.vulnerabilities)}** vulnérabilité(s)',
+        f'Sévérité max : **{top}**',
+    ]
+    if report.vulnerabilities:
+        v = max(report.vulnerabilities, key=lambda x: (x.cvss if x.cvss is not None else 0))
+        desc_lines.append(
+            f"La plus sévère : **{v.identifier}**"
+            + (f' (CVSS {v.cvss})' if v.cvss is not None else '')
+            + (' — ⚠️ exploitée dans la nature' if v.exploited_in_wild else '')
+        )
+    fields: list[dict] = []
+    vuln_lines = [
+        f'**{v.identifier}** — {v.severity}'
+        + (f' CVSS {v.cvss}' if v.cvss is not None else '')
+        + (' ⚠️ in-the-wild' if v.exploited_in_wild else '')
+        + (f'\n{v.description[:200]}' if v.description else '')
+        for v in report.vulnerabilities[:10]
+    ]
+    fields += _chunk_field('🚨 Vulnérabilités', vuln_lines)
+    ap = report.attacker_perspective
+    fields += _chunk_field('🎯 Chaîne d\'attaque', [f'{i}. {s}' for i, s in enumerate(ap.attack_chain, 1)])
+    fields += _chunk_field('🗺️ MITRE ATT&CK', [f'`{t}`' for t in ap.mitre_attack_ttps])
+    fields += _chunk_field('📋 Prérequis', [f'- {p}' for p in ap.prerequisites])
+    fields += _chunk_field('🔎 IoC', [f'`{i}`' for i in ap.iocs])
+    fields += _chunk_field('🛡️ Mitigations', [f'- {m}' for m in report.mitigations])
+    fields += _chunk_field('👁️ Détection', [f'- {d}' for d in report.detection])
+    fields += _chunk_field(
+        '📰 Items', [f'- [{it.title[:80]}]({it.link})' if it.link else f'- {it.title[:80]}' for it in report.items[:10]]
+    )
+    reviewers = ' '.join(f'{"✅" if r.approved else "❌"} {r.reviewer_model}' for r in report.reviews)
+    footer = f'cybernews-agent • période {report.period} • {report.run_tokens} tokens'
+    if reviewers:
+        footer += f' • reviewers : {reviewers}'
+    return {
+        'author': {'name': f'Veille CTI — {report.feed_name}'},
+        'title': f'Rapport du {report.period}',
+        'description': '\n'.join(desc_lines)[:EMBED_DESC_MAX],
+        'color': color,
+        'fields': fields[:25],  # Discord: 25 fields max per embed
+        'timestamp': report.generated_at.isoformat(),
+        'footer': {'text': footer[:2048]},
+    }
+
+
+def build_link_buttons(report: FeedReport) -> list[dict]:
+    """Action row of link buttons (Discord type 5) pointing at the source articles. Max 5."""
+    seen: set[str] = set()
+    buttons = []
+    for it in report.items:
+        if it.link and it.link not in seen and it.link.startswith(('http://', 'https://')):
+            seen.add(it.link)
+            buttons.append(
+                {'type': 2, 'style': 5, 'label': (it.title or it.link)[:80], 'url': it.link}
+            )
+        if len(buttons) >= MAX_BUTTONS:
+            break
+    if not buttons:
+        return []
+    return [{'type': 1, 'components': buttons}]
+
+
+def _webhook_url(webhook_url: str, *, with_components: bool) -> str:
+    params = {'wait': 'true'}
+    if with_components:
+        params['with_components'] = 'true'  # required for link buttons on non-application-owned webhooks
     sep = '&' if '?' in webhook_url else '?'
-    return f'{webhook_url}{sep}wait=true'
+    return f'{webhook_url}{sep}{urlencode(params)}'
 
 
-async def _post_with_retry(
-    webhook_url: str, *, client: httpx.AsyncClient, payload: dict | None, files: list[tuple[str, bytes, str]] | None
-) -> None:
-    data: dict[str, str] = {}
-    if payload is not None:
-        data['payload_json'] = json.dumps(payload)
-    url = _webhook_url(webhook_url)
+async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> None:
+    url = _webhook_url(webhook_url, with_components=bool(payload.get('components')))
     for attempt in range(3):
         try:
-            if files:
-                multipart = [(f'files[{i}]', (name, content, mime)) for i, (name, content, mime) in enumerate(files)]
-                resp = await client.post(url, data=data, files=multipart, timeout=30)
-            else:
-                resp = await client.post(url, json=payload, timeout=30)
+            resp = await client.post(url, json=payload, timeout=30)
             if resp.status_code in (200, 204):
                 return
             if resp.status_code == 429:
@@ -56,45 +157,18 @@ async def _post_with_retry(
     log.error('discord webhook failed after 3 attempts')
 
 
-def _reports_embed(reports: list[tuple[FeedReport, Path]]) -> dict:
-    lines = []
-    for report, _path in reports:
-        top = max(
-            (v.severity for v in report.vulnerabilities),
-            key=lambda s: _SEVERITY_ORDER.get(s, 0),
-            default='none',
-        )
-        lines.append(
-            f'• **{report.feed_name}** — {len(report.items)} item(s), {len(report.vulnerabilities)} vuln(s), sévérité max : {top}'
-        )
-    return {
-        'title': 'Cybernews — nouveaux rapports de veille',
-        'description': '\n'.join(lines)[:4096],
-        'color': 0xE74C3C,
-    }
-
-
-async def notify_reports(
-    webhook_url: str, reports: list[tuple[FeedReport, Path]], *, client: httpx.AsyncClient
-) -> None:
-    """Send one message with an embed summary + the .md reports as attachments. Never raises."""
+async def notify_reports(webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient) -> None:
+    """One rich embed message per feed report (no file attachments). Never raises."""
     try:
-        files: list[tuple[str, bytes, str]] = []
-        total = 0
-        for _report, path in reports[:MAX_FILES]:
-            if not path.exists():
-                continue
-            size = path.stat().st_size
-            if size > MAX_FILE_BYTES:
-                log.warning('skipping %s: too large for Discord (>8MiB)', path)
-                continue
-            if total + size > MAX_TOTAL_BYTES:
-                log.warning('skipping %s: Discord body cap (%d MiB) reached', path, MAX_TOTAL_BYTES // 2**20)
-                continue
-            total += size
-            files.append((path.name, path.read_bytes(), 'text/markdown'))
-        payload = {'embeds': [_reports_embed(reports)], 'allowed_mentions': {'parse': []}}
-        await _post_with_retry(webhook_url, client=client, payload=payload, files=files or None)
+        for report in reports:
+            payload: dict = {
+                'embeds': [build_report_embed(report)],
+                'allowed_mentions': {'parse': []},
+            }
+            components = build_link_buttons(report)
+            if components:
+                payload['components'] = components
+            await _post_with_retry(webhook_url, client=client, payload=payload)
     except Exception:
         log.exception('notify_reports failed')
 
@@ -112,6 +186,6 @@ async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncCli
             ],
             'allowed_mentions': {'parse': []},
         }
-        await _post_with_retry(webhook_url, client=client, payload=payload, files=None)
+        await _post_with_retry(webhook_url, client=client, payload=payload)
     except Exception:
         log.exception('notify_error failed')
