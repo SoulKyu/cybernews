@@ -32,6 +32,7 @@ class Vulnerability(BaseModel):
     # FR-A: enrichissement déterministe (écrase/valide les affirmations du LLM)
     kev_listed: bool = False  # présent dans le catalogue CISA KEV
     epss: float | None = None  # score EPSS 0-1
+    patch: str = ''  # correctif/version cible court (ex. "7.4.5 <24h", "KB5041585")
 
 
 class AttackerPerspective(BaseModel):

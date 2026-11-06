@@ -461,13 +461,15 @@ def test_text_format_structure():
     # tableau monospace compact en tête (ASCII only dans le bloc code)
     assert '```' in m and 'CVE' in m and 'CRIT' in m and '9.8' in m and '94%' in m
     # bloc détaillé uniquement pour la CVE chaude (critical/KEV) ; lien masqué court, jamais l'URL en clair
-    assert '🔴 **CVE-2026-21509**' in m
+    # colonne PATCH présente
+    assert 'PATCH' in m and 'Patch 7.4.5' in m  # colonne PATCH remplie (mitigation par défaut)
+    # une ligne à puces PAR CVE : produit · exploitation · lien masqué
+    assert '• CVE-2026-21509 — FortiOS 7.4.x' in m
+    assert 'exploitation : Oui (ITW)' in m
     assert '[fortiguard.com](https://www.fortiguard.com/)' in m
     assert 'https://www.fortiguard.com/' not in m.replace('[fortiguard.com](https://www.fortiguard.com/)', '')  # URL jamais en clair
-    assert '→ **Action** : Patch 7.4.5 < 24h' in m
-    # CVE froides : dans le tableau uniquement, pas de bloc détaillé
-    assert '🟠 **CVE-2026-21510**' not in m and '🟡 **CVE-2026-21511**' not in m
-    assert 'CVE-2026-21510' in m and 'CVE-2026-21511' in m  # présents dans le tableau
+    assert '• CVE-2026-21510 — Exchange 2019' in m and '• CVE-2026-21511' in m
+    assert 'exploitation : Non observee' in m
 
 
 def test_text_format_chunking_under_2000():
@@ -483,7 +485,7 @@ def test_text_format_chunking_under_2000():
     msgs = build_text_messages(r)
     assert len(msgs) > 1  # 25 CVE + 3 blocs chauds = découpe en plusieurs messages
     assert all(_clen(m) <= 2000 for m in msgs)
-    assert sum(m.count('CVE-2026-') for m in msgs) >= 25  # aucune CVE perdue dans le découpage
+    assert sum(m.count('CVE-2026-') for m in msgs) >= 50  # 2x par CVE : aucune perdue dans le découpage
 
 
 def test_text_format_no_vulns_lists_items():
@@ -559,9 +561,8 @@ def test_text_format_delta_tag_only_when_in_changes():
     r = make_vuln_report()
     r.changes = [Change(kind='escalated', title='CVE-2026-21509', cve='cve-2026-21509')]  # clé en minuscules
     m = build_text_messages(r)[0]
-    assert '⬆️ 🔴 **CVE-2026-21509**' in m          # escalated reconnu malgré la casse
-    assert '🟠 **CVE-2026-21510**' not in m          # CVE froide : pas de bloc détaillé du tout
-    assert 'CVE-2026-21510' in m                      # mais présente dans le tableau
+    assert '⬆️CVE-2026-21509' in m or '⬆️ CVE-2026-21509' in m  # tag delta sur la ligne de la CVE
+    assert 'CVE-2026-21510' in m
 
 
 def test_text_format_no_empty_autolink():
@@ -603,18 +604,18 @@ def test_text_format_dedupes_vulns():
     v = V(identifier='CVE-2026-21509', severity='critical', kev_listed=True, exploited_in_wild=True, description='RCE')
     r.vulnerabilities = [v, v, v]  # le LLM a répété 3x la même CVE
     m = build_text_messages(r)[0]
-    assert m.count('**CVE-2026-21509**') == 1
-    assert m.count('CVE-2026-21509') == 2  # 1x tableau + 1x bloc détaillé (chaude)
+    assert m.count('CVE-2026-21509') == 2  # 1x tableau + 1x ligne à puces
 
 
-def test_text_format_hot_cap_3():
+def test_text_format_one_bullet_per_cve():
     from cybernews_agent.discord import build_text_messages
     from cybernews_agent.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='critical', description='x') for i in range(6)]
     m = build_text_messages(r)[0]
-    assert m.count('🔴 **') == 3  # max 3 blocs détaillés, le reste reste dans le tableau
+    assert m.count('• CVE-2026-8000') + m.count('• CVE-2026-800') >= 6  # une ligne par CVE
+    assert all(f'CVE-2026-{8000+i}' in m for i in range(6))
 
 
 def test_text_format_no_url_leak_in_titles_or_digest():
@@ -641,7 +642,7 @@ def test_text_format_table_chunked_per_rows():
     for m in msgs:
         assert _clen(m) <= 2000
         assert m.count('```') % 2 == 0  # fences toujours équilibrées
-    assert sum(m.count('CVE-2026-') for m in msgs) == 60
+    assert sum(m.count('CVE-2026-') for m in msgs) == 120  # 2x par CVE : tableau + ligne à puces
 
 
 def test_text_format_no_url_leak_in_affected_and_ttps():
@@ -668,7 +669,7 @@ def test_text_format_long_header_plus_table_keeps_fences_balanced():
     for m in msgs:
         assert _clen(m) <= 2000
         assert m.count('```') % 2 == 0, 'fence non équilibré'
-    assert sum(m.count('CVE-2026-') for m in msgs) == 30
+    assert sum(m.count('CVE-2026-') for m in msgs) == 60  # 2x par CVE : tableau + ligne à puces
 
 
 def test_text_format_long_ghsa_not_truncated():

@@ -284,8 +284,8 @@ def _clean_prose(text: str, max_len: int) -> str:
     return _truncate(text, max_len)
 
 
-def _cve_table(vulns: list) -> str:
-    """Tableau monospace ASCII (pas d'emoji dans un bloc code : ça casserait l'alignement)."""
+def _cve_table(vulns: list, default_patch: str = '') -> str:
+    """Tableau monospace ASCII (pas d'emoji dans un bloc code). Colonne PATCH = correctif court."""
     rows = [
         [
             v.identifier,
@@ -293,11 +293,11 @@ def _cve_table(vulns: list) -> str:
             f'{v.cvss}' if v.cvss is not None else '?',
             f'{v.epss:.0%}' if v.epss is not None else '?',
             'oui' if v.kev_listed else 'non',
-            'ITW' if v.exploited_in_wild else '-',
+            (v.patch or default_patch).strip()[:12],
         ]
         for v in vulns
     ]
-    return _md_table(['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'WILD'], rows, [30, 5, 5, 5, 4, 5])
+    return _md_table(['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'PATCH'], rows, [30, 5, 5, 5, 4, 12])
 
 
 def _is_hot(v) -> bool:
@@ -329,31 +329,29 @@ def build_text_messages(report: FeedReport) -> list[str]:
     change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
     parts: list[str] = [header + ('\n' + delta if delta else '')]
     if vulns:
+        default_patch = report.mitigations[0] if report.mitigations else ''
         ROWS_PER_BLOCK = 22  # ligne ~84 unités (colonne CVE 30) → 22 lignes ≈ 1850 u. < 2000
         for i in range(0, len(vulns), ROWS_PER_BLOCK):
             chunk = vulns[i : i + ROWS_PER_BLOCK]
             suffix = f' ({i // ROWS_PER_BLOCK + 1})' if len(vulns) > ROWS_PER_BLOCK else ''
-            parts.append('```' + suffix + '\n' + _cve_table(chunk) + '\n```')
-        hot = [v for v in vulns if _is_hot(v) or change_by_cve.get(v.identifier.strip().upper()) == 'escalated'][:3]
-        for v in hot:
+            parts.append('```' + suffix + '\n' + _cve_table(chunk, default_patch) + '\n```')
+        # une ligne par CVE : produit · exploitation · lien source masqué
+        for v in vulns:
             cve = v.identifier.strip().upper()
             kind = change_by_cve.get(cve)
-            tag = _DELTA_EMOJI.get(kind, '') if report.changes else '🆕'
-            sev = _SEV_EMOJI.get(v.severity, '⚪')
+            tag = _DELTA_EMOJI.get(kind, '') if report.changes else ''
             product = v.affected[0] if v.affected else ''
-            action = report.mitigations[0] if report.mitigations else ''
+            desc_short = _clean_prose(v.description, 40)
+            exploit = 'Oui (ITW)' if v.exploited_in_wild else ('KEV' if v.kev_listed else 'Non observee')
             source = safe_url(report.sources[0]) if report.sources else ''
             link = f'[{md_escape(_short_url_label(report.sources[0]))}]({source})' if source else ''
-            ttps = _clean_prose(', '.join(report.attacker_perspective.mitre_attack_ttps[:2]), 40)
-            block = (
-                f'{tag} {sev} **{md_escape(v.identifier)}**'
-                + (f' · {md_escape(_clean_prose(product, 60))}' if product else '')
-                + '\n'
-                + f'{md_escape(_clean_prose(v.description, 140))}\n'
-                + (f'→ **Action** : {md_escape(_clean_prose(action, 120))}\n' if action else '')
-                + ' '.join(x for x in [link, md_escape(ttps)] if x)
-            )
-            parts.append(block)
+            line = f'• {tag}{md_escape(v.identifier)} — {md_escape(_clean_prose(product, 40))}'
+            if desc_short:
+                line += f' {md_escape(desc_short)}'
+            line += f' · exploitation : {exploit}'
+            if link:
+                line += f' · {link}'
+            parts.append(line)
     else:  # pas de CVE : liste compacte des items
         for it in report.items[:10]:
             link = f'[{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
