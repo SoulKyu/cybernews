@@ -1,0 +1,6 @@
+🛡️ **Veille CTI — t** · 2026-11-05 · 1 CVE
+📊 Δ : 1 new
+
+🆕 🔴 **CVE-2026-1** · CVSS ? · exploitée ⚠️
+
+<>

@@ -146,12 +146,18 @@ def test_golden_markdown_and_embed():
     embed = json.dumps(build_report_embed(report), ensure_ascii=False, sort_keys=True)
     md_golden = GOLDEN / 'report.md'
     embed_golden = GOLDEN / 'report.embed.json'
+    from cybernews_agent.discord import build_text_messages
+
+    text = '\n\n'.join(build_text_messages(report))
+    text_golden = GOLDEN / 'report.discord.txt'
     if os.environ.get('REGEN_GOLDEN') == '1':
         md_golden.write_text(md)
         embed_golden.write_text(embed)
-    assert md_golden.exists() and embed_golden.exists(), 'goldens manquants — lance REGEN_GOLDEN=1 uv run pytest'
+        text_golden.write_text(text)
+    assert md_golden.exists() and embed_golden.exists() and text_golden.exists(), 'goldens manquants — REGEN_GOLDEN=1'
     assert md == md_golden.read_text(), 'render_markdown a changé — REGEN_GOLDEN=1 pour régénérer'
     assert embed == embed_golden.read_text(), 'build_report_embed a changé — REGEN_GOLDEN=1 pour régénérer'
+    assert text == text_golden.read_text(), 'build_text_messages a changé — REGEN_GOLDEN=1 pour régénérer'
 
 
 # ---------- FR-H: failure-injection ----------

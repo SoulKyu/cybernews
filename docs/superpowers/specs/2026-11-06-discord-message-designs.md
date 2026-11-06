@@ -14,3 +14,7 @@ page de comparaison → `docs/discord-message-designs.html` (ouvrir dans le navi
 Points de convergence des 4 modèles : unité de lecture = CVE ou lot trié ; garder uniquement
 quoi/risque/action ; sévérité en couleur + emoji ; liens en boutons (max 5) ; allowed_mentions off ;
 jamais de payload ; détail CTI (chaîne/TTP/IoC/détection) hors de l'embed (rapport .md ou thread).
+
+## Choix retenu (2026-11-06)
+
+**DS-C** (Deepseek, proposition C) : texte plat `content`, pas d'embed — ~380 car./CVE, 4 lignes par CVE, ≤5 CVE/message (découpage à 2000 car.). Implémenté comme `DISCORD_FORMAT=text` (défaut), mode `embed` conservé en `DISCORD_FORMAT=embed`. Canaries réels envoyés sur webhook temporaire par les 4 modèles pour validation visuelle.

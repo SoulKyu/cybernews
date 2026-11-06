@@ -258,6 +258,77 @@ def _embed_size(e: dict) -> int:
     )
 
 
+_SEV_EMOJI = {'critical': '🔴', 'high': '🟠', 'medium': '🟡', 'low': '🔵', 'unknown': '⚪'}
+_DELTA_EMOJI = {'new': '🆕', 'updated': '🔄', 'escalated': '⬆️', 'resolved': '✅'}
+CONTENT_MAX = 2000  # limite du champ content Discord (unités UTF-16)
+
+
+def build_text_messages(report: FeedReport) -> list[str]:
+    """Format DS-C : texte plat dans `content`, ~4 lignes par CVE, aucune embed.
+
+    Un message par bloc de CVE (découpé pour rester <= 2000 unités UTF-16).
+    """
+    header = f'🛡️ **Veille CTI — {md_escape(report.feed_name)}** · {report.period} · {len(report.vulnerabilities)} CVE'
+    delta = ''
+    if report.changes:
+        counts: dict[str, int] = {}
+        for c in report.changes:
+            counts[c.kind] = counts.get(c.kind, 0) + 1
+        delta = '📊 Δ : ' + ' · '.join(f'{counts[k]} {k}' for k in ('escalated', 'updated', 'new') if counts.get(k))
+    blocks: list[str] = []
+    change_by_cve = {c.cve: c.kind for c in report.changes if c.cve}
+    for v in report.vulnerabilities:
+        cve = v.identifier.upper()
+        tag = _DELTA_EMOJI.get(change_by_cve.get(cve, ''), '🆕')
+        sev = _SEV_EMOJI.get(v.severity, '⚪')
+        product = v.affected[0] if v.affected else ''
+        metrics = f'CVSS {v.cvss}' if v.cvss is not None else 'CVSS ?'
+        if v.epss is not None:
+            metrics += f' · EPSS {v.epss:.0%}'
+        if v.kev_listed:
+            metrics += ' · KEV ✅'
+        if v.exploited_in_wild:
+            metrics += ' · exploitée ⚠️'
+        source = safe_url(report.sources[0]) if report.sources else ''
+        ttps = ', '.join(report.attacker_perspective.mitre_attack_ttps[:2])
+        action = report.mitigations[0] if report.mitigations else ''
+        block = (
+            f'{tag} {sev} **{md_escape(v.identifier)}**'
+            + (f' · {md_escape(product)}' if product else '')
+            + f' · {metrics}\n'
+            + f'{md_escape(v.description[:300])}\n'
+            + (f'→ **Action** : {md_escape(action[:200])}\n' if action else '')
+            + f'<{source}>' + (f' · {md_escape(ttps)}' if ttps else '')
+        )
+        blocks.append(block)
+    if not blocks:  # pas de CVE : liste compacte des items
+        for it in report.items[:10]:
+            blocks.append(
+                f'• {md_escape(it.title[:100])}' + (f' <{safe_url(it.link)}>' if it.link.startswith(('http://', 'https://')) else '')
+            )
+    if report.digest:
+        blocks.append('🧾 Digest : ' + ', '.join(md_escape(d.title[:60]) for d in report.digest[:5]))
+    # assemblage en messages <= CONTENT_MAX unités, coupure sur les limites de blocs
+    messages: list[str] = []
+    current = header + ('\n' + delta if delta else '')
+    for block in blocks:
+        candidate = f'{current}\n\n{block}' if current else block
+        if _clen(candidate) > CONTENT_MAX and current != header + (('\n' + delta) if delta else ''):
+            messages.append(current)
+            current = block
+        else:
+            current = candidate
+        while _clen(current) > CONTENT_MAX:  # un bloc seul trop long : hard-split
+            piece = current[:CONTENT_MAX]
+            while _clen(piece) > CONTENT_MAX:
+                piece = piece[:-1]
+            messages.append(piece)
+            current = current[len(piece):]
+    if current.strip():
+        messages.append(current)
+    return messages or [header]
+
+
 def build_link_buttons(report: FeedReport) -> list[dict]:
     """Action row of link buttons (Discord type 5) pointing at the source articles. Max 5."""
     seen: set[str] = set()
@@ -323,22 +394,36 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
 
 
 async def notify_reports(
-    webhook_url: str, reports: list[FeedReport], *, client: httpx.AsyncClient
+    webhook_url: str,
+    reports: list[FeedReport],
+    *,
+    client: httpx.AsyncClient,
+    fmt: str = 'text',
 ) -> list[bool]:
-    """One rich embed message per feed report (no file attachments). Never raises; one bad
-    report must not abort the others. Returns one bool per report (True = delivered 2xx),
-    so the caller can mark seen per feed instead of all-or-nothing."""
+    """Envoie les rapports. fmt='text' (DS-C) : messages `content` plats compacts, un par bloc de CVE.
+    fmt='embed' : un embed riche par rapport (legacy). Never raises; one bad report must not abort
+    the others. Returns one bool per report (True = delivered 2xx) for per-feed mark_seen."""
     results: list[bool] = []
     for report in reports:
         try:
-            payload: dict = {
-                'embeds': [build_report_embed(report)],
-                'allowed_mentions': {'parse': []},
-            }
-            components = build_link_buttons(report)
-            if components:
-                payload['components'] = components
-            results.append(await _post_with_retry(webhook_url, client=client, payload=payload))
+            if fmt == 'text':
+                msgs = build_text_messages(report)
+                oks = [
+                    await _post_with_retry(
+                        webhook_url, client=client, payload={'content': c, 'allowed_mentions': {'parse': []}}
+                    )
+                    for c in msgs
+                ]
+                results.append(all(oks))  # un rapport = OK seulement si tous ses messages sont livrés
+            else:
+                payload: dict = {
+                    'embeds': [build_report_embed(report)],
+                    'allowed_mentions': {'parse': []},
+                }
+                components = build_link_buttons(report)
+                if components:
+                    payload['components'] = components
+                results.append(await _post_with_retry(webhook_url, client=client, payload=payload))
         except Exception:
             results.append(False)
             log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)

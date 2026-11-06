@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     memory_days: int = 7
     # FR-J: export STIX 2.1
     stix_export: bool = True
+    # Format des messages Discord : 'text' (DS-C, compact) ou 'embed' (riche, legacy)
+    discord_format: str = 'text'
+
+    @field_validator('discord_format')
+    @classmethod
+    def _check_format(cls, v: str) -> str:
+        if v not in ('text', 'embed'):
+            raise ValueError("discord_format doit être 'text' ou 'embed'")
+        return v
 
     @field_validator('reviewer_models', mode='before')
     @classmethod

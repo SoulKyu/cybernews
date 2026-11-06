@@ -272,7 +272,8 @@ async def run_once(
                 try:
                     if reports:
                         results = await notify_reports(
-                            settings.discord_webhook_url, [r for r, _p in reports], client=notify_client
+                            settings.discord_webhook_url, [r for r, _p in reports], client=notify_client,
+                            fmt=settings.discord_format,
                         )
                         for (report, _p), ok in zip(reports, results):
                             delivery[report.feed_name] = delivery.get(report.feed_name, True) and ok

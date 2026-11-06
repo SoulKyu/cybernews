@@ -116,7 +116,7 @@ def test_link_buttons():
 async def test_notify_reports_sends_rich_embed_no_files():
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [make_report()], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client, fmt='embed')
     assert route.called
     req = route.calls.last.request
     assert b'files[' not in req.content and req.headers['content-type'].startswith('application/json')  # plus de pièce jointe
@@ -133,7 +133,7 @@ async def test_notify_reports_sends_rich_embed_no_files():
 async def test_notify_reports_one_message_per_report():
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [make_report('a'), make_report('b')], client=client)
+        await notify_reports(WEBHOOK, [make_report('a'), make_report('b')], client=client, fmt='embed')
     assert route.call_count == 2
 
 
@@ -143,7 +143,7 @@ async def test_notify_reports_429_then_ok():
         side_effect=[httpx.Response(429, json={'retry_after': 0}), httpx.Response(204)]
     )
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [make_report()], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client, fmt='embed')
     assert route.call_count == 2
 
 
@@ -153,7 +153,7 @@ async def test_notify_reports_5xx_retried():
         side_effect=[httpx.Response(500), httpx.Response(502), httpx.Response(204)]
     )
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [make_report()], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client, fmt='embed')
     assert route.call_count == 3
 
 
@@ -161,7 +161,7 @@ async def test_notify_reports_5xx_retried():
 async def test_notify_reports_4xx_not_retried():
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
     async with httpx.AsyncClient() as client:
-        await notify_reports(WEBHOOK, [make_report()], client=client)
+        await notify_reports(WEBHOOK, [make_report()], client=client, fmt='embed')
     assert route.call_count == 1
 
 
@@ -253,7 +253,7 @@ async def test_notify_reports_isolates_broken_report(monkeypatch):
     orig = d.build_report_embed
     monkeypatch.setattr(d, 'build_report_embed', boom)
     async with httpx.AsyncClient() as client:
-        await d.notify_reports(WEBHOOK, [make_report('bad'), make_report('good')], client=client)
+        await d.notify_reports(WEBHOOK, [make_report('bad'), make_report('good')], client=client, fmt='embed')
     assert route.call_count == 1  # only the good one was sent, no exception escaped
 
 
@@ -429,3 +429,115 @@ def test_chunk_code_block_hard_splits_oversized_line():
     assert len(fields) > 1
     assert all(_clen(f['value']) <= 1024 for f in fields)
     assert ''.join(f['value'] for f in fields).count('x') == 5000  # content lossless
+
+
+# ---------- format DS-C (texte plat) ----------
+
+def make_vuln_report() -> FeedReport:
+    r = make_report()
+    from cybernews_agent.report import Vulnerability as V
+
+    r.vulnerabilities = [
+        V(identifier='CVE-2026-21509', severity='critical', cvss=9.8, epss=0.94, kev_listed=True,
+          exploited_in_wild=True, affected=['FortiOS 7.4.x'], description='RCE préauth SSL-VPN, exploitée (KEV).'),
+        V(identifier='CVE-2026-21510', severity='high', cvss=8.1, epss=0.12, affected=['Exchange 2019'],
+          description='Élévation de privilèges post-auth.'),
+        V(identifier='CVE-2026-21511', severity='medium', cvss=6.5, affected=['git-plugin <= 5.2.0'],
+          description='XSS stocké.'),
+    ]
+    r.mitigations = ['Patch 7.4.5 < 24h']
+    r.attacker_perspective.mitre_attack_ttps = ['T1190', 'T1505.003']
+    r.sources = ['https://www.fortiguard.com/']
+    return r
+
+
+def test_text_format_structure():
+    from cybernews_agent.discord import build_text_messages
+
+    msgs = build_text_messages(make_vuln_report())
+    assert len(msgs) == 1
+    m = msgs[0]
+    assert '🛡️ **Veille CTI — t**' in m
+    assert '🔴 **CVE-2026-21509** · FortiOS 7.4.x · CVSS 9.8 · EPSS 94% · KEV ✅ · exploitée ⚠️' in m
+    assert '→ **Action** : Patch 7.4.5 < 24h' in m
+    assert '<https://www.fortiguard.com/> · T1190' in m
+    assert '🟠 **CVE-2026-21510**' in m and '🟡 **CVE-2026-21511**' in m
+
+
+def test_text_format_chunking_under_2000():
+    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [
+        V(identifier=f'CVE-2026-{9000+i}', severity='high', cvss=8.0, affected=['prod'],
+          description='x' * 400)
+        for i in range(10)
+    ]
+    msgs = build_text_messages(r)
+    assert len(msgs) > 1
+    assert all(_clen(m) <= 2000 for m in msgs)
+
+
+def test_text_format_no_vulns_lists_items():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_report()
+    r.vulnerabilities = []
+    msgs = build_text_messages(r)
+    assert any('CVE-2026-1 détaillée' in m for m in msgs)
+
+
+def test_text_format_escapes_untrusted():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='x](https://evil.example) **bold**')]
+    m = build_text_messages(r)[0]
+    assert '](https://evil.example)' not in m
+
+
+def test_config_format_validator():
+    import pytest
+
+    from cybernews_agent.config import Settings
+
+    assert Settings(mistral_api_key='k', discord_format='embed').discord_format == 'embed'
+    with pytest.raises(Exception):
+        Settings(mistral_api_key='k', discord_format='yaml')
+
+
+@respx.mock
+async def test_notify_reports_text_mode_sends_content_no_embeds():
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        results = await notify_reports(WEBHOOK, [make_vuln_report()], client=client, fmt='text')
+    assert results == [True]
+    body = json.loads(route.calls.last.request.content)
+    assert 'content' in body and 'embeds' not in body
+    assert body['allowed_mentions'] == {'parse': []}
+    assert 'CVE-2026-21509' in body['content']
+    assert 'with_components' not in str(route.calls.last.request.url)
+
+
+@respx.mock
+async def test_notify_reports_embed_mode_still_works():
+    route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        results = await notify_reports(WEBHOOK, [make_vuln_report()], client=client, fmt='embed')
+    assert results == [True]
+    body = json.loads(route.calls.last.request.content)
+    assert body['embeds'] and 'content' not in body
+
+
+@respx.mock
+async def test_notify_reports_text_partial_failure_marks_report_failed():
+    route = respx.post(WEBHOOK).mock(side_effect=[httpx.Response(204), httpx.Response(400)])
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{9000+i}', severity='high', description='x' * 400) for i in range(10)]
+    async with httpx.AsyncClient() as client:
+        results = await notify_reports(WEBHOOK, [r], client=client, fmt='text')
+    assert results == [False]  # un message en échec → le rapport est KO → pas mark_seen
