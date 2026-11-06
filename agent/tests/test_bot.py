@@ -532,3 +532,10 @@ async def test_denied_command_survives_a_failing_audit_write(store, settings, mo
         store, settings,
     )
     assert reply.status == 'denied' and 'Canal non autorisé' in reply.content
+
+
+def test_commands_are_registered_on_the_guild(store, settings):
+    """sync(guild=) n'envoie que les commandes de la guilde : sans copie, Discord reçoit une liste vide."""
+    client = B.Bot(settings, store)
+    names = {c.name for c in client.tree.get_commands(guild=client.guild)}
+    assert names == {'stats', 'cve', 'feed', 'watch'}

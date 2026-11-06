@@ -329,6 +329,7 @@ class Bot(discord.Client):
         self.guild = discord.Object(id=int(settings.discord_guild_id))
         self._synced = False
         _register(self.tree)
+        self.tree.copy_global_to(guild=self.guild)  # sync(guild=) n'envoie que les commandes de la guilde
 
     async def on_ready(self) -> None:
         from . import metrics as M
