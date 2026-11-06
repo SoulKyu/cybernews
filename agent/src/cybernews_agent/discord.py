@@ -264,7 +264,6 @@ def _embed_size(e: dict) -> int:
     )
 
 
-_SEV_EMOJI = {'critical': '🔴', 'high': '🟠', 'medium': '🟡', 'low': '🔵', 'unknown': '⚪'}
 _DELTA_EMOJI = {'new': '🆕', 'updated': '🔄', 'escalated': '⬆️', 'resolved': '✅'}
 CONTENT_MAX = 2000  # limite du champ content Discord (unités UTF-16)
 
@@ -300,14 +299,11 @@ def _cve_table(vulns: list, default_patch: str = '') -> str:
     return _md_table(['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'PATCH'], rows, [30, 5, 5, 5, 4, 12])
 
 
-def _is_hot(v) -> bool:
-    return v.severity == 'critical' or v.kev_listed or v.exploited_in_wild
-
 
 def build_text_messages(report: FeedReport) -> list[str]:
-    """Format DS-C v2 : texte plat dans `content`. Tableau monospace compact en tête ;
-    bloc détaillé (4 lignes max) UNIQUEMENT pour les CVE chaudes (critical/KEV/exploitée/⬆️), max 3.
-    Liens = liens masqués [domaine](url) — jamais d'URL longue en clair. Découpé à <= 2000 unités UTF-16.
+    """Format DS-C : texte plat dans `content`. Tableau monospace (avec PATCH) + une ligne à puces
+    par CVE (produit · exploitation · lien masqué), puces cappées à 15. Liens = [domaine](url), jamais
+    d'URL longue en clair. Découpé à <= 2000 unités UTF-16, fences équilibrées, surrogate-safe.
     """
     # dédup des vulnérabilités par identifiant (le LLM peut répéter)
     seen_ids: set[str] = set()
@@ -329,14 +325,21 @@ def build_text_messages(report: FeedReport) -> list[str]:
     change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
     parts: list[str] = [header + ('\n' + delta if delta else '')]
     if vulns:
-        default_patch = report.mitigations[0] if report.mitigations else ''
-        ROWS_PER_BLOCK = 22  # ligne ~84 unités (colonne CVE 30) → 22 lignes ≈ 1850 u. < 2000
+        default_patch = ''
+        if report.mitigations:
+            m0 = report.mitigations[0].strip()
+            if re.match(r'^(KB\d+|v?\d+(\.\d+)+)', m0, re.IGNORECASE):  # ressemble à un correctif, pas de la prose
+                default_patch = m0
+        # lignes par bloc dérivées de la largeur réelle d'une ligne (paddée, donc constante), en laissant
+        # la place de l'en-tête + ligne Δ pour que le 1er bloc parte avec l'en-tête au lieu d'un message seul
+        row_units = _clen(_cve_table(vulns[:1], default_patch).split('\n')[0]) + 1
+        ROWS_PER_BLOCK = max(1, (CONTENT_MAX - _clen(parts[0]) - 20) // row_units - 2)
         for i in range(0, len(vulns), ROWS_PER_BLOCK):
             chunk = vulns[i : i + ROWS_PER_BLOCK]
             suffix = f' ({i // ROWS_PER_BLOCK + 1})' if len(vulns) > ROWS_PER_BLOCK else ''
             parts.append('```' + suffix + '\n' + _cve_table(chunk, default_patch) + '\n```')
         # une ligne par CVE : produit · exploitation · lien source masqué
-        for v in vulns:
+        for v in vulns[:15]:  # cap des puces ; le tableau reste exhaustif
             cve = v.identifier.strip().upper()
             kind = change_by_cve.get(cve)
             tag = _DELTA_EMOJI.get(kind, '') if report.changes else ''
@@ -345,7 +348,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
             exploit = 'Oui (ITW)' if v.exploited_in_wild else ('KEV' if v.kev_listed else 'Non observee')
             source = safe_url(report.sources[0]) if report.sources else ''
             link = f'[{md_escape(_short_url_label(report.sources[0]))}]({source})' if source else ''
-            line = f'• {tag}{md_escape(v.identifier)} — {md_escape(_clean_prose(product, 40))}'
+            line = f'• {tag}{md_escape(v.identifier)}' + (f' — {md_escape(_clean_prose(product, 40))}' if product else '')
             if desc_short:
                 line += f' {md_escape(desc_short)}'
             line += f' · exploitation : {exploit}'
@@ -356,6 +359,8 @@ def build_text_messages(report: FeedReport) -> list[str]:
         for it in report.items[:10]:
             link = f'[{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
             parts.append(f'• {md_escape(_clean_prose(it.title, 100))}' + (f' {link}' if link else ''))
+    if len(vulns) > 15:
+        parts.append(f'… et {len(vulns) - 15} autres CVE (voir tableau)')
     if report.digest:
         parts.append('🧾 Digest : ' + ', '.join(md_escape(_clean_prose(d.title, 60)) for d in report.digest[:5]))
 
@@ -461,12 +466,14 @@ async def notify_reports(
         try:
             if fmt == 'text':
                 msgs = build_text_messages(report)
-                oks = [
-                    await _post_with_retry(
-                        webhook_url, client=client, payload={'content': c, 'allowed_mentions': {'parse': []}}
+                oks = []
+                for c in msgs:
+                    oks.append(
+                        await _post_with_retry(
+                            webhook_url, client=client, payload={'content': c, 'allowed_mentions': {'parse': []}}
+                        )
                     )
-                    for c in msgs
-                ]
+                    await asyncio.sleep(0.3)  # étale les messages d'un même rapport (évite le 429)
                 results.append(all(oks))  # un rapport = OK seulement si tous ses messages sont livrés
             else:
                 payload: dict = {

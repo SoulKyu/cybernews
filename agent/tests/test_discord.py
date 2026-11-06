@@ -462,7 +462,8 @@ def test_text_format_structure():
     assert '```' in m and 'CVE' in m and 'CRIT' in m and '9.8' in m and '94%' in m
     # bloc détaillé uniquement pour la CVE chaude (critical/KEV) ; lien masqué court, jamais l'URL en clair
     # colonne PATCH présente
-    assert 'PATCH' in m and 'Patch 7.4.5' in m  # colonne PATCH remplie (mitigation par défaut)
+    assert 'PATCH' in m
+    assert 'Patch 7.4.5' not in m.split('```')[1]  # M5 : la prose de mitigation ne pollue pas la colonne PATCH
     # une ligne à puces PAR CVE : produit · exploitation · lien masqué
     assert '• CVE-2026-21509 — FortiOS 7.4.x' in m
     assert 'exploitation : Oui (ITW)' in m
@@ -485,7 +486,7 @@ def test_text_format_chunking_under_2000():
     msgs = build_text_messages(r)
     assert len(msgs) > 1  # 25 CVE + 3 blocs chauds = découpe en plusieurs messages
     assert all(_clen(m) <= 2000 for m in msgs)
-    assert sum(m.count('CVE-2026-') for m in msgs) >= 50  # 2x par CVE : aucune perdue dans le découpage
+    assert sum(m.count('CVE-2026-') for m in msgs) == 25 + 15  # tableau exhaustif + 15 puces (cap M6)
 
 
 def test_text_format_no_vulns_lists_items():
@@ -642,7 +643,8 @@ def test_text_format_table_chunked_per_rows():
     for m in msgs:
         assert _clen(m) <= 2000
         assert m.count('```') % 2 == 0  # fences toujours équilibrées
-    assert sum(m.count('CVE-2026-') for m in msgs) == 120  # 2x par CVE : tableau + ligne à puces
+    assert sum(m.count('CVE-2026-') for m in msgs) == 60 + 15  # tableau exhaustif + 15 puces (cap M6)
+    assert any('… et 45 autres CVE' in m for m in msgs)
 
 
 def test_text_format_no_url_leak_in_affected_and_ttps():
@@ -669,7 +671,7 @@ def test_text_format_long_header_plus_table_keeps_fences_balanced():
     for m in msgs:
         assert _clen(m) <= 2000
         assert m.count('```') % 2 == 0, 'fence non équilibré'
-    assert sum(m.count('CVE-2026-') for m in msgs) == 60  # 2x par CVE : tableau + ligne à puces
+    assert sum(m.count('CVE-2026-') for m in msgs) == 30 + 15  # tableau exhaustif + 15 puces (cap M6)
 
 
 def test_text_format_long_ghsa_not_truncated():
@@ -680,3 +682,38 @@ def test_text_format_long_ghsa_not_truncated():
     r.vulnerabilities = [V(identifier='GHSA-aaaa-bbbb-cccc-dddd-eeee', severity='medium', description='x')]
     m = build_text_messages(r)[0]
     assert 'GHSA-aaaa-bbbb-cccc-dddd-eeee' in m  # ID complet dans le tableau
+
+
+def test_text_format_patch_column_uses_real_patch_or_version_like_mitigation():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_vuln_report()
+    r.vulnerabilities[0].patch = '7.4.5 <24h'
+    r.mitigations = ['KB5041585']  # ressemble à un correctif → fallback autorisé
+    table = build_text_messages(r)[0].split('```')[1]
+    assert '7.4.5 <24h' in table   # patch explicite
+    assert 'KB5041585' in table    # fallback version/KB pour les autres lignes
+
+
+def test_text_format_many_cves_stays_few_messages():
+    """M6 : 60 CVE ne doivent pas exploser en 10 messages (429 → non-mark_seen → tokens re-brûlés)."""
+    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(60)]
+    msgs = build_text_messages(r)
+    assert len(msgs) <= 4
+    assert all(_clen(m) <= 2000 for m in msgs)
+    table = ''.join(m for m in msgs)
+    assert all(f'CVE-2026-{8000+i}' in table for i in range(60))  # aucune CVE perdue (tableau exhaustif)
+
+
+def test_text_format_no_orphan_dash_without_product():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='d')]
+    m = build_text_messages(r)[0]
+    assert '• CVE-2026-1 —  ' not in m and '• CVE-2026-1 — ·' not in m

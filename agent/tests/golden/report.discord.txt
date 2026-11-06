@@ -7,4 +7,4 @@
 | CVE-2026-1                     | CRIT  | ?     | ?     | non  |              |
 ```
 
-• 🆕CVE-2026-1 —  · exploitation : Oui (ITW)
+• 🆕CVE-2026-1 · exploitation : Oui (ITW)
