@@ -458,3 +458,77 @@ async def test_watch_warns_when_token_set_without_guild(monkeypatch, settings, t
     with caplog.at_level(logging.WARNING, logger='cybernews.watcher'):
         await watcher.watch(settings, max_cycles=1)
     assert not [r for r in caplog.records if 'DISCORD_GUILD_ID' in r.getMessage()]
+
+
+def _http_error(msg: str) -> Exception:
+    import discord
+    from types import SimpleNamespace
+
+    return discord.HTTPException(SimpleNamespace(status=400, reason='Bad Request'), msg)
+
+
+async def test_serve_swallows_double_ack_and_skips_the_handler(store, settings, monkeypatch):
+    """S1 : une redélivrance gateway acquitte deux fois — l'erreur ne doit pas remonter à discord.py."""
+    calls = []
+
+    async def fake_handle(_c, _st, _se):
+        calls.append(('handle',))
+        return B.CmdReply('pong')
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    interaction = _interaction(calls, store, settings)
+
+    async def boom(**_kw):
+        raise _http_error('Interaction has already been acknowledged')
+
+    interaction.response.defer = boom
+    await B._serve(interaction, 'stats')  # ne doit pas lever
+    assert calls == []  # un autre traitement a la main : on ne rejoue pas la commande
+
+
+async def test_serve_logs_a_failed_followup_instead_of_raising(store, settings, monkeypatch, caplog):
+    """S1 : la mutation est déjà committée — un followup en échec se loggue, il ne remonte pas."""
+    import logging
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply('pong')
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    calls = []
+    interaction = _interaction(calls, store, settings)
+
+    async def boom(_content, **_kw):
+        raise _http_error('Unknown Webhook')
+
+    interaction.followup.send = boom
+    with caplog.at_level(logging.ERROR, logger='cybernews.bot'):
+        await B._serve(interaction, 'stats')
+    assert any('followup' in r.getMessage() for r in caplog.records)
+
+
+async def test_serve_truncates_to_the_discord_content_limit(store, settings, monkeypatch):
+    """S2 : /stats ou /feed list sur beaucoup de flux dépasse 2000 unités → 400 non géré."""
+    from cybernews_agent.discord import CONTENT_MAX
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply('x' * (CONTENT_MAX + 500))
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    calls = []
+    await B._serve(_interaction(calls, store, settings), 'stats')
+    sent = next(c for c in calls if c[0] == 'followup')[1]
+    assert len(sent) <= CONTENT_MAX
+
+
+async def test_denied_command_survives_a_failing_audit_write(store, settings, monkeypatch):
+    """M11 (reste) : les chemins deny() écrivent en base hors du try — une base verrouillée
+    faisait remonter l'exception alors que l'interaction était déjà deferred."""
+    def boom(*_a, **_kw):
+        raise RuntimeError('database is locked')
+
+    monkeypatch.setattr(B, '_record', boom)
+    reply = await handle(
+        ctx(command='feed pause', channel_id='999', options={'name': 'cert-fr', 'duration': '1h'}),
+        store, settings,
+    )
+    assert reply.status == 'denied' and 'Canal non autorisé' in reply.content

@@ -28,8 +28,10 @@ def test_helm_template_if_available():
     import shutil
     import subprocess
 
+    import pytest
+
     if not shutil.which('helm'):
-        return  # helm not installed here; CI should run helm template
+        pytest.skip('helm not installed')  # skip, pas un faux 'passed'
     out = subprocess.run(
         ['helm', 'template', str(CHART)], capture_output=True, text=True, check=True
     ).stdout
@@ -137,3 +139,22 @@ def test_bot_enabled_without_guild_id_fails_to_render():
     )
     assert r.returncode != 0, 'bot.enabled=true sans guildId doit échouer'
     assert 'bot.guildId' in r.stderr
+
+
+def test_bot_guild_id_must_be_numeric():
+    """S5 : `required` ne rejette que le vide. Un id typé float par YAML (snowflake non quoté)
+    ou un typo non numérique rend proprement et le bot ne démarre jamais — échouer au déploiement."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    for bad in ['not-a-number', '1.2345678901234568e+18']:
+        r = subprocess.run(
+            ['helm', 'template', str(CHART), '--set', 'bot.enabled=true', '--set-string', f'bot.guildId={bad}'],
+            capture_output=True, text=True,
+        )
+        assert r.returncode != 0, bad
+        assert 'bot.guildId' in r.stderr, bad

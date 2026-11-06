@@ -18,6 +18,7 @@ import discord
 from discord import app_commands
 
 from .config import Settings, load_feeds
+from .discord import CONTENT_MAX, _truncate
 from .report import md_escape
 from .store import Store
 
@@ -94,11 +95,14 @@ def reset_rate_limit() -> None:
 
 async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
     """Point d'entrée unique. Guards dans l'ordre : guilde → canal admin → MANAGE_GUILD →
-    rate-limit → idempotence → commande. Toute interaction est auditée dans bot_commands."""
+    idempotence → rate-limit → commande. Toute interaction est auditée dans bot_commands."""
 
     def deny(content: str, status: str = 'denied', error: str | None = None) -> CmdReply:
         reply = CmdReply(content, status=status)
-        _record(store, ctx, reply, error)
+        try:
+            _record(store, ctx, reply, error)
+        except Exception:  # l'interaction est déjà deferred : le refus doit être rendu quand même
+            log.exception('bot audit insert failed for %s', ctx.command)
         return reply
 
     # 1. DM ou autre guilde : on ignore (aucune réponse visible) mais on audite
@@ -399,13 +403,21 @@ async def _serve(interaction: discord.Interaction, command: str, options: dict |
     store: Store = interaction.client.store
     ctx = context_from_interaction(interaction, command, options or {})
     # defer AVANT le handler : il touche SQLite, donc il peut dépasser la fenêtre de 3 s de Discord.
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+    except discord.HTTPException:  # redélivrance gateway : un autre traitement a déjà la main
+        log.warning('interaction %s déjà acquittée (%s) : commande non rejouée', interaction.id, command)
+        return
     reply = await handle(ctx, store, settings)
     if not reply.content:  # DM / autre guilde : silence total (un followup vide serait un 400)
         return
-    await interaction.followup.send(
-        reply.content, ephemeral=reply.ephemeral, allowed_mentions=discord.AllowedMentions.none()
-    )
+    try:
+        await interaction.followup.send(
+            _truncate(reply.content, CONTENT_MAX),  # 2000 unités : au-delà Discord renvoie 50035
+            ephemeral=reply.ephemeral, allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException:  # la commande a déjà pris effet : on ne la rejoue pas
+        log.exception('followup %s échoué', command)
 
 
 async def run_bot(settings: Settings, store: Store | None = None, *, unregister: bool = False) -> None:

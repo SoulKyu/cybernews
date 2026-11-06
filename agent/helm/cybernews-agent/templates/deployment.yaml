@@ -81,9 +81,15 @@ spec:
                   name: {{ .Values.secret.name }}
                   key: {{ .Values.secret.keys.discordBotToken }}
                   optional: true
-            # Sans guilde, le bot ne s'enregistre nulle part : mieux vaut un déploiement qui échoue.
+            # Sans guilde VALIDE, le bot ne s'enregistre nulle part : mieux vaut un déploiement qui
+            # échoue. Un snowflake non quoté dans un values.yaml est lu en float par YAML et rendu
+            # 1.23e+18, ce qui désactiverait le bot en silence.
+            {{- $gid := required "bot.guildId est requis quand bot.enabled=true" .Values.bot.guildId | toString }}
+            {{- if not (regexMatch "^[0-9]+$" $gid) }}
+            {{- fail (printf "bot.guildId doit être un entier entre guillemets (reçu %q)" $gid) }}
+            {{- end }}
             - name: DISCORD_GUILD_ID
-              value: {{ required "bot.guildId est requis quand bot.enabled=true" .Values.bot.guildId | quote }}
+              value: {{ $gid | quote }}
             - name: DISCORD_ADMIN_CHANNEL_IDS
               value: {{ .Values.bot.adminChannelIds | quote }}
             {{- end }}
