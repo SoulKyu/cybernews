@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cybernews — Spec bot Discord (4 modèles)</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--border:#30363d;--fg:#e6edf3;--dim:#8b949e;--accent:#58a6ff;--green:#3fb950;--red:#f85149;--orange:#d29922;--purple:#bc8cff}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif}
+header{padding:28px 40px;border-bottom:3px solid var(--accent);background:linear-gradient(180deg,#161b22,#0d1117)}
+header h1{margin:0 0 6px;font-size:25px} header p{margin:0;color:var(--dim);max-width:1000px}
+main{max-width:1150px;margin:0 auto;padding:24px 40px 90px}
+h2{margin:36px 0 12px;font-size:20px;border-bottom:1px solid var(--border);padding-bottom:6px}
+h3{margin:20px 0 8px;font-size:16px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+table{border-collapse:collapse;width:100%;font-size:13.5px} th,td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top} th{background:var(--panel2)}
+.ok{color:var(--green);font-weight:600} .no{color:var(--red);font-weight:600} .warn{color:var(--orange)}
+.badge{display:inline-block;padding:2px 10px;border-radius:14px;background:var(--panel2);border:1px solid var(--border);font-size:12px;margin:2px 6px 2px 0}
+code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px} code{background:#21262d;padding:1px 6px;border-radius:5px;color:#79c0ff}
+pre{background:#0a0e14;border:1px solid var(--border);border-radius:8px;padding:12px 14px;overflow-x:auto}
+.decision{background:var(--panel);border-left:5px solid var(--green);border-radius:8px;padding:14px 18px;margin:14px 0}
+.warnbox{background:var(--panel);border-left:5px solid var(--orange);border-radius:8px;padding:14px 18px;margin:14px 0}
+ul{margin:6px 0;padding-left:20px} li{margin:3px 0}
+.q{background:var(--panel2);border-radius:8px;padding:10px 14px;margin:6px 0}
+.small{color:var(--dim);font-size:12.5px}
+</style></head><body>
+<header>
+<h1>🤖 Cybernews — Spec bot Discord (validée par 4 modèles)</h1>
+<p>Features bot avec slash commands, dont la <b>whitelist de technos</b> (<code>/watch add tech:"kubernetes"</code>), en recoupement avec la roadmap thread Q&A.
+Validé par <b>GLM 5.3 · Deepseek v4.1 · Mistral Large 4 · Opus 5 (xhigh)</b> — synthèse : <code>docs/superpowers/specs/2026-11-06-discord-bot-features-synthesis.md</code>, détail Opus : <code>.../2026-11-06-discord-bot-features.md</code></p>
+<div><span class="badge">pushé sur main ✅ 8c49678</span><span class="badge">135 tests</span><span class="badge">webhook = poster, bot = commandes</span></div>
+</header><main>
+
+<h2>0. Décision technique (unanime)</h2>
+<div class="decision"><b>Bot gateway, <code>intents=0</code>.</b> Les slash commands n'ont besoin d'aucun intent privilégié : enregistrement en REST guild-scoped (<code>PUT /applications/{app}/guilds/{guild}/commands</code>, instantané), livraison via <code>INTERACTION_CREATE</code> sur le WSS. <b>Zéro Ingress, zéro endpoint public, zéro vérif Ed25519</b> (<code>DISCORD_PUBLIC_KEY</code> inutile). Le webhook actuel reste le poster des alertes (chemin critique delivery → mark_seen → dead-letter intact). Bot dans le <b>même pod/process</b> (<code>asyncio.gather(poll_loop, bot_loop)</code>), liveness jamais liée à la gateway. Invitation avec <code>permissions=0</code> + <code>scope=bot applications.commands</code>.</div>
+
+<h2>1. MVP validé (4 commandes + socle)</h2>
+<table>
+<tr><th>Rang</th><th>Commande</th><th>Effort</th><th>Valeur</th><th>Détail</th></tr>
+<tr><td>1</td><td><code>socle bot</code></td><td>M</td><td class="ok">prérequis</td><td>gateway discord.py, guards, audit <code>bot_commands</code>, registration guild-scoped, métriques, CLI <code>cybernews-agent bot [--unregister]</code></td></tr>
+<tr><td>2</td><td><code>/watch add|remove|list|test tech:"…"</code></td><td>M</td><td class="ok">⭐⭐⭐ la demande</td><td>whitelist technos en SQLite, matching normalisé (term/prefix + alias), mode <code>boost</code> par défaut</td></tr>
+<tr><td>3</td><td><code>/cve &lt;id&gt;</code> ou <code>/report search</code></td><td>S</td><td class="ok">⭐⭐⭐</td><td>lookup KEV/EPSS/rapports passés, <b>0 token LLM</b>, éphémère</td></tr>
+<tr><td>4</td><td><code>/stats</code></td><td>S</td><td class="ok">⭐⭐</td><td>runs, tokens/coût, santé feeds, whitelist — read-only</td></tr>
+<tr><td>5</td><td><code>/feed list|pause|resume</code></td><td>S</td><td class="ok">⭐⭐</td><td><code>paused_until</code> distinct du backoff auto <code>disabled_until</code></td></tr>
+</table>
+
+<h2>2. Rejetés explicitement (consensus, avec raisons)</h2>
+<table>
+<tr><th>Feature</th><th>Pourquoi rejetée</th></tr>
+<tr><td><code>/feed add url</code></td><td class="no">casse le GitOps (ConfigMap read-only) + SSRF via URL saisie ; jamais d'URL/token en option de commande</td></tr>
+<tr><td><code>/run now</code> <code>/digest now</code></td><td class="no">run_once non réentrant + pas de budget LLM (FR-C d'abord) → bombe à coût</td></tr>
+<tr><td><code>/ask</code> slash</td><td class="no">doublon du Q&A thread (P2) ; le thread a le contexte du rapport gratuitement</td></tr>
+<tr><td><code>/ack</code> <code>/snooze</code></td><td class="warn">pas de re-notification aujourd'hui ; à faire après capture message_id, avec auto-réveil KEV</td></tr>
+<tr><td><code>/threshold set</code> <code>/severity set</code></td><td class="no">double source de vérité vs env Helm → drift ; <code>/config show</code> suffit</td></tr>
+<tr><td>endpoint HTTP interactions</td><td class="no">Ingress public + TLS + Ed25519 sur un pod qui a la clé Mistral — zéro gain tant que le gateway est là</td></tr>
+<tr><td>regex utilisateur, boutons sur alertes, autocomplétion</td><td class="no">ReDoS / composants webhook non routés vers le bot / chaque frappe = ACK &lt; 3 s</td></tr>
+</table>
+
+<h2>3. Whitelist techno — intégration pipeline</h2>
+<div class="grid">
+<div class="card"><h3>Matching (<code>watchlist.py</code> neuf, pur)</h3><ul>
+<li>normalisation NFKD → lower → ponctuation → espaces (style <code>triage.normalize_title</code>)</li>
+<li>kinds : <code>term</code> (frontières des 2 côtés : <code>kubernetes</code> ≠ <code>kubernetesx</code>) et <code>prefix</code> (vendeur : <code>forti</code> → FortiOS/FortiGate)</li>
+<li>alias proposés (k8s→kubernetes, vcenter→vmware…), jamais de regex utilisateur, longueur ≥ 3, cap 200 entrées</li>
+<li>deux points : pré-LLM sur <code>title+summary</code> (décide les tokens), post-LLM sur <code>affected</code>/<code>description</code> (tag 🎯, jamais de retrait)</li>
+</ul></div>
+<div class="card"><h3>Modes</h3><ul>
+<li><code>boost</code> (défaut) : +bonus au score de triage <b>après</b> ×poids du flux → l'item est toujours analysé ; rien supprimé</li>
+<li><code>strict</code> (opt-in) : non-matchés → digest ; zéro match → aucun rapport ; <b>plancher : CVE KEV/exploitée toujours livrée</b></li>
+<li>whitelist vide ⇒ sortie Discord <b>identique à l'octet près</b> (test golden)</li>
+</ul></div>
+<div class="card"><h3>Rendu</h3><ul>
+<li>tag <code>🎯 kubernetes</code> dans le message DS-C (bloc chaud même en medium si match) ; en-tête « 🎯 N sur votre périmètre »</li>
+<li>section <code>## 🎯 Périmètre surveillé</code> dans le .md ; <code>/watch list</code> en tableau code (hits/dernier hit)</li>
+<li>canal dédié optionnel plus tard (<code>DISCORD_WATCH_WEBHOOK_URL</code>, best-effort hors du chemin mark_seen)</li>
+</ul></div>
+</div>
+
+<h2>4. Sécurité (consensus)</h2>
+<div class="card"><ul>
+<li>Guards ordonnés : DM/autre guilde ignorés → salon non allowlisté → mutations exigent MANAGE_GUILD <b>vérifié serveur</b> → rate-limit (cooldown/user + /min) → idempotence <code>interaction_id UNIQUE</code></li>
+<li>Réponses éphémères par défaut, <code>allowed_mentions</code> none, <code>md_escape</code> partout, audit <code>bot_commands</code> (jamais de token), <b>aucun secret/URL dans les options ni les réponses</b></li>
+<li><code>DISCORD_BOT_TOKEN</code> en Secret séparé du webhook, <code>optional: true</code> → absent = comportement actuel bit-à-bit (rollback)</li>
+<li>logs <code>discord</code> à WARNING (comme httpx, anti-fuite de token)</li>
+</ul></div>
+
+<h2>5. Data model — schéma v3 additif (+ <code>meta.schema_version</code>, WAL + busy_timeout)</h2>
+<pre>tech_whitelist(id, scope='global', pattern, norm UNIQUE, kind, aliases, source='bot'|'values', added_by, added_at, hits, last_hit)
+bot_commands(id, interaction_id UNIQUE, command, options, guild_id, channel_id, user_id, status, error, created_at)  -- purge > 90 j
+feed_state.paused_until TEXT   -- ALTER additif, distinct de disabled_until (backoff auto)</pre>
+<div class="warnbox">⚠️ v3 = bot/whitelist ; le Q&A thread passe en <b>v4</b> (<code>discord_messages</code>, <code>thread_sessions</code>) — corrigé dans la roadmap thread. ⚠️ <code>state.db</code> devient porteur de config humaine → <b>FR-I (backup CronJob) monte en priorité</b> ; seed <code>whitelist:</code> dans values.yaml (source GitOps) qui complète sans jamais supprimer les entrées bot.</div>
+
+<h2>6. Helm / config / métriques</h2>
+<div class="card"><ul>
+<li><b>Pas d'Ingress, pas de nouveau port/Service.</b> Env : <code>DISCORD_BOT_TOKEN</code> (optional), <code>DISCORD_GUILD_ID</code>, <code>DISCORD_ADMIN_CHANNEL_IDS</code>, <code>WHITELIST_*</code>. Blocs <code>bot:</code> et <code>whitelist:</code> dans values.yaml</li>
+<li>Dé dep <code>discord.py&gt;=2.4</code> (vérifier install sur <code>python:3.14-slim</code>, sinon épingler 3.13)</li>
+<li>Egress WSS : <code>gateway.discord.gg:443</code> + <code>discord.com:443</code> (à prévoir dans une future NetworkPolicy FR-G)</li>
+<li>Métriques : <code>cybernews_bot_connected</code>, <code>cybernews_bot_commands_total{command,status}</code>, <code>cybernews_gateway_disconnects_total</code>, <code>cybernews_whitelist_hits_total{tech}</code></li>
+</ul></div>
+
+<h2>7. Articulation avec le Q&A thread (roadmap parkée)</h2>
+<div class="card">Même token/app/gateway/process. MVP en <code>intents=0</code> ; P2 ajoute <code>guild_messages</code> + <code>message_content</code> (privilégié — <b>demander l'approbation au portail maintenant</b>). <b>Capturer le <code>message_id</code> dès le MVP</b> (<code>?wait=true</code> déjà là → <code>DeliveryResult</code> avec <code>__bool__</code>, ~10 LoC, pipeline intact) : débloque le P1 de la roadmap et lie <code>/report</code> aux messages Discord. Ordre : whitelist d'abord (valeur immédiate, aucun intent privilégié), Q&A ensuite.</div>
+
+<h2>8. Découpage recommandé : 2 PR</h2>
+<div class="grid">
+<div class="card"><h3>PR-A — moteur whitelist sans Discord</h3><p><code>watchlist.py</code> + store v3 + wiring triage/pipeline/report/discord + CLI <code>cybernews-agent watch add|list|test</code> + goldens. Testable sans bot.</p></div>
+<div class="card"><h3>PR-B — bot gateway + commandes MVP</h3><p><code>bot.py</code>/<code>client.py</code> (handlers purs <code>CmdContext→CmdReply</code>, aucun socket en test), <code>/watch /cve /stats /feed</code>, capture message_id, respx pour l'enregistrement REST. Aucun changement de pipeline.</p></div>
+</div>
+<p class="small">Tests : matching table-driven, migration v2→v3 sur fixture, guards authz (mauvaise guilde/DM/salon/non-admin → denied, aucune écriture), handlers avec Interaction factice, golden « whitelist vide = identique à l'octet près », helm (token optional, pas d'Ingress).</p>
+
+<h2>9. Questions ouvertes pour toi</h2>
+<div class="q">1. Mode whitelist par défaut : <code>boost</code> (recommandé) ou <code>strict</code> ? (plancher KEV toujours actif en strict)</div>
+<div class="q">2. Tag 🎯 dans le canal actuel, ou webhook/canal dédié dès le MVP ?</div>
+<div class="q">3. Qui peut mututer : MANAGE_GUILD + quels salons admin (<code>DISCORD_ADMIN_CHANNEL_IDS</code>) ?</div>
+<div class="q">4. Guild unique confirmée ? Seed <code>whitelist:</code> dans values.yaml OK ?</div>
+<div class="q">5. Intent Message Content : on lance la demande au portail maintenant (pour le P2) ?</div>
+<div class="q">6. Egress WSS vers Discord autorisé sur le cluster (NetworkPolicy) ?</div>
+<div class="q">7. Coût € dans <code>/stats</code> : tarifs modèles dans values.yaml, ou tokens seuls ?</div>
+
+<p class="small">Généré le 2026-11-06 — page statique autonome. Détails complets : <code>docs/superpowers/specs/2026-11-06-discord-bot-features*.md</code> sur main.</p>
+</main></body></html>
