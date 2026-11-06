@@ -21,6 +21,8 @@ HEARTBEAT = Gauge('cybernews_watcher_heartbeat_timestamp', 'Dernier cycle termin
 # Bot Discord (PR-B) — la liveness reste portée par HEARTBEAT seul : une panne gateway ne la touche pas
 BOT_CONNECTED = Gauge('cybernews_bot_connected', 'Bot Discord connecté à la gateway (1/0)')
 BOT_COMMANDS = Counter('cybernews_bot_commands_total', 'Commandes slash traitées', ['command', 'status'])
+QA_QUESTIONS = Counter('cybernews_qa_questions_total', 'Questions Q&A en thread', ['status'])
+QA_TOKENS = Counter('cybernews_qa_tokens_total', 'Tokens LLM consommés par le Q&A en thread')
 GATEWAY_DISCONNECTS = Counter('cybernews_gateway_disconnects_total', 'Déconnexions/crashs de la gateway Discord')
 
 _servers: dict[int, ThreadingHTTPServer] = {}

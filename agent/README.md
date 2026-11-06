@@ -136,11 +136,39 @@ Helm : `--set bot.enabled=true --set bot.guildId=<id> --set 'bot.adminChannelIds
 `DISCORD_BOT_TOKEN` dans le Secret (`secretKeyRef optional: true` → sans la clé, le pod démarre et le bot
 reste simplement inactif : rollback bit-à-bit).
 
-**Intents** : aucun intent n'est requis pour les slash commands (`Intents.none()`). `message_content`
-est privilégié et ne sera demandé qu'au P2 (Q&A en thread) — à demander au portail en amont si ce
-chantier est planifié. Les ids des messages d'alerte (un par chunk) sont renvoyés par `notify_reports`
-(`DeliveryResult.message_ids`, via `?wait=true`) ; ils ne sont pas encore persistés — la table
-`discord_messages` arrive avec le Q&A en thread.
+**Intents** : aucun intent n'est requis pour les slash commands (`Intents.none()`). Le Q&A en thread
+ajoute `guilds`, `guild_messages` et `message_content` (privilégié), seulement si `QA_ENABLED=true`.
+
+### Q&A en thread
+
+Ouvre un thread sous une alerte cybernews (clic droit sur le message → *Créer un fil*) et pose ta
+question : le bot répond dans le thread, avec le rapport de l'alerte comme seul contexte et la mémoire
+des échanges **de ce thread uniquement**. Les questions d'exploitation reçoivent une réponse niveau TTP
+(chaîne d'attaque, ATT&CK, IoC, détection, mitigation), jamais de PoC ni de payload. L'agent n'a aucun outil.
+
+Comment le bot reconnaît ses threads : un thread ouvert sur un message porte le même id que ce message ;
+les ids des messages postés par le webhook sont enregistrés (`discord_messages`, schéma v5) après chaque
+livraison. Les alertes postées avant l'activation ne sont donc pas éligibles.
+
+Mise en place :
+1. Portail Discord → *Bot* → *Privileged Gateway Intents* → activer **Message Content Intent**.
+   Sans lui, le bot loggue une erreur et repasse en slash commands seules (il ne boucle pas).
+2. Réinviter le bot avec les permissions de lecture et de réponse dans les threads
+   (*View Channel*, *Read Message History*, *Send Messages in Threads*) :
+   `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands&permissions=274877973504`
+3. `--set bot.qa.enabled=true` (ou `QA_ENABLED=true`).
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `QA_MODEL` | `deepseek-v4-1-flash-1017` | modèle Mistral Responses API |
+| `QA_MAX_TURNS_PER_THREAD` | `0` | questions max par thread (0 = illimité) |
+| `QA_THREAD_COOLDOWN_S` | `0` | délai entre deux questions d'un thread |
+| `QA_MAX_TOKENS_PER_DAY` | `0` | budget tokens/jour tous threads (0 = illimité) |
+| `QA_CONTEXT_TURNS` | `10` | échanges renvoyés au modèle (taille du contexte, pas un quota) |
+| `QA_HISTORY_RETENTION_DAYS` | `30` | purge des sessions inactives (0 = jamais) |
+
+Sans quota, rien ne plafonne la facture : alerter sur `cybernews_qa_tokens_total`
+(et `cybernews_qa_questions_total{status}`).
 
 **Sécurité** : garde d'ordre guilde → salon admin → MANAGE_GUILD (vérifié côté Discord, jamais un
 filtre client) → rate-limit (3 s/utilisateur, 20/min global, en mémoire) → idempotence

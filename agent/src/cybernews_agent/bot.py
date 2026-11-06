@@ -1,4 +1,4 @@
-"""Bot Discord — slash commands MVP (gateway, `intents=0`, guild-scoped).
+"""Bot Discord — slash commands (gateway, guild-scoped) et Q&A en thread (opt-in, voir qa.py).
 
 Le handler est pur : `handle(CmdContext, Store, Settings) -> CmdReply`, aucun socket, donc
 testable directement. Le client discord.py ne fait que traduire une interaction en CmdContext
@@ -18,7 +18,9 @@ import discord
 from discord import app_commands
 
 from .config import Settings, load_feeds
+from . import qa as qa_mod
 from .discord import CONTENT_MAX, _truncate
+from .models import mistral_responses
 from .report import md_escape
 from .store import Store
 from .watchlist import MIN_LEN, compile_rules, normalize
@@ -388,12 +390,18 @@ def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdRepl
 
 
 class Bot(discord.Client):
-    """Client gateway : intents=0 (aucun intent requis pour les slash commands)."""
+    """Client gateway. Slash commands seules : intents=0. Avec le Q&A en thread : guilds + guild_messages +
+    message_content (privilégié, à activer dans le portail Discord)."""
 
-    def __init__(self, settings: Settings, store: Store) -> None:
-        super().__init__(intents=discord.Intents.none())
+    def __init__(self, settings: Settings, store: Store, *, qa: bool = False) -> None:
+        intents = discord.Intents.none()
+        if qa:
+            intents.guilds = intents.guild_messages = intents.message_content = True
+        super().__init__(intents=intents)
         self.settings = settings
         self.store = store
+        self.qa = qa
+        self.qa_model = mistral_responses(settings.qa_model, settings) if qa else None
         self.tree = app_commands.CommandTree(self)
         self.guild = discord.Object(id=int(settings.discord_guild_id))
         self._synced = False
@@ -409,6 +417,50 @@ class Bot(discord.Client):
             await self.tree.sync(guild=self.guild)
             self._synced = True
             log.info('commandes enregistrées sur la guilde %s', self.settings.discord_guild_id)
+        if self.qa:
+            self.store.purge_qa_threads(self.settings.qa_history_retention_days)
+
+    async def on_thread_create(self, thread: discord.Thread) -> None:
+        """Rejoint les threads ouverts sur une alerte : garantit la réception de leurs messages."""
+        if not self.qa or self.store.discord_message_report(str(thread.id)) is None:
+            return
+        try:
+            await thread.join()
+        except discord.HTTPException:
+            log.exception('impossible de rejoindre le thread %s', thread.id)
+
+    async def on_message(self, message: discord.Message) -> None:
+        if not self.qa or self.user is None:
+            return
+        msg = incoming_from_message(message)
+        bot_id = str(self.user.id)
+        if not qa_mod.is_candidate(msg, self.store, self.settings, bot_user_id=bot_id):
+            return  # aucun appel Discord pour les messages qui ne nous concernent pas
+        async with message.channel.typing():
+            reply = await qa_mod.handle_thread_message(msg, self.store, self.settings, self.qa_model, bot_user_id=bot_id)
+        for part in qa_mod.split_reply(reply or ''):
+            try:
+                await message.channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                log.exception('réponse Q&A non postée (thread %s)', msg.channel_id)
+                return
+
+
+_THREAD_TYPES = frozenset({discord.ChannelType.public_thread, discord.ChannelType.private_thread,
+                           discord.ChannelType.news_thread})
+
+
+def incoming_from_message(message: discord.Message) -> qa_mod.IncomingMessage:
+    return qa_mod.IncomingMessage(
+        message_id=str(message.id),
+        guild_id=str(message.guild.id) if message.guild else None,
+        channel_id=str(message.channel.id),
+        is_thread=getattr(message.channel, 'type', None) in _THREAD_TYPES,
+        author_id=str(message.author.id),
+        author_is_bot=bool(message.author.bot),
+        is_webhook=message.webhook_id is not None,
+        content=message.content or '',
+    )
 
 
 def _register(tree: app_commands.CommandTree) -> None:
@@ -517,7 +569,7 @@ async def run_bot(settings: Settings, store: Store | None = None, *, unregister:
 
     own_store = store is None
     store = store or Store(settings.db_path)
-    client = Bot(settings, store)
+    client = Bot(settings, store, qa=settings.qa_enabled and not unregister)
     try:
         if unregister:
             await client.login(settings.discord_bot_token)
@@ -525,7 +577,16 @@ async def run_bot(settings: Settings, store: Store | None = None, *, unregister:
             await client.tree.sync(guild=client.guild)
             log.info('commandes supprimées de la guilde %s', settings.discord_guild_id)
         else:
-            await client.start(settings.discord_bot_token)
+            try:
+                await client.start(settings.discord_bot_token)
+            except discord.PrivilegedIntentsRequired:
+                if not client.qa:
+                    raise
+                log.error("QA_ENABLED=true mais l'intent Message Content n'est pas activé dans le portail Discord "
+                          '(Bot → Privileged Gateway Intents) : Q&A désactivé, slash commands seules')
+                await client.close()
+                client = Bot(settings, store, qa=False)
+                await client.start(settings.discord_bot_token)
     finally:
         M.BOT_CONNECTED.set(0)
         await client.close()

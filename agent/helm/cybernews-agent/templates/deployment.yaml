@@ -92,6 +92,22 @@ spec:
               value: {{ $gid | quote }}
             - name: DISCORD_ADMIN_CHANNEL_IDS
               value: {{ .Values.bot.adminChannelIds | quote }}
+            {{- with .Values.bot.qa }}
+            {{- if .enabled }}
+            - name: QA_ENABLED
+              value: "true"
+            - name: QA_MODEL
+              value: {{ .model | quote }}
+            - name: QA_MAX_TURNS_PER_THREAD
+              value: {{ .maxTurnsPerThread | int | quote }}
+            - name: QA_THREAD_COOLDOWN_S
+              value: {{ .threadCooldownS | quote }}
+            - name: QA_MAX_TOKENS_PER_DAY
+              value: {{ .maxTokensPerDay | int64 | quote }}
+            - name: QA_HISTORY_RETENTION_DAYS
+              value: {{ .historyRetentionDays | int | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             - name: ANALYST_MODEL
               value: {{ .Values.analystModel | quote }}

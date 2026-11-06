@@ -67,6 +67,14 @@ class Settings(BaseSettings):
     discord_admin_channel_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)  # CSV ; vide = écritures off
     bot_command_cooldown_s: float = 3.0  # cooldown par utilisateur
     bot_max_commands_per_min: int = 20  # plafond global (mémoire, 1 replica)
+    # Q&A en thread : exige l'intent privilégié Message Content (portail Discord) ; 0 = illimité pour les quotas
+    qa_enabled: bool = False
+    qa_model: str = 'deepseek-v4-1-flash-1017'
+    qa_max_turns_per_thread: int = 0
+    qa_thread_cooldown_s: float = 0.0
+    qa_max_tokens_per_day: int = 0  # tous threads confondus ; voir cybernews_qa_tokens_total
+    qa_context_turns: int = 10  # échanges renvoyés au modèle (taille du contexte), pas un quota
+    qa_history_retention_days: int = 30  # 0 = historique conservé indéfiniment
 
     @field_validator('whitelist_mode')
     @classmethod

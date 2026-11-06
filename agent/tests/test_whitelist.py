@@ -163,27 +163,27 @@ def _make_v2_db(path):
     con.close()
 
 
-def test_store_migrates_v2_to_v4(tmp_path):
+def test_store_migrates_v2_to_v5(tmp_path):
     db = tmp_path / 'v2.db'
     _make_v2_db(db)
     store = Store(db)
     cols = [r[1] for r in store._db.execute('PRAGMA table_info(feed_state)').fetchall()]
     assert 'paused_until' in cols
     tables = {r[0] for r in store._db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    assert 'tech_whitelist' in tables
-    assert store.get_meta('schema_version') == '4'
+    assert {'tech_whitelist', 'discord_messages', 'qa_threads', 'qa_usage'} <= tables
+    assert store.get_meta('schema_version') == '5'
     # données existantes intactes
     assert store.feed_state('old-feed')['etag'] == 'e1'
     # idempotent : réouverture ne re-migre pas
     store.close()
     store2 = Store(db)
-    assert store2.get_meta('schema_version') == '4'
+    assert store2.get_meta('schema_version') == '5'
     store2.close()
 
 
-def test_store_fresh_db_is_v4(tmp_path):
+def test_store_fresh_db_is_v5(tmp_path):
     store = Store(tmp_path / 'fresh.db')
-    assert store.get_meta('schema_version') == '4'
+    assert store.get_meta('schema_version') == '5'
     store.close()
 
 
