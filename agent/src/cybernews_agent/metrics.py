@@ -15,6 +15,8 @@ FEED_FAILURES = Gauge('cybernews_feed_consecutive_failures', 'Échecs consécuti
 ITEMS_NEW = Counter('cybernews_items_new_total', 'Nouveaux items RSS détectés', ['feed'])
 LLM_TOKENS = Counter('cybernews_llm_tokens_total', 'Tokens LLM consommés', ['model'])
 DISCORD_FAILURES = Counter('cybernews_discord_delivery_failures_total', 'Échecs de livraison Discord')
+WHITELIST_HITS = Counter('cybernews_whitelist_hits_total', 'Vulnérabilités matchant la whitelist', ['tech'])
+WHITELIST_STRICT_EMPTY = Counter('cybernews_whitelist_strict_empty_total', 'Flux sans rapport faute de match whitelist (mode strict)', ['feed'])
 HEARTBEAT = Gauge('cybernews_watcher_heartbeat_timestamp', 'Dernier cycle terminé (unix)')
 
 _servers: dict[int, ThreadingHTTPServer] = {}

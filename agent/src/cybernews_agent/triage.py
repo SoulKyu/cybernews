@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from .config import FeedConfig
 from .feeds import FeedItem
+from .watchlist import CompiledRule, match_text
 
 # mots-clés à fort signal (poids 10 chacun)
 KEYWORDS = [
@@ -25,6 +26,7 @@ class ScoredItem:
     score: float
     cves: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
+    watch_tags: list[str] = field(default_factory=list)  # PR-A: patterns whitelist matchés (title+summary)
 
 
 def normalize_title(title: str) -> str:
@@ -41,7 +43,8 @@ def dedup_key(item: FeedItem, cves: list[str]) -> str:
 
 
 def score_item(item: FeedItem, feed: FeedConfig, kev_set: set[str], epss: dict[str, float],
-               cves: list[str]) -> ScoredItem:
+               cves: list[str], rules: list[CompiledRule] | None = None,
+               whitelist_bonus: float = 0.0) -> ScoredItem:
     score = 0.0
     reasons: list[str] = []
     text = f'{item.title} {item.summary}'.lower()
@@ -67,7 +70,22 @@ def score_item(item: FeedItem, feed: FeedConfig, kev_set: set[str], epss: dict[s
         age_days = max(0.0, (time.time() - item.published_ts) / 86400)
         score += max(0.0, 10 - age_days)
     score *= feed.weight
-    return ScoredItem(item=item, score=round(score, 2), cves=cves, reasons=reasons)
+    # PR-A: bonus whitelist APRÈS la multiplication par le poids du flux
+    watch_tags: list[str] = []
+    if rules:
+        watch_tags = match_text(f'{item.title} {item.summary}', rules)
+        if watch_tags:
+            score += whitelist_bonus
+            reasons.append(f'périmètre: {", ".join(watch_tags[:3])}')
+    return ScoredItem(item=item, score=round(score, 2), cves=cves, reasons=reasons, watch_tags=watch_tags)
+
+
+def is_kev_or_itw(scored: ScoredItem, kev_set: set[str]) -> bool:
+    """Plancher non négociable du mode strict : CVE listée KEV ou texte exploitée dans la nature."""
+    if any(c in kev_set for c in scored.cves):
+        return True
+    text = f'{scored.item.title} {scored.item.summary}'.lower()
+    return 'exploited' in text or 'in the wild' in text
 
 
 def rank(scored: list[ScoredItem]) -> list[ScoredItem]:

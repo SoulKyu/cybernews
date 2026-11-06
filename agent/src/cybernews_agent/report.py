@@ -33,6 +33,7 @@ class Vulnerability(BaseModel):
     kev_listed: bool = False  # présent dans le catalogue CISA KEV
     epss: float | None = None  # score EPSS 0-1
     patch: str = ''  # correctif/version cible court (ex. "7.4.5 <24h", "KB5041585")
+    watch_tags: list[str] = Field(default_factory=list)  # PR-A: technos whitelist matchées (post-review)
 
 
 class AttackerPerspective(BaseModel):
@@ -71,6 +72,8 @@ class FeedReport(BaseModel):
     changes: list[Change] = Field(default_factory=list)
     # FR-B: items écartés du rapport détaillé (score < seuil) → section digest
     digest: list[FeedItemSummary] = Field(default_factory=list)
+    # PR-A: union des watch_tags des vulnérabilités
+    watch_tags: list[str] = Field(default_factory=list)
 
 
 _MD_CHARS = '\\`*_[]()#>|~'

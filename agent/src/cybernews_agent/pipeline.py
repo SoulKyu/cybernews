@@ -17,7 +17,8 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .triage import dedup_key, normalize_title, rank, score_item
+from .triage import dedup_key, is_kev_or_itw, normalize_title, rank, score_item
+from .watchlist import compile_rules, match_text
 import hashlib
 
 log = logging.getLogger('cybernews.pipeline')
@@ -127,9 +128,11 @@ async def process_feed(
         fresh = await epss_scores(client, all_cves, settings, store)
         epss_map.update(fresh)
     scored = []
+    rules: list = run_ctx.get('watchlist') or []
     for it in items:
         cves = extract_cves(it.title, it.summary)
-        s = score_item(it, feed, kev_set, epss_map, cves)
+        s = score_item(it, feed, kev_set, epss_map, cves, rules=rules,
+                       whitelist_bonus=settings.whitelist_score_bonus)
         key = dedup_key(it, cves)
         run_ctx['corroboration'].setdefault(key, set()).add(feed.name)
         scored.append((key, s))
@@ -141,7 +144,17 @@ async def process_feed(
     # split par seuil de score, puis cap à max_items_per_feed ; le reste → digest
     top = [s for s in ranked if s.score >= settings.digest_score_threshold][: settings.max_items_per_feed]
     digest = ranked[len(top):]  # top est un préfixe de ranked
-    if not top:
+    if settings.whitelist_mode == 'strict' and rules:
+        # strict : seuls le périmètre et le plancher KEV/ITW sont analysés, le reste → digest
+        keep = [s for s in top if s.watch_tags or (settings.whitelist_strict_exempt_kev and is_kev_or_itw(s, kev_set))]
+        if not keep:
+            M.WHITELIST_STRICT_EMPTY.labels(feed.name).inc()
+            log.info('feed %s: mode strict sans match whitelist — pas de rapport', feed.name)
+            return None  # pas de fallback analyze-best en strict : le périmètre EST le filtre
+        keep_ids = {id(s) for s in keep}
+        digest = [s for s in ranked if id(s) not in keep_ids]
+        top = keep
+    elif not top:
         # tout est sous le seuil → on analyse quand même le meilleur item (rien ne doit disparaître)
         top = ranked[:1]
         digest = ranked[1:]
@@ -175,6 +188,19 @@ async def process_feed(
     if settings.enrichment_enabled:
         kev = store.kev_all()
         enrich_report(report, kev, epss_map)
+    # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
+    if rules:
+        pattern_to_id = {r.pattern: r.id for r in rules}
+        matched_ids: set[int] = set()
+        for v in report.vulnerabilities:
+            tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules)
+            v.watch_tags = tags
+            for t in tags:
+                M.WHITELIST_HITS.labels(t).inc()
+                if pattern_to_id.get(t) is not None:
+                    matched_ids.add(pattern_to_id[t])
+        report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
+        store.watchlist_bump(matched_ids)
     for it in report.items:
         cves = extract_cves(it.title, it.summary)
         it.corroboration = len(run_ctx['corroboration'].get(_item_key(it.title, it.link, cves), {feed.name}))
@@ -244,7 +270,13 @@ async def run_once(
         if settings.enrichment_enabled:
             await ensure_kev_fresh(client, settings, store)
             kev_set = set(store.kev_all().keys())
-        run_ctx = {'seen': set(), 'corroboration': {}}
+        run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': []}
+        if settings.whitelist_enabled:
+            # règles compilées une fois par run (pas d'I/O dans la boucle de scoring)
+            wrules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
+            for w in wwarnings:
+                log.warning('watchlist: %s', w)
+            run_ctx['watchlist'] = wrules
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
                 result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,

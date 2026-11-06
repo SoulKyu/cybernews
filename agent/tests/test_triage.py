@@ -41,3 +41,25 @@ def test_dedup_key_cve_vs_title():
     d = item('some news title', 'https://x/d')
     assert dedup_key(c, []) == dedup_key(d, [])
     assert normalize_title('Some News Title!') == 'some news title'
+
+
+# ---------- PR-A: whitelist boost ----------
+
+def test_score_whitelist_boost_and_tags():
+    from cybernews_agent.watchlist import compile_rules
+
+    rules, _ = compile_rules([{'pattern': 'kubernetes', 'kind': 'term', 'aliases': ['k8s']}])
+    feed = FeedConfig(name='w', url='u', weight=2.0)
+    no_ts = dict(published_ts=0.0)
+    it = FeedItem(title='k8s cluster RCE', link='https://x/a', guid='https://x/a', published='', summary='', **no_ts)
+    s = score_item(it, feed, set(), {}, [], rules=rules, whitelist_bonus=80.0)
+    assert s.watch_tags == ['kubernetes']
+    assert 'périmètre: kubernetes' in s.reasons
+    assert s.score == 100.0  # (10 kw 'rce' × poids 2) + 80 : bonus APRÈS la multiplication par le poids
+    # sans rules : comportement inchangé
+    s2 = score_item(it, feed, set(), {}, [])
+    assert s2.watch_tags == [] and s2.score == 20.0
+    # rules sans match : aucun bonus, aucun tag
+    it2 = FeedItem(title='unrelated news', link='https://x/b', guid='https://x/b', published='', summary='', **no_ts)
+    s3 = score_item(it2, feed, set(), {}, [], rules=rules, whitelist_bonus=80.0)
+    assert s3.watch_tags == [] and s3.score == 0.0

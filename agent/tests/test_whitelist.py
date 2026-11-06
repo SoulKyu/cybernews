@@ -214,3 +214,112 @@ def test_watchlist_add_all_remove_bump(tmp_path):
     assert store.watchlist_remove('kubernetes') is False
     assert [r['pattern'] for r in store.watchlist_all()] == ['Forti']
     store.close()
+
+
+# ---------- pipeline : boost / strict ----------
+
+import httpx
+import respx
+from pydantic_ai.models.test import TestModel
+
+from cybernews_agent.config import Settings
+from cybernews_agent.pipeline import run_once
+from test_pipeline import FIXTURE, GOOD_URL, fake_models, make_settings, report_args, verdict_args, write_feeds
+
+
+def wl_models(vulns):
+    """Modèles factices dont l'analyste retourne les vulnérabilités données."""
+    args = report_args()
+    args['vulnerabilities'] = vulns
+    return {
+        'analyst': TestModel(custom_output_args=args),
+        'zai-glm-5-3': TestModel(custom_output_args=verdict_args(True)),
+        'deepseek-v4-1-flash-1017': TestModel(custom_output_args=verdict_args(True)),
+    }
+
+
+def seed_whitelist(settings, patterns):
+    store = Store(settings.db_path)
+    for p in patterns:
+        store.watchlist_add(p)
+    store.close()
+
+
+@respx.mock
+async def test_pipeline_boost_prellm_moves_digest_item_to_analysis(tmp_path):
+    """Entrée whitelist matchant le titre/summary d'un item digest → boost au-dessus du seuil → analysé."""
+    import httpx as _hx
+
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    seed_whitelist(settings, ['Second'])  # matche "Second item" (normalement en digest, score ~10)
+    reports = await run_once(settings, models=fake_models())
+    assert len(reports) == 1
+    report, _ = reports[0]
+    assert not any(d.title == 'Second item' for d in report.digest)  # boosté → analysé, pas digest
+    # whitelist vide = comportement de référence : l'item EST en digest
+    tmp2 = tmp_path / 'b'
+    tmp2.mkdir()
+    settings2 = make_settings(tmp2, write_feeds(tmp2, {'t': GOOD_URL}))
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    reports2 = await run_once(settings2, models=fake_models())
+    assert any(d.title == 'Second item' for d in reports2[0][0].digest)
+
+
+@respx.mock
+async def test_pipeline_post_review_tags_and_bump(tmp_path):
+    """Match post-review sur affected+description+identifier → v.watch_tags, report.watch_tags, hits bumpés."""
+    import httpx as _hx
+
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    seed_whitelist(settings, ['Kubernetes'])
+    vulns = [{'identifier': 'CVE-2026-1', 'severity': 'high', 'cvss': 7.5,
+              'affected': ['kube-api'], 'description': 'RCE dans Kubernetes', 'exploited_in_wild': False}]
+    reports = await run_once(settings, models=wl_models(vulns))
+    assert len(reports) == 1
+    report, _ = reports[0]
+    assert report.vulnerabilities[0].watch_tags == ['Kubernetes']
+    assert report.watch_tags == ['Kubernetes']
+    store = Store(settings.db_path)
+    rows = store.watchlist_all()
+    store.close()
+    assert rows[0]['hits'] == 1 and rows[0]['last_hit'] is not None
+
+
+@respx.mock
+async def test_pipeline_strict_no_match_no_report(tmp_path):
+    """Strict + aucune correspondance (et pas de KEV) → pas de rapport, PAS de fallback analyze-best."""
+    import httpx as _hx
+
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    settings.whitelist_mode = 'strict'
+    seed_whitelist(settings, ['Kubernetes'])  # ne matche aucun item du fixture
+    reports = await run_once(settings, models=fake_models())
+    assert reports == []
+
+
+@respx.mock
+async def test_pipeline_strict_kev_exempt(tmp_path):
+    """Strict + whitelist sans match, mais CVE KEV → plancher : rapport quand même livré."""
+    import httpx as _hx
+    from datetime import datetime
+
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    settings.whitelist_mode = 'strict'
+    settings.enrichment_enabled = True  # kev_set alimenté depuis le cache
+    seed_whitelist(settings, ['Kubernetes'])
+    store = Store(settings.db_path)
+    store.kev_set({'CVE-2026-9999': {'cveID': 'CVE-2026-9999'}})
+    store.set_meta('kev_fetched_at', datetime.now().astimezone().isoformat())  # frais → pas de refresh réseau
+    store.epss_set('CVE-2026-9999', 0.5)  # cache EPSS → pas d'appel réseau
+    store.close()
+    reports = await run_once(settings, models=fake_models())
+    assert len(reports) == 1  # exempté via KEV
+    # exemption désactivée → plus rien
+    settings.whitelist_strict_exempt_kev = False
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    reports2 = await run_once(settings, models=fake_models())
+    assert reports2 == []
