@@ -13,7 +13,8 @@ discordFormat: text  # text (DS-C compact) | embed (legacy)
 
 # PR-A : whitelist technos (périmètre surveillé) — seed GitOps ; complète le store, ne supprime jamais les entrées bot
 # Wiring ConfigMap : avec le bot Discord (PR-B).
-whitelist:
+whitelist:  # INERT jusqu'à PR-B (aucun template ne le consomme encore)
+  # whitelist:
   enabled: true
   mode: boost        # boost (+score, rien supprimé) | strict (hors périmètre → digest ; KEV toujours livré)
   scoreBonus: 80

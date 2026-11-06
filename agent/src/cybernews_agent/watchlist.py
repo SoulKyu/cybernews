@@ -14,7 +14,7 @@ from typing import Iterable
 AMBIGUOUS_TERMS = {
     'java', 'windows', 'linux', 'exchange', 'office', 'php', 'python', 'apache',
     'chrome', 'firefox', 'wordpress', 'server', 'cloud', 'network',
-}
+} | {'cve', 'cve id', 'ioc', 'ghsa', 'oval'}
 
 DEFAULT_MAX_ENTRIES = 200
 MIN_LEN = 3
@@ -52,6 +52,9 @@ class CompiledRule:
         return self._re
 
 
+_CVE_LIKE_RE = re.compile(r'^[A-Z]{2,10}-\d', re.IGNORECASE)
+
+
 def compile_rules(rows: Iterable[dict], max_entries: int = DEFAULT_MAX_ENTRIES) -> tuple[list[CompiledRule], list[str]]:
     """Compile les lignes du store (pattern/kind/aliases) en règles matchables.
 
@@ -63,6 +66,9 @@ def compile_rules(rows: Iterable[dict], max_entries: int = DEFAULT_MAX_ENTRIES) 
     for r in rows:
         pattern = (r.get('pattern') or '').strip()
         norm = normalize(pattern)
+        if _CVE_LIKE_RE.match(pattern):
+            warnings.append(f'pattern {pattern!r} ressemble à un identifiant CVE/avis, pas une techno — ignoré')
+            continue
         if len(norm) < MIN_LEN:
             warnings.append(f'pattern ignoré ( trop court après normalisation) : {pattern!r}')
             continue

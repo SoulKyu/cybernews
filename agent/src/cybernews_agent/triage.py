@@ -85,7 +85,7 @@ def is_kev_or_itw(scored: ScoredItem, kev_set: set[str]) -> bool:
     if any(c in kev_set for c in scored.cves):
         return True
     text = f'{scored.item.title} {scored.item.summary}'.lower()
-    return 'exploited' in text or 'in the wild' in text
+    return any(k in text for k in ('exploited', 'in the wild', 'exploitée', 'exploitee', 'dans la nature', 'activement exploit'))
 
 
 def rank(scored: list[ScoredItem]) -> list[ScoredItem]:
