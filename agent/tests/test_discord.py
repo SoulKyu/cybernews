@@ -465,13 +465,11 @@ def test_text_format_structure():
     # colonne PATCH présente
     assert 'PATCH' in m
     assert 'Patch 7.4.5' not in m.split('```')[1]  # M5 : la prose de mitigation ne pollue pas la colonne PATCH
-    # une ligne à puces PAR CVE : produit · exploitation · lien masqué
-    assert '• CVE-2026-21509 — FortiOS 7.4.x' in m
-    assert 'exploitation : Oui (ITW)' in m
-    assert '[fortiguard.com](https://www.fortiguard.com/)' in m
+    # une ligne à puces PAR CVE : produit — phrase, exploitation seulement si avérée
+    assert '• **CVE-2026-21509** · FortiOS 7.4.x — RCE préauth SSL-VPN, exploitée \\(KEV\\). · 🔥 exploitée' in m
+    assert '• **CVE-2026-21510** · Exchange 2019 — Élévation de privilèges post-auth.' in m
+    assert m.endswith('🔗 Source : [fortiguard.com](https://www.fortiguard.com/)')
     assert 'https://www.fortiguard.com/' not in m.replace('[fortiguard.com](https://www.fortiguard.com/)', '')  # URL jamais en clair
-    assert '• CVE-2026-21510 — Exchange 2019' in m and '• CVE-2026-21511' in m
-    assert 'exploitation : Non observee' in m
 
 
 def test_text_format_chunking_under_2000():
@@ -563,8 +561,8 @@ def test_text_format_delta_tag_only_when_in_changes():
     r = make_vuln_report()
     r.changes = [Change(kind='escalated', title='CVE-2026-21509', cve='cve-2026-21509')]  # clé en minuscules
     m = build_text_messages(r)[0]
-    assert '⬆️CVE-2026-21509' in m or '⬆️ CVE-2026-21509' in m  # tag delta sur la ligne de la CVE
-    assert 'CVE-2026-21510' in m
+    assert '• ⬆️ **CVE-2026-21509**' in m  # tag delta sur la ligne de la CVE
+    assert '• **CVE-2026-21510**' in m  # pas dans les changes : pas de tag
 
 
 def test_text_format_no_empty_autolink():
@@ -616,7 +614,7 @@ def test_text_format_one_bullet_per_cve():
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='critical', description='x') for i in range(6)]
     m = build_text_messages(r)[0]
-    assert m.count('• CVE-2026-8000') + m.count('• CVE-2026-800') >= 6  # une ligne par CVE
+    assert m.count('• **CVE-2026-800') == 6  # une ligne par CVE
     assert all(f'CVE-2026-{8000+i}' in m for i in range(6))
 
 
@@ -693,7 +691,7 @@ def test_text_format_patch_column_uses_real_patch_or_version_like_mitigation():
     r.vulnerabilities[0].patch = '7.4.5 <24h'
     r.mitigations = ['KB5041585']
     table = build_text_messages(r)[0].split('```')[1]
-    assert '7.4.5 <24h' in table   # patch explicite
+    assert '| 7.4.5 |' in table and '<24h' not in table  # patch explicite : la version seule
     # S4 : rapport multi-CVE → une mitigation de niveau rapport n'est attribuée à aucun CVE
     assert 'KB5041585' not in table
 
@@ -737,12 +735,12 @@ def test_text_format_watchlist_header_and_cve_prefix():
     r.watch_tags = ['FortiOS', 'SSL-VPN']
     m = build_text_messages(r)[0]
     assert '· 🎯 1 sur votre périmètre' in m   # 1 CVE taguée, pas 2 technos (L8)
-    assert '• 🎯CVE-2026-21509' in m          # préfixe 🎯 sur la ligne de la CVE matchée
-    assert '• CVE-2026-21510' in m            # CVE non matchée : pas de 🎯
+    assert '• 🎯 **CVE-2026-21509**' in m      # préfixe 🎯 sur la ligne de la CVE matchée
+    assert '• **CVE-2026-21510**' in m          # CVE non matchée : pas de 🎯
     # watch_tags vide → header inchangé, aucun 🎯 sur les lignes
     r2 = make_vuln_report()
     m2 = build_text_messages(r2)[0]
-    assert 'sur votre périmètre' not in m2 and '🎯CVE' not in m2
+    assert 'sur votre périmètre' not in m2 and '🎯' not in m2
 
 
 async def test_post_with_retry_captures_message_id():
@@ -846,3 +844,132 @@ def test_text_format_patch_fallback_keeps_glued_version_suffixes(mitigation, exp
     r.mitigations = [mitigation]
     row = build_text_messages(r)[0].split('```')[1].split('\n')[-2]
     assert row.rstrip(' |').endswith(expected)
+
+
+# ---------- DS-C lisible (maquette validée le 2026-11-06) ----------
+
+
+def make_pwn_watch_report() -> FeedReport:
+    from cybernews_agent.report import Change, Vulnerability as V
+
+    r = make_report()
+    r.feed_name, r.period = 'pwn-watch', '2026-11-06'
+    lxd, babelfish = ['LXD (module Go)'], ['Babelfish for PostgreSQL']
+    r.vulnerabilities = [
+        V(identifier='CVE-2026-48752', severity='critical', cvss=9.9, epss=0.01, affected=lxd,
+          summary="Une image malveillante peut s'échapper vers l'hôte via un lien symbolique."),
+        V(identifier='CVE-2026-48750', severity='critical', cvss=9.9, epss=0.01, affected=lxd,
+          summary="Évasion vers l'hôte via une image au contenu piégé."),
+        V(identifier='CVE-2026-119923', severity='high', affected=babelfish,
+          summary='Corruption mémoire lors du traitement de certaines requêtes.', patch='Mettre à jour'),
+        V(identifier='CVE-2026-119924', severity='high', affected=babelfish,
+          summary='Même famille de faille que CVE-2026-119923.'),
+    ]
+    r.changes = [Change(kind='new', title=v.identifier, cve=v.identifier) for v in r.vulnerabilities]
+    r.mitigations = ['Mettre à jour LXD et Babelfish']
+    r.sources = ['https://pwn.watch/i/lxd-malicious-image-host-escape']
+    r.digest = []
+    return r
+
+
+def test_text_format_matches_the_approved_mockup():
+    from cybernews_agent.discord import build_text_messages
+
+    expected = '\n'.join([
+        '🛡️ **Veille CTI — pwn-watch** · 2026-11-06 · 4 CVE',
+        '📊 Δ : 4 nouvelles',
+        '',
+        '```',
+        '| CVE             | SEV  | CVSS | EPSS | KEV | PATCH |',
+        '|-----------------|------|------|------|-----|-------|',
+        '| CVE-2026-48752  | CRIT | 9.9  | 1%   | non | —     |',
+        '| CVE-2026-48750  | CRIT | 9.9  | 1%   | non | —     |',
+        '| CVE-2026-119923 | HIGH | —    | —    | non | —     |',  # prose dans patch → « — »
+        '| CVE-2026-119924 | HIGH | —    | —    | non | —     |',
+        '```',
+        '',
+        "• 🆕 **CVE-2026-48752** · LXD \\(module Go\\) — Une image malveillante peut s'échapper vers l'hôte via un lien symbolique.",
+        "• 🆕 **CVE-2026-48750** · LXD \\(module Go\\) — Évasion vers l'hôte via une image au contenu piégé.",
+        '• 🆕 **CVE-2026-119923** · Babelfish for PostgreSQL — Corruption mémoire lors du traitement de certaines requêtes.',
+        '• 🆕 **CVE-2026-119924** · Babelfish for PostgreSQL — Même famille de faille que CVE-2026-119923.',
+        '🔗 Source : [pwn.watch](https://pwn.watch/i/lxd-malicious-image-host-escape)',
+    ])
+    assert build_text_messages(make_pwn_watch_report()) == [expected]
+
+
+def test_text_format_cuts_sentences_on_words_never_mid_word():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_pwn_watch_report()
+    r.vulnerabilities = [V(
+        identifier='CVE-2026-1', severity='high', affected=['github.com/canonical/lxd Go module avec un nom très long'],
+        description="Évasion d'hôte LXD : un symlink de premier niveau dans une image malveillante permet d'écrire "
+                    "hors du conteneur et de compromettre l'hôte. Deuxième phrase ignorée.",
+    )]
+    bullet = next(line for line in build_text_messages(r)[0].split('\n') if line.startswith('•'))
+    product, sentence = bullet.split(' · ', 1)[1].split(' — ', 1)
+    assert product.endswith('…') and not product[:-1].endswith(' ')
+    assert sentence.endswith('…') and 'Deuxième phrase' not in sentence
+    assert sentence[:-1].split()[-1] in "Évasion d'hôte LXD : un symlink de premier niveau dans une image malveillante permet d'écrire hors du conteneur et de compromettre l'hôte.".split()
+
+
+def test_text_format_flags_exploitation_only_when_real():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_pwn_watch_report()
+    r.vulnerabilities[0].exploited_in_wild = True
+    r.vulnerabilities[1].kev_listed = True
+    m = build_text_messages(r)[0]
+    lines = [line for line in m.split('\n') if line.startswith('•')]
+    assert lines[0].endswith('· 🔥 exploitée') and lines[1].endswith('· KEV')
+    assert 'exploitation' not in m.lower() and 'observ' not in m.lower()
+
+
+def test_text_format_delta_in_french_with_plurals():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Change
+
+    r = make_pwn_watch_report()
+    r.changes = [Change(kind='escalated', title='a', cve='CVE-2026-48752'),
+                 Change(kind='updated', title='b', cve='CVE-2026-48750'),
+                 Change(kind='updated', title='c', cve='CVE-2026-119923'),
+                 Change(kind='new', title='d', cve='CVE-2026-119924')]
+    assert '📊 Δ : 1 aggravée · 2 mises à jour · 1 nouvelle' in build_text_messages(r)[0]
+
+
+def test_text_format_lists_each_distinct_source_once():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_pwn_watch_report()
+    r.sources = ['https://a.example/1', 'https://www.b.example/2', 'https://a.example/1', 'javascript:alert(1)']
+    m = build_text_messages(r)[0]
+    assert m.endswith('🔗 Sources : [a.example](https://a.example/1) · [b.example](https://www.b.example/2)')
+    assert m.count('[a.example]') == 1
+
+
+async def test_text_messages_are_posted_without_link_previews():
+    import respx
+
+    from cybernews_agent.discord import notify_reports
+
+    with respx.mock:
+        route = respx.post(url__startswith='https://discord.com/api/webhooks/1/abc').mock(
+            return_value=httpx.Response(200, json={'id': '1'}))
+        async with httpx.AsyncClient() as client:
+            await notify_reports('https://discord.com/api/webhooks/1/abc', [make_pwn_watch_report()],
+                                 client=client, fmt='text')
+            await notify_reports('https://discord.com/api/webhooks/1/abc', [make_pwn_watch_report()],
+                                 client=client, fmt='embed')
+    text_payload, embed_payload = (json.loads(c.request.content) for c in route.calls)
+    assert text_payload['flags'] == 4  # SUPPRESS_EMBEDS : pas d'aperçu géant du site source
+    assert 'flags' not in embed_payload  # le mode embed EST un embed : ne jamais le supprimer
+
+
+def test_analyst_schema_documents_every_rendered_field():
+    """Le modèle ne voit que le schéma : sans consigne, il écrit de la prose dans patch et « voir ci-dessus » dans affected."""
+    from cybernews_agent.report import Vulnerability
+
+    props = Vulnerability.model_json_schema()['properties']
+    for name in ('affected', 'patch', 'summary', 'description'):
+        assert props[name].get('description'), name

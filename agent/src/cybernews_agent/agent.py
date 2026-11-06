@@ -24,6 +24,7 @@ Rules:
 - The attacker_perspective section must explain HOW AN ATTACKER WOULD PROCEED: ordered attack chain, MITRE ATT&CK technique IDs, prerequisites, and IoCs. High-level TTPs only — never weaponized exploit code, payloads, or step-by-step operational exploitation.
 - Base every claim on the items provided; put the item links in sources.
 - Severity: use CVSS when stated in the source, else critical/high/medium/low/unknown.
+- Vulnerability fields are rendered as-is in a compact Discord alert: follow each field description strictly (one short summary sentence, fixed version only in patch, self-contained affected products).
 """
 
 
