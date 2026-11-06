@@ -361,7 +361,7 @@ def test_golden_discord_whitelist_with_hit():
         golden.write_text(text)
     assert golden.exists(), 'golden manquant — REGEN_GOLDEN=1'
     assert text == golden.read_text(), 'build_text_messages (watchlist) a changé — REGEN_GOLDEN=1'
-    assert '🎯 1 sur votre périmètre' in text and '🎯CVE-2026-1' in text
+    assert '🎯 1 sur votre périmètre' in text and '🎯 **CVE-2026-1**' in text
 
 
 # ---------- fix-round : seed actif, strict ne consomme pas les clés, matchs sous le seuil ----------

@@ -26,13 +26,28 @@ class Vulnerability(BaseModel):
     identifier: str  # CVE-..., advisory id, product name
     severity: str  # critical/high/medium/low/unknown
     cvss: float | None = None
-    affected: list[str] = Field(default_factory=list)
+    affected: list[str] = Field(
+        default_factory=list,
+        description='Affected products, each entry self-contained: product name first, then the vulnerable '
+        'version range if the source states it (e.g. "FortiOS 7.4.0-7.4.4"). Never "same as above", never an '
+        'invented or placeholder version such as "< 0.0".',
+    )
     exploited_in_wild: bool = False
-    description: str = ''
+    description: str = Field(default='', description='Full technical description in French (several sentences allowed).')
+    summary: str = Field(
+        default='',
+        description='ONE French sentence, at most 120 characters, saying what an attacker can do, in plain words '
+        '(e.g. "Une image malveillante peut s\'échapper vers l\'hôte via un lien symbolique."). No product name, '
+        'no CVE id, no URL.',
+    )
     # FR-A: enrichissement déterministe (écrase/valide les affirmations du LLM)
     kev_listed: bool = False  # présent dans le catalogue CISA KEV
     epss: float | None = None  # score EPSS 0-1
-    patch: str = ''  # correctif/version cible court (ex. "7.4.5 <24h", "KB5041585")
+    patch: str = Field(
+        default='',
+        description='Fixed version or update id ONLY (e.g. "7.4.5", "KB5041585", "6.6-2"). Empty when the source '
+        'does not name one. Never a sentence: remediation advice goes to the report mitigations.',
+    )
     watch_tags: list[str] = Field(default_factory=list)  # PR-A: technos whitelist matchées (post-review)
 
 
@@ -143,7 +158,13 @@ def render_markdown(report: FeedReport) -> str:
             )
         lines.append('')
         for v in report.vulnerabilities:
-            lines += [f'### {md_escape(v.identifier)}', '', md_escape(v.description), '']
+            lines += [f'### {md_escape(v.identifier)}', '']
+            # résumé et correctif alimentent l'alerte Discord : reviewers et boucle de correction doivent les voir
+            if v.summary:
+                lines.append(f'- Résumé : {md_escape(v.summary)}')
+            if v.patch:
+                lines.append(f'- Correctif : {md_escape(v.patch)}')
+            lines += ([''] if v.summary or v.patch else []) + [md_escape(v.description), '']
     else:
         lines += ['Aucune.', '']
     ap = report.attacker_perspective
