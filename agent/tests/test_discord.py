@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 import respx
 
 from cybernews_agent.discord import (
@@ -672,6 +673,7 @@ def test_text_format_long_header_plus_table_keeps_fences_balanced():
         assert _clen(m) <= 2000
         assert m.count('```') % 2 == 0, 'fence non équilibré'
     assert sum(m.count('CVE-2026-') for m in msgs) == 30 + 15  # tableau exhaustif + 15 puces (cap M6)
+    assert 'Veille CTI' in msgs[0] and '| CVE' in msgs[0]  # L6 : l'en-tête part avec un tableau, pas seul
 
 
 def test_text_format_long_ghsa_not_truncated():
@@ -731,10 +733,10 @@ def test_text_format_watchlist_header_and_cve_prefix():
     from cybernews_agent.discord import build_text_messages
 
     r = make_vuln_report()
-    r.vulnerabilities[0].watch_tags = ['FortiOS']
-    r.watch_tags = ['FortiOS']
+    r.vulnerabilities[0].watch_tags = ['FortiOS', 'SSL-VPN']
+    r.watch_tags = ['FortiOS', 'SSL-VPN']
     m = build_text_messages(r)[0]
-    assert '· 🎯 1 sur votre périmètre' in m
+    assert '· 🎯 1 sur votre périmètre' in m   # 1 CVE taguée, pas 2 technos (L8)
     assert '• 🎯CVE-2026-21509' in m          # préfixe 🎯 sur la ligne de la CVE matchée
     assert '• CVE-2026-21510' in m            # CVE non matchée : pas de 🎯
     # watch_tags vide → header inchangé, aucun 🎯 sur les lignes
@@ -819,3 +821,28 @@ def test_delivery_result_equality_and_hash():
     assert a == b and hash(a) == hash(b) and a in [b]
     assert DeliveryResult(True, ('1',)) != DeliveryResult(True, ('2',))
     assert all([a, b]) and not DeliveryResult(False)  # sémantique booléenne du pipeline inchangée
+
+
+def test_text_format_patch_fallback_keeps_only_the_version_token():
+    """N5 : la mitigation mono-CVE ne doit apporter que le token version/KB, pas la prose qui suit."""
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_vuln_report()
+    r.vulnerabilities = r.vulnerabilities[1:2]
+    r.vulnerabilities[0].patch = None
+    r.mitigations = ['7.4.5 ou supérieur, puis redémarrer']
+    row = build_text_messages(r)[0].split('```')[1].split('\n')[-2]
+    assert row.rstrip(' |').endswith('7.4.5') and 'ou' not in row
+
+
+@pytest.mark.parametrize('mitigation,expected', [('9.6p1, puis redémarrer', '9.6p1'), ('7.4.5-1 minimum', '7.4.5-1'),
+                                                  ('KB5041585 (cumulative)', 'KB5041585')])
+def test_text_format_patch_fallback_keeps_glued_version_suffixes(mitigation, expected):
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_vuln_report()
+    r.vulnerabilities = r.vulnerabilities[1:2]
+    r.vulnerabilities[0].patch = None
+    r.mitigations = [mitigation]
+    row = build_text_messages(r)[0].split('```')[1].split('\n')[-2]
+    assert row.rstrip(' |').endswith(expected)

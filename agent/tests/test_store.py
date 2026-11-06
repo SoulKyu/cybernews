@@ -66,8 +66,7 @@ def test_bot_commands_purged_after_90_days(tmp_path):
     st.close()
 
     st2 = Store(tmp_path / 'state.db')
-    assert not st2.bot_command_seen('old')
-    assert st2.bot_command_seen('new')
+    assert [r[0] for r in st2._db.execute('SELECT interaction_id FROM bot_commands')] == ['new']
     st2.close()
 
 

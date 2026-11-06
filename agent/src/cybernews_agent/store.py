@@ -334,12 +334,6 @@ class Store:
         self._db.commit()
         return cur.rowcount
 
-    def bot_command_seen(self, interaction_id: str) -> bool:
-        row = self._db.execute(
-            'SELECT 1 FROM bot_commands WHERE interaction_id = ?', (interaction_id,)
-        ).fetchone()
-        return row is not None
-
     def feed_pause(self, feed: str, until_iso: str) -> None:
         self.feed_state_update(feed, paused_until=until_iso)
 
