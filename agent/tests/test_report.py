@@ -83,3 +83,15 @@ def test_render_non_http_source_escaped_as_text():
     r.sources = ['javascript:alert(1)']
     md = render_markdown(r)
     assert 'javascript:alert(1)' not in md.replace('\\', '') or '\\' in md
+
+
+# ---------- PR-A: section périmètre ----------
+
+def test_render_markdown_watchlist_section_only_when_non_empty():
+    md = render_markdown(sample_report())
+    assert 'Périmètre surveillé' not in md  # vide → invisible (golden byte-identical)
+    r = sample_report()
+    r.watch_tags = ['Kubernetes', 'FortiOS']
+    md2 = render_markdown(r)
+    assert '## 🎯 Périmètre surveillé' in md2
+    assert '- Kubernetes' in md2 and '- FortiOS' in md2

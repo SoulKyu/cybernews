@@ -169,6 +169,10 @@ def render_markdown(report: FeedReport) -> str:
     lines += [f'- {md_escape(d)}' for d in report.detection] or ['- Aucune règle proposée', '']
     lines += ['', '## Sources', '']
     lines += [f'- <{safe_url(s)}>' for s in report.sources] or ['- Aucune', '']
+    if report.watch_tags:  # PR-A : invisible si vide
+        lines += ['', '## 🎯 Périmètre surveillé', '']
+        lines += [f'- {md_escape(t)}' for t in report.watch_tags]
+        lines.append('')
     if report.changes:  # FR-E
         lines += ['', '## Δ vs rapport précédent', '']
         icons = {'new': '🆕', 'updated': '🔄', 'escalated': '⬆️', 'resolved': '✅'}

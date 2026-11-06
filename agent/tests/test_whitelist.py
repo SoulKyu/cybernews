@@ -130,6 +130,7 @@ def test_match_200_rules_40_items():
 # ---------- store v3 : tech_whitelist + paused_until + versioned migration ----------
 
 import json
+from pathlib import Path
 import sqlite3
 from datetime import datetime
 
@@ -323,3 +324,41 @@ async def test_pipeline_strict_kev_exempt(tmp_path):
     respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
     reports2 = await run_once(settings, models=fake_models())
     assert reports2 == []
+
+
+# ---------- golden Discord : whitelist vide = byte-identical ; avec match = tagué ----------
+
+GOLDEN = Path(__file__).parent / 'golden'
+
+
+def _golden_report():
+    from test_delta_metrics_golden import make_report
+    from cybernews_agent.report import Change
+
+    return make_report([Change(kind='new', title='CVE-2026-1', cve='CVE-2026-1')])
+
+
+def test_golden_discord_whitelist_empty_byte_identical():
+    from cybernews_agent.discord import build_text_messages
+
+    report = _golden_report()
+    assert report.watch_tags == []  # vide par défaut
+    text = '\n\n'.join(build_text_messages(report))
+    assert text == (GOLDEN / 'report.discord.txt').read_text()  # byte-identical
+
+
+def test_golden_discord_whitelist_with_hit():
+    import os
+
+    from cybernews_agent.discord import build_text_messages
+
+    report = _golden_report()
+    report.vulnerabilities[0].watch_tags = ['Kubernetes']
+    report.watch_tags = ['Kubernetes']
+    text = '\n\n'.join(build_text_messages(report))
+    golden = GOLDEN / 'report.watchlist.discord.txt'
+    if os.environ.get('REGEN_GOLDEN') == '1':
+        golden.write_text(text)
+    assert golden.exists(), 'golden manquant — REGEN_GOLDEN=1'
+    assert text == golden.read_text(), 'build_text_messages (watchlist) a changé — REGEN_GOLDEN=1'
+    assert '🎯 1 sur votre périmètre' in text and '🎯CVE-2026-1' in text
