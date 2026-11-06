@@ -107,7 +107,7 @@ async def test_stats_shows_runs_and_no_secrets(store, settings):
     assert '1500' in reply.content
     assert 'super-secret-token' not in reply.content
     assert 'webhooks' not in reply.content  # jamais d'URL de webhook
-    assert 'Whitelist techno : non activée' in reply.content
+    assert 'Whitelist techno : 0 entrée(s)' in reply.content  # table présente mais vide ≠ non activée
 
 
 async def test_stats_reports_feed_health(store, settings):
@@ -716,3 +716,17 @@ async def test_whitelist_remove_refuses_a_pattern_listed_in_the_seed(store, sett
     reply = await handle(ctx(command='whitelist remove', options={'pattern': 'FORTIOS'}), store, settings)
     assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
     assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_remove_keeps_seed_term_but_removes_bot_prefix(store, settings):
+    """Le seed ne recrée que des `term` : un `prefix` ajouté par le bot reste retirable."""
+    store.watchlist_add('forti', kind='term', source='values')
+    store.watchlist_add('forti', kind='prefix', source='bot')
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), store, settings)
+    assert reply.status == 'ok' and 'prefix' in reply.content and 'WHITELIST_SEED' in reply.content
+    assert [(r['kind'], r['source']) for r in store.watchlist_all()] == [('term', 'values')]
+
+
+async def test_stats_distinguishes_empty_from_missing_whitelist(store, settings):
+    reply = await handle(ctx(), store, settings)
+    assert 'Whitelist techno : 0 entrée(s)' in reply.content

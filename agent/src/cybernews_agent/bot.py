@@ -201,7 +201,7 @@ def _stats(store: Store, settings: Settings) -> CmdReply:
         lines.append('**Feeds**')
         lines += [f'· `{md_escape(name)}` — {_health(st)}' for name, st in sorted(states.items())]
     count = store.whitelist_count()
-    lines.append('Whitelist techno : non activée' if not count else f'Whitelist techno : {count} entrée(s)')
+    lines.append('Whitelist techno : non activée' if count is None else f'Whitelist techno : {count} entrée(s)')
     return CmdReply('\n'.join(lines))
 
 
@@ -364,13 +364,24 @@ def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdRepl
     matched = [r for r in rows if r['norm'] == norm]
     if not matched:
         return CmdReply(f'`{shown}` introuvable dans la whitelist.', status='bad_request')
-    # le seed est ré-appliqué à chaque cycle : le retirer ici serait annulé quelques minutes plus tard
-    if any(r['source'] == 'values' for r in matched) or norm in {normalize(p) for p in settings.whitelist_seed}:
-        return CmdReply(f'`{shown}` vient de `WHITELIST_SEED` (GitOps) : retire-le des values puis redéploie.',
-                        status='bad_request')
-    store.watchlist_remove(norm)
-    kinds = ', '.join(sorted(str(r['kind']) for r in matched))
-    return CmdReply(f'🗑️ retiré : `{shown}` ({kinds})')
+    # le seed (source 'values', ou listé dans WHITELIST_SEED) est ré-appliqué en `term` à chaque cycle :
+    # le retirer ici serait annulé quelques minutes plus tard
+    seeded = {normalize(p) for p in settings.whitelist_seed}
+
+    def protected(r: dict) -> bool:
+        return r['source'] == 'values' or (r['norm'] in seeded and r['kind'] == 'term')
+
+    removable = [r for r in matched if not protected(r)]
+    seed_note = f'`{shown}` vient de `WHITELIST_SEED` (GitOps) : retire-le des values puis redéploie.'
+    if not removable:
+        return CmdReply(seed_note, status='bad_request')
+    for r in removable:
+        store.watchlist_remove(norm, r['kind'])
+    kinds = ', '.join(sorted(str(r['kind']) for r in removable))
+    lines = [f'🗑️ retiré : `{shown}` ({kinds})']
+    if len(removable) < len(matched):
+        lines.append('Le `term` reste : ' + seed_note)
+    return CmdReply('\n'.join(lines))
 
 
 # --- client discord.py -----------------------------------------------------
