@@ -54,7 +54,8 @@ class CompiledRule:
 
 # Allowlist de formats d'avis réels (et non "MOT-chiffre" générique, qui rejetait RHEL-9, SHA-256, ISO-27001)
 _CVE_LIKE_RE = re.compile(
-    r'^(CVE-\d{4}-\d|GHSA(-[a-z0-9]{4}){3}|CNVD-\d{4}-|JVNDB-\d{4}-|RHSA-\d{4}:|DSA-\d{3,}|USN-\d+-\d+|MS\d{2}-\d{3})',
+    r'^(CVE-\d{4}-\d|GHSA(-[a-z0-9]{4}){3}|CNVD-\d{4}-|JVNDB-\d{4}-|RHSA-\d{4}:|DSA-\d{4,}|USN-\d+-\d+'
+    r'|MS\d{2}-\d{3}|VMSA-\d{4}-|ICSA-\d{2}-|ALAS\d*-\d{4}-|(open)?SUSE-SU-\d{4}:|CERTFR-\d{4}-|ZDI-\d{2}-|APSB\d{2}-)',
     re.IGNORECASE,
 )
 

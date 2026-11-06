@@ -332,9 +332,9 @@ def build_text_messages(report: FeedReport) -> list[str]:
         default_patch = ''
         # mitigation de niveau rapport : n'est attribuable à un CVE que si le rapport n'en a qu'un (S4)
         if report.mitigations and len(vulns) == 1:
-            m0 = report.mitigations[0].strip()
-            if re.match(r'^(KB\d+|v?\d+(\.\d+)+)', m0, re.IGNORECASE):  # ressemble à un correctif, pas de la prose
-                default_patch = m0
+            # seul le token version/KB, jamais la prose qui suit (« 7.4.5 ou supérieur » → « 7.4.5 »)
+            if m := re.match(r'^(KB\d+|v?\d+(?:\.\d+)+[-\w]*)', report.mitigations[0].strip(), re.IGNORECASE):
+                default_patch = m.group(0)
         # lignes par bloc dérivées de la largeur réelle d'une ligne (paddée, donc constante), en laissant
         # la place de l'en-tête + ligne Δ pour que le 1er bloc parte avec l'en-tête au lieu d'un message seul
         row_units = _clen(_cve_table(vulns[:1], default_patch).split('\n')[0]) + 1
@@ -510,7 +510,7 @@ async def notify_reports(
                             webhook_url, client=client, payload={'content': c, 'allowed_mentions': {'parse': []}}
                         )
                     )
-                    await asyncio.sleep(0.3)  # étale les messages d'un même rapport (évite le 429)
+                    await asyncio.sleep(0.4)  # ≤ 2,5 msg/s : au plus le bucket webhook (5 / 2 s), évite le 429
                 # un rapport = OK seulement si tous ses messages sont livrés ; on garde tous les ids (H1)
                 results.append(DeliveryResult(all(oks), tuple(m for o in oks for m in o.message_ids)))
             else:

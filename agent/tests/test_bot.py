@@ -50,7 +50,7 @@ def ctx(**kw) -> CmdContext:
 async def test_dm_is_ignored_but_audited(store, settings):
     reply = await handle(ctx(guild_id=None, command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings)
     assert reply.content == '' and reply.status == 'denied'
-    assert store.bot_command_seen('i-1')
+    assert store._db.execute("SELECT status FROM bot_commands WHERE interaction_id = 'i-1'").fetchone()[0] == 'denied'
     assert store.feed_state('cert-fr') is None  # aucune écriture
 
 

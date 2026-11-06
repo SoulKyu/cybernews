@@ -450,7 +450,10 @@ async def test_pipeline_hallucinated_watch_tags_dropped_when_whitelist_empty(tmp
 
 
 def test_compile_rules_rejects_advisory_ids():
-    for raw in ['CVE-2026-1234', 'GHSA-abcd-efgh-ijkl', 'RHSA-2024:1234', 'MS17-010', 'USN-1234-1']:
+    for raw in ['CVE-2026-1234', 'GHSA-abcd-efgh-ijkl', 'RHSA-2024:1234', 'MS17-010', 'USN-1234-1',
+                'DSA-5555-1', 'DSA-5555', 'VMSA-2026-0001', 'ICSA-26-123-01', 'ALAS-2026-1234', 'ALAS2-2026-1234',
+                'SUSE-SU-2026:1234-1', 'openSUSE-SU-2026:0001-1', 'CERTFR-2026-AVI-0123', 'ZDI-26-123',
+                'APSB26-01']:
         rules, warnings = compile_rules([row(raw)])
         assert rules == [], raw
         assert any('identifiant' in w for w in warnings), raw
@@ -458,13 +461,13 @@ def test_compile_rules_rejects_advisory_ids():
 
 def test_compile_rules_accepts_tech_names_with_dash_and_digits():
     """M3 : l'ancien filtre ^[A-Z]{2,10}-\\d rejetait des technos légitimes."""
-    for raw in ['RHEL-9', 'SHA-256', 'ISO-27001', 'AES-256', 'Log4j-2']:
+    for raw in ['RHEL-9', 'SHA-256', 'ISO-27001', 'AES-256', 'Log4j-2', 'DSA-256']:  # N9 : DSA-256 = crypto
         rules, warnings = compile_rules([row(raw)])
         assert not any('identifiant' in w for w in warnings), raw
 
 
 def test_compile_rules_regex_metachars_are_inert():
-    """M9b : aucun métacaractère utilisateur n'atteint re.compile (ReDoS impossible par construction)."""
+    """Invariant (pas une preuve de fix) : normalize retire les métacaractères, re.compile ne voit jamais de regex utilisateur."""
     import time
 
     rules, _ = compile_rules([row('(a+)+$'), row('.*'), row('aaa|bbb'), row('[evil]{1,99}')])
@@ -472,4 +475,4 @@ def test_compile_rules_regex_metachars_are_inert():
         assert all(c in 'abcdefghijklmnopqrstuvwxyz0123456789 ' for c in r.norm), r.norm
     t0 = time.perf_counter()
     match_text('a' * 50_000 + '!', rules)
-    assert time.perf_counter() - t0 < 0.5
+    assert time.perf_counter() - t0 < 1  # linéaire : quelques ms ; un backtracking catastrophique prendrait des minutes

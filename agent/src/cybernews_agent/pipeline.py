@@ -314,7 +314,7 @@ async def run_once(
         errors.append(f'pipeline: {type(e).__name__}: {e}')
     finally:
         # livraison par flux : on ne marque vu que ce qui a été livré
-        delivery: dict[str, bool] = {feed: True for feed, *_ in pending}
+        delivery: dict[str, object] = {feed: True for feed, *_ in pending}  # bool ou DeliveryResult (truthy)
         if settings.discord_enabled and settings.discord_webhook_url:
             try:
                 notify_client = client or httpx.AsyncClient()
