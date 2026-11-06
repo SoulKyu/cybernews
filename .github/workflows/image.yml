@@ -14,6 +14,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --no-sources --group dev
         working-directory: agent
+      - uses: azure/setup-helm@v4  # avant pytest : sinon les tests de rendu Helm sont skippés
       - name: pytest
         working-directory: agent
         run: |
@@ -23,7 +24,6 @@ jobs:
           # sortie résumée en annotations (lisibles via l'API sans accès aux logs bruts)
           tail -n 25 /tmp/pytest.out | while IFS= read -r l; do echo "::notice::$l"; done
           exit $rc
-      - uses: azure/setup-helm@v4
       - name: helm lint + template + secret guard (FR-H)
         run: |
           helm lint agent/helm/cybernews-agent

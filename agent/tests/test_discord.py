@@ -689,10 +689,16 @@ def test_text_format_patch_column_uses_real_patch_or_version_like_mitigation():
 
     r = make_vuln_report()
     r.vulnerabilities[0].patch = '7.4.5 <24h'
-    r.mitigations = ['KB5041585']  # ressemble à un correctif → fallback autorisé
+    r.mitigations = ['KB5041585']
     table = build_text_messages(r)[0].split('```')[1]
     assert '7.4.5 <24h' in table   # patch explicite
-    assert 'KB5041585' in table    # fallback version/KB pour les autres lignes
+    # S4 : rapport multi-CVE → une mitigation de niveau rapport n'est attribuée à aucun CVE
+    assert 'KB5041585' not in table
+
+    r.vulnerabilities = r.vulnerabilities[1:2]
+    r.vulnerabilities[0].patch = None
+    table = build_text_messages(r)[0].split('```')[1]
+    assert 'KB5041585' in table    # mono-CVE : la mitigation version/KB le concerne forcément
 
 
 def test_text_format_many_cves_stays_few_messages():

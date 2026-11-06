@@ -326,7 +326,8 @@ def build_text_messages(report: FeedReport) -> list[str]:
     parts: list[str] = [header + ('\n' + delta if delta else '')]
     if vulns:
         default_patch = ''
-        if report.mitigations:
+        # mitigation de niveau rapport : n'est attribuable à un CVE que si le rapport n'en a qu'un (S4)
+        if report.mitigations and len(vulns) == 1:
             m0 = report.mitigations[0].strip()
             if re.match(r'^(KB\d+|v?\d+(\.\d+)+)', m0, re.IGNORECASE):  # ressemble à un correctif, pas de la prose
                 default_patch = m0
