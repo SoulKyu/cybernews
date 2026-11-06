@@ -21,6 +21,13 @@ whitelist:  # INERT jusqu'à PR-B (aucun template ne le consomme encore)
   maxEntries: 200
   strictExemptKev: true
   seed: ""           # CSV des technos seedées, ex. "kubernetes,forti"
+# Bot Discord (slash commands, gateway intents=0). Désactivé par défaut : sans token, le
+# comportement est identique à l'octet près. Aucun Ingress, aucun port public, aucun Service.
+bot:
+  enabled: false
+  guildId: ""          # requis si enabled, ENTRE GUILLEMETS (YAML lit un snowflake nu en float) ;
+                       # guilde unique : commandes enregistrées guild-scoped (sync instantané)
+  adminChannelIds: ""  # CSV des salons autorisés pour les commandes mutantes ; vide = écritures désactivées
 
 # Vide = API Mistral directe. Sinon l'URL d'une passerelle compatible OpenAI (ex. http://agentgateway.ai-gateway.svc:4000/v1);
 # la clé du Secret est alors celle du client de la passerelle.
@@ -50,9 +57,11 @@ secret:
   name: cybernews-agent-secrets
   mistralApiKey: ""
   discordWebhookUrl: ""
+  discordBotToken: ""  # token du bot (séparé du webhook) ; vide = bot désactivé (la clé reste optionnelle)
   keys:
     mistralApiKey: MISTRAL_API_KEY
     discordWebhookUrl: DISCORD_WEBHOOK_URL
+    discordBotToken: DISCORD_BOT_TOKEN
 
 persistence:
   size: 1Gi

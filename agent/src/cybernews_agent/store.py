@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS report_items (
     score REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (report_id, kind, key)
 );
+CREATE TABLE IF NOT EXISTS bot_commands (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interaction_id TEXT NOT NULL UNIQUE,
+    command TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '{}',
+    guild_id TEXT, channel_id TEXT, user_id TEXT,
+    status TEXT NOT NULL,
+    error TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 # v3 (PR-A) : whitelist technos — additif, jamais destructif
@@ -84,14 +94,19 @@ CREATE TABLE IF NOT EXISTS tech_whitelist (
 """
 
 
+BOT_COMMANDS_RETENTION_DAYS = 90
+
+
 class Store:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = db_path
         self._db = sqlite3.connect(str(db_path))
         self._db.execute('PRAGMA journal_mode=WAL')  # lecteurs concurrents (CLI watch + watcher)
         self._db.execute('PRAGMA busy_timeout=5000')
         self._db.executescript(_SCHEMA)
         self._migrate()
+        self.purge_bot_commands(BOT_COMMANDS_RETENTION_DAYS)
 
     def _migrate(self) -> None:
         # report_items v1 avait PK (report_id, link) → collapsait les vulnérabilités entre elles
@@ -100,15 +115,15 @@ class Store:
             self._db.execute('DROP TABLE report_items')
             self._db.executescript(_SCHEMA)
             self._db.commit()
-        # v3 (whitelist technos + paused_until) : idempotent à chaque ouverture, gated par existence
-        # (IF NOT EXISTS / PRAGMA) et non par numéro de version — indépendant de l'ordre de merge avec PR-B
+        # v3 whitelist (PR-A) + v4 bot_commands (PR-B, déjà dans _SCHEMA exécuté par __init__) :
+        # idempotent à chaque ouverture, gated par existence (IF NOT EXISTS / PRAGMA), pas par numéro de version
         self._db.executescript(_SCHEMA_V3)
         fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
         if 'paused_until' not in fs_cols:
             self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
         self._db.commit()
-        if int(self.get_meta('schema_version') or 1) < 3:
-            self.set_meta('schema_version', '3')
+        if int(self.get_meta('schema_version') or 1) < 4:
+            self.set_meta('schema_version', '4')  # v3 = whitelist (PR-A) · v4 = bot (PR-B)
 
     def is_seen(self, feed: str, item_hash: str) -> bool:
         row = self._db.execute(
@@ -204,16 +219,16 @@ class Store:
 
     def feed_state(self, feed: str) -> dict | None:
         row = self._db.execute(
-            'SELECT etag, last_modified, last_success, consecutive_failures, disabled_until FROM feed_state WHERE feed = ?',
+            'SELECT etag, last_modified, last_success, consecutive_failures, disabled_until, paused_until FROM feed_state WHERE feed = ?',
             (feed,),
         ).fetchone()
         if not row:
             return None
         return {'etag': row[0], 'last_modified': row[1], 'last_success': row[2],
-                'consecutive_failures': row[3], 'disabled_until': row[4]}
+                'consecutive_failures': row[3], 'disabled_until': row[4], 'paused_until': row[5] if len(row) > 5 else None}
 
     def feed_state_update(self, feed: str, *, etag=None, last_modified=None, last_success=None,
-                          consecutive_failures=None, disabled_until=None) -> None:
+                          consecutive_failures=None, disabled_until=None, paused_until=... ) -> None:
         cur = self.feed_state(feed) or {}
         vals = [
             etag if etag is not None else cur.get('etag'),
@@ -221,11 +236,12 @@ class Store:
             last_success if last_success is not None else cur.get('last_success'),
             consecutive_failures if consecutive_failures is not None else cur.get('consecutive_failures', 0),
             disabled_until if disabled_until is not None else cur.get('disabled_until'),
+            cur.get('paused_until') if paused_until is ... else paused_until,
         ]
         self._db.execute(
-            'INSERT INTO feed_state (feed, etag, last_modified, last_success, consecutive_failures, disabled_until) '
-            'VALUES (?, ?, ?, ?, ?, ?) '
-            'ON CONFLICT(feed) DO UPDATE SET etag = ?, last_modified = ?, last_success = ?, consecutive_failures = ?, disabled_until = ?',
+            'INSERT INTO feed_state (feed, etag, last_modified, last_success, consecutive_failures, disabled_until, paused_until) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?) '
+            'ON CONFLICT(feed) DO UPDATE SET etag = ?, last_modified = ?, last_success = ?, consecutive_failures = ?, disabled_until = ?, paused_until = ?',
             [feed, *vals, *vals],
         )
         self._db.commit()
@@ -305,6 +321,117 @@ class Store:
             [(now, i) for i in ids],
         )
         self._db.commit()
+
+    def db_size_bytes(self) -> int:
+        try:
+            return self._path.stat().st_size
+        except OSError:
+            return 0
+
+    def purge_bot_commands(self, days: int) -> int:
+        cutoff = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
+        cur = self._db.execute('DELETE FROM bot_commands WHERE created_at < ?', (cutoff,))
+        self._db.commit()
+        return cur.rowcount
+
+    def bot_command_seen(self, interaction_id: str) -> bool:
+        row = self._db.execute(
+            'SELECT 1 FROM bot_commands WHERE interaction_id = ?', (interaction_id,)
+        ).fetchone()
+        return row is not None
+
+    def feed_pause(self, feed: str, until_iso: str) -> None:
+        self.feed_state_update(feed, paused_until=until_iso)
+
+    def feed_resume(self, feed: str) -> None:
+        """Lève la pause (paused_until = NULL — impossible via la sentinelle de feed_state_update)."""
+        self._db.execute('UPDATE feed_state SET paused_until = NULL WHERE feed = ?', (feed,))
+        self._db.commit()
+
+    def feed_states(self) -> dict[str, dict]:
+        return {name: st for name in self._feed_names() if (st := self.feed_state(name))}
+
+    def bot_command_claim(self, interaction_id: str, command: str, options: dict, *, guild_id: str | None,
+                          channel_id: str | None, user_id: str) -> bool:
+        """Réserve l'interaction AVANT exécution (claim-then-execute). False = déjà vue (retry Discord) :
+        l'appelant ne doit pas exécuter. L'UNIQUE sur interaction_id rend le claim atomique."""
+        cur = self._db.execute(
+            'INSERT OR IGNORE INTO bot_commands '
+            '(interaction_id, command, options, guild_id, channel_id, user_id, status, error, created_at) '
+            "VALUES (?, ?, ?, ?, ?, ?, 'in_progress', NULL, ?)",
+            (interaction_id, command, json.dumps(options), guild_id, channel_id, user_id,
+             datetime.now().astimezone().isoformat()),
+        )
+        self._db.commit()
+        return cur.rowcount == 1
+
+    def bot_command_finish(self, interaction_id: str, status: str, error: str | None = None) -> None:
+        self._db.execute(
+            'UPDATE bot_commands SET status = ?, error = ? WHERE interaction_id = ?',
+            (status, error, interaction_id),
+        )
+        self._db.commit()
+
+    def bot_command_record(self, interaction_id: str, command: str, options: dict, *, guild_id: str | None,
+                           channel_id: str | None, user_id: str, status: str, error: str | None = None) -> None:
+        # INSERT OR IGNORE : un retry Discord ne doit pas écraser le statut du 1er traitement
+        self._db.execute(
+            'INSERT OR IGNORE INTO bot_commands '
+            '(interaction_id, command, options, guild_id, channel_id, user_id, status, error, created_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (interaction_id, command, json.dumps(options), guild_id, channel_id, user_id, status, error,
+             datetime.now().astimezone().isoformat()),
+        )
+        self._db.commit()
+
+    def _feed_names(self) -> list[str]:
+        return [r[0] for r in self._db.execute('SELECT feed FROM feed_state ORDER BY feed').fetchall()]
+
+    def table_exists(self, name: str) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone()
+        return row is not None
+
+    def runs_summary(self, since: datetime) -> dict:
+        row = self._db.execute(
+            'SELECT COALESCE(SUM(ok), 0), COALESCE(SUM(1 - ok), 0), COALESCE(SUM(tokens), 0) '
+            'FROM runs WHERE started_at >= ?',
+            (since.isoformat(),),
+        ).fetchone()
+        return {'ok': int(row[0]), 'err': int(row[1]), 'tokens': int(row[2])}
+
+    def cve_detail(self, cve: str) -> dict:
+        kev = self._db.execute('SELECT data, fetched_at FROM kev_cache WHERE cve = ?', (cve,)).fetchone()
+        epss = self._db.execute('SELECT score, fetched_at FROM epss_cache WHERE cve = ?', (cve,)).fetchone()
+        reports = self._db.execute(
+            'SELECT r.date, r.feed, ri.severity, ri.exploited_in_wild FROM report_items ri '
+            'JOIN reports r ON r.id = ri.report_id WHERE ri.key = ? ORDER BY r.id DESC LIMIT 5',
+            ('cve:' + cve,),
+        ).fetchall()
+        return {
+            'kev': json.loads(kev[0]) if kev else None,
+            'kev_fetched_at': kev[1] if kev else None,
+            'epss': epss[0] if epss else None,
+            'epss_fetched_at': epss[1] if epss else None,
+            'reports': [
+                {'date': r[0], 'feed': r[1], 'severity': r[2], 'exploited_in_wild': bool(r[3])} for r in reports
+            ],
+        }
+
+    def whitelist_count(self) -> int | None:
+        """None = table absente (whitelist techno pas encore livrée)."""
+        if not self.table_exists('tech_whitelist'):
+            return None
+        return int(self._db.execute('SELECT COUNT(*) FROM tech_whitelist').fetchone()[0])
+
+    def whitelist_rows(self) -> list[dict] | None:
+        if not self.table_exists('tech_whitelist'):
+            return None
+        rows = self._db.execute(
+            'SELECT pattern, kind, hits FROM tech_whitelist ORDER BY pattern'
+        ).fetchall()
+        return [{'pattern': r[0], 'kind': r[1], 'hits': r[2]} for r in rows]
 
     def close(self) -> None:
         self._db.close()

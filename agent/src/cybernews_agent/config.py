@@ -61,12 +61,12 @@ class Settings(BaseSettings):
     whitelist_strict_exempt_kev: bool = True  # plancher non négociable : KEV/exploitée toujours livrée
     whitelist_seed: Annotated[list[str], NoDecode] = Field(default_factory=list)  # WHITELIST_SEED CSV ou liste yaml
 
-    @field_validator('discord_format')
-    @classmethod
-    def _check_format(cls, v: str) -> str:
-        if v not in ('text', 'embed'):
-            raise ValueError("discord_format doit être 'text' ou 'embed'")
-        return v
+    # Bot Discord (slash commands, gateway intents=0) : token + guilde obligatoires pour l'activer
+    discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse
+    discord_guild_id: str = ''  # guilde unique : les commandes sont enregistrées guild-scoped
+    discord_admin_channel_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)  # CSV ; vide = écritures off
+    bot_command_cooldown_s: float = 3.0  # cooldown par utilisateur
+    bot_max_commands_per_min: int = 20  # plafond global (mémoire, 1 replica)
 
     @field_validator('whitelist_mode')
     @classmethod
@@ -75,11 +75,32 @@ class Settings(BaseSettings):
             raise ValueError("whitelist_mode doit être 'boost' ou 'strict'")
         return v
 
-    @field_validator('reviewer_models', 'whitelist_seed', mode='before')
+    @field_validator('discord_format')
+    @classmethod
+    def _check_format(cls, v: str) -> str:
+        if v not in ('text', 'embed'):
+            raise ValueError("discord_format doit être 'text' ou 'embed'")
+        return v
+
+    @field_validator('reviewer_models', mode='before')
     @classmethod
     def _split_csv(cls, v: object) -> object:
         if isinstance(v, str):
             return [m.strip() for m in v.split(',') if m.strip()]
+        return v
+
+    @field_validator('whitelist_seed', mode='before')
+    @classmethod
+    def _split_seed(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [m.strip() for m in v.split(',') if m.strip()]
+        return v
+
+    @field_validator('discord_admin_channel_ids', mode='before')
+    @classmethod
+    def _split_ids(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [i.strip() for i in v.split(',') if i.strip()]
         return v
 
     @property
@@ -89,6 +110,11 @@ class Settings(BaseSettings):
     @property
     def discord_enabled(self) -> bool:
         return bool(self.discord_webhook_url)
+
+    @property
+    def bot_enabled(self) -> bool:
+        """Token + guilde numérique : sans l'un des deux, le bot ne démarre pas (comportement actuel intact)."""
+        return bool(self.discord_bot_token and self.discord_guild_id.isdigit())
 
 
 def load_settings() -> Settings:

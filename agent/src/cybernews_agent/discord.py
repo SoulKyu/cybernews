@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse
 
@@ -415,7 +416,37 @@ def _webhook_url(webhook_url: str, *, with_components: bool) -> str:
     return f'{webhook_url}{sep}{urlencode(params)}'
 
 
-async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> bool:
+@dataclass(frozen=True)
+class DeliveryResult:
+    """Résultat de livraison. `__bool__` garde le pipeline (`all(results)`, `and ok`) intact.
+
+    `message_ids` : ids des messages Discord créés (wait=true), un par chunk en format texte — un thread
+    peut être ouvert sur n'importe lequel (Q&A thread P1). Égalité/hash générés par la dataclass.
+    """
+    ok: bool
+    message_ids: tuple[str, ...] = ()
+
+    @property
+    def message_id(self) -> str | None:
+        return self.message_ids[0] if self.message_ids else None
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def _message_id(resp: httpx.Response) -> str | None:
+    """Discord renvoie le message créé seulement avec wait=true (200) ; 204 = pas de corps."""
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except (json.JSONDecodeError, ValueError):
+        return None
+    mid = data.get('id') if isinstance(data, dict) else None
+    return str(mid) if mid else None
+
+
+async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> 'DeliveryResult':
     """POST with retries: 3 transport attempts (5xx/network, backoff), plus a separate budget
     of MAX_RATE_LIMIT_HITS for 429s (which don't consume the transport attempts)."""
     url = _webhook_url(webhook_url, with_components=bool(payload.get('components')))
@@ -432,7 +463,8 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             await asyncio.sleep(2 ** (attempt - 1))
             continue
         if resp.status_code in (200, 204):
-            return True
+            mid = _message_id(resp)
+            return DeliveryResult(True, (mid,) if mid else ())
         if resp.status_code == 429:
             rate_limit_hits += 1
             if rate_limit_hits > MAX_RATE_LIMIT_HITS:
@@ -451,9 +483,9 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             await asyncio.sleep(2 ** (attempt - 1))
             continue
         log.warning('discord webhook %s: %s', resp.status_code, resp.text[:200])
-        return False  # 4xx (bad webhook/payload) is not retryable
+        return DeliveryResult(False)  # 4xx (bad webhook/payload) is not retryable
     log.error('discord webhook failed after retries')
-    return False
+    return DeliveryResult(False)
 
 
 async def notify_reports(
@@ -462,11 +494,11 @@ async def notify_reports(
     *,
     client: httpx.AsyncClient,
     fmt: str = 'text',
-) -> list[bool]:
+) -> list[DeliveryResult]:
     """Envoie les rapports. fmt='text' (DS-C) : messages `content` plats compacts, un par bloc de CVE.
     fmt='embed' : un embed riche par rapport (legacy). Never raises; one bad report must not abort
-    the others. Returns one bool per report (True = delivered 2xx) for per-feed mark_seen."""
-    results: list[bool] = []
+    the others. Returns one DeliveryResult per report (truthy = delivered 2xx) for per-feed mark_seen."""
+    results: list[DeliveryResult] = []
     for report in reports:
         try:
             if fmt == 'text':
@@ -479,7 +511,8 @@ async def notify_reports(
                         )
                     )
                     await asyncio.sleep(0.3)  # étale les messages d'un même rapport (évite le 429)
-                results.append(all(oks))  # un rapport = OK seulement si tous ses messages sont livrés
+                # un rapport = OK seulement si tous ses messages sont livrés ; on garde tous les ids (H1)
+                results.append(DeliveryResult(all(oks), tuple(m for o in oks for m in o.message_ids)))
             else:
                 payload: dict = {
                     'embeds': [build_report_embed(report)],
@@ -490,12 +523,12 @@ async def notify_reports(
                     payload['components'] = components
                 results.append(await _post_with_retry(webhook_url, client=client, payload=payload))
         except Exception:
-            results.append(False)
+            results.append(DeliveryResult(False))
             log.exception('notify_reports: report %s failed, continuing with the rest', report.feed_name)
     return results
 
 
-async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> bool:
+async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> DeliveryResult:
     """Test message (canary) to validate the webhook end-to-end. Never raises; returns success."""
     try:
         payload = {
@@ -532,7 +565,7 @@ async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> bool:
         return await _post_with_retry(webhook_url, client=client, payload=payload)
     except Exception:
         log.exception('notify_canary failed')
-        return False
+        return DeliveryResult(False)
 
 
 async def notify_error(webhook_url: str, message: str, *, client: httpx.AsyncClient) -> None:

@@ -72,6 +72,27 @@ spec:
               value: {{ .Values.metrics.port | quote }}
             - name: DISCORD_FORMAT
               value: {{ .Values.discordFormat | quote }}
+            {{- if .Values.bot.enabled }}
+            # Bot Discord : gateway sortante uniquement (pas d'Ingress, pas de port).
+            # optional: true → un Secret sans la clé ne bloque pas le démarrage (bot simplement inactif).
+            - name: DISCORD_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.discordBotToken }}
+                  optional: true
+            # Sans guilde VALIDE, le bot ne s'enregistre nulle part : mieux vaut un déploiement qui
+            # échoue. Un snowflake non quoté dans un values.yaml est lu en float par YAML et rendu
+            # 1.23e+18, ce qui désactiverait le bot en silence.
+            {{- $gid := required "bot.guildId est requis quand bot.enabled=true" .Values.bot.guildId | toString }}
+            {{- if not (regexMatch "^[0-9]+$" $gid) }}
+            {{- fail (printf "bot.guildId doit être un entier entre guillemets (reçu %q)" $gid) }}
+            {{- end }}
+            - name: DISCORD_GUILD_ID
+              value: {{ $gid | quote }}
+            - name: DISCORD_ADMIN_CHANNEL_IDS
+              value: {{ .Values.bot.adminChannelIds | quote }}
+            {{- end }}
             - name: ANALYST_MODEL
               value: {{ .Values.analystModel | quote }}
             - name: REVIEWER_MODELS
