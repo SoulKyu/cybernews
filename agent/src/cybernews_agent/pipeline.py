@@ -137,29 +137,34 @@ async def process_feed(
         run_ctx['corroboration'].setdefault(key, set()).add(feed.name)
         scored.append((key, s))
     # dédup cross-feeds dans ce run : seule la 1re occurrence est analysée
+    # (les clés ne sont consommées qu'après la décision strict — voir plus bas)
     to_analyze = [s for key, s in scored if key not in run_ctx['seen']]
-    for key, _s in scored:
-        run_ctx['seen'].add(key)
     ranked = rank(to_analyze)
     # split par seuil de score, puis cap à max_items_per_feed ; le reste → digest
     top = [s for s in ranked if s.score >= settings.digest_score_threshold][: settings.max_items_per_feed]
     digest = ranked[len(top):]  # top est un préfixe de ranked
     if settings.whitelist_mode == 'strict' and rules:
-        # strict : seuls le périmètre et le plancher KEV/ITW sont analysés, le reste → digest
-        keep = [s for s in top if s.watch_tags or (settings.whitelist_strict_exempt_kev and is_kev_or_itw(s, kev_set))]
+        # strict : le périmètre EST le filtre — les matchs sont analysés même sous le seuil de score
+        keep = [s for s in ranked if s.watch_tags or (settings.whitelist_strict_exempt_kev and is_kev_or_itw(s, kev_set))]
         if not keep:
             M.WHITELIST_STRICT_EMPTY.labels(feed.name).inc()
             log.info('feed %s: mode strict sans match whitelist — pas de rapport', feed.name)
-            return None  # pas de fallback analyze-best en strict : le périmètre EST le filtre
-        keep_ids = {id(s) for s in keep}
-        digest = [s for s in ranked if id(s) not in keep_ids]
-        top = keep
+            return None  # pas de fallback analyze-best en strict
+        top = keep[: settings.max_items_per_feed]
+        top_ids = {id(s) for s in top}
+        digest = [s for s in ranked if id(s) not in top_ids]
     elif not top:
         # tout est sous le seuil → on analyse quand même le meilleur item (rien ne doit disparaître)
         top = ranked[:1]
         digest = ranked[1:]
     if not top:
         return None
+    # dédup cross-feeds : on ne consomme les clés QUE du livré (analysé ou digest) —
+    # un refus strict ne doit pas priver un autre flux de sa copie de la même CVE
+    delivered = {id(s) for s in top} | {id(s) for s in digest}
+    for key, s in scored:
+        if id(s) in delivered:
+            run_ctx['seen'].add(key)
     log.info('feed %s: %d new, %d analysés, %d en digest', feed.name, len(items), len(top), len(digest))
 
     # FR-E: mémoire — couverture précédente dans le prompt
@@ -272,6 +277,9 @@ async def run_once(
             kev_set = set(store.kev_all().keys())
         run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': []}
         if settings.whitelist_enabled:
+            # seed GitOps : complète le store sans jamais supprimer les entrées bot (INSERT OR IGNORE)
+            for p in settings.whitelist_seed:
+                store.watchlist_add(p, source='values')
             # règles compilées une fois par run (pas d'I/O dans la boucle de scoring)
             wrules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
             for w in wwarnings:

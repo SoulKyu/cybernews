@@ -362,3 +362,63 @@ def test_golden_discord_whitelist_with_hit():
     assert golden.exists(), 'golden manquant — REGEN_GOLDEN=1'
     assert text == golden.read_text(), 'build_text_messages (watchlist) a changé — REGEN_GOLDEN=1'
     assert '🎯 1 sur votre périmètre' in text and '🎯CVE-2026-1' in text
+
+
+# ---------- fix-round : seed actif, strict ne consomme pas les clés, matchs sous le seuil ----------
+
+@respx.mock
+async def test_pipeline_seed_from_config(tmp_path):
+    """WHITELIST_SEED complète le store (source 'values') sans dupliquer — le seed EST actif en PR-A."""
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    settings.whitelist_seed = ['Second']
+    reports = await run_once(settings, models=fake_models())
+    assert len(reports) == 1
+    assert not any(d.title == 'Second item' for d in reports[0][0].digest)  # seedé → boosté → analysé
+    store = Store(settings.db_path)
+    rows = store.watchlist_all()
+    store.close()
+    assert [r['pattern'] for r in rows] == ['Second'] and rows[0]['source'] == 'values'
+    # 2e run : le seed ne duplique pas (INSERT OR IGNORE)
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    await run_once(settings, models=fake_models())
+    store = Store(settings.db_path)
+    rows = store.watchlist_all()
+    store.close()
+    assert len(rows) == 1
+
+
+@respx.mock
+async def test_pipeline_strict_rejection_does_not_consume_dedup_key(tmp_path):
+    """Strict : un flux refusé (aucun match) ne doit pas consommer la clé de dédup — un autre flux
+    portant la même CVE avec un libellé matchant doit quand même produire son rapport."""
+    K8S_URL = 'https://example.com/k8s'
+    k8s_fixture = (
+        '<rss version="2.0"><channel><title>k</title>'
+        '<item><title>Kubernetes RCE CVE-2026-9999</title><link>https://example.com/k</link>'
+        '<guid>gk</guid><pubDate>Wed, 05 Nov 2026 10:00:00 GMT</pubDate>'
+        '<description>exploit</description></item></channel></rss>'
+    )
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    respx.get(K8S_URL).mock(return_value=httpx.Response(200, content=k8s_fixture))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'a': GOOD_URL, 'b': K8S_URL}))
+    settings.whitelist_mode = 'strict'
+    seed_whitelist(settings, ['Kubernetes'])
+    reports = await run_once(settings, models=fake_models())
+    assert [r.feed_name for r, _ in reports] == ['b']  # 'a' refusé, 'b' (même CVE, libellé matchant) livré
+
+
+@respx.mock
+async def test_pipeline_strict_keeps_matches_below_threshold(tmp_path):
+    """Strict : le périmètre EST le filtre — un match reste analysé même si son score de base
+    est sous digest_score_threshold (bonus à 0)."""
+    respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    settings.whitelist_mode = 'strict'
+    settings.whitelist_score_bonus = 0.0
+    seed_whitelist(settings, ['Second'])  # 'Second item' : score de base ~10 < seuil 30
+    reports = await run_once(settings, models=fake_models())
+    assert len(reports) == 1
+    report = reports[0][0]
+    assert not any(d.title == 'Second item' for d in report.digest)  # match → analysé, pas digest
+    assert any(d.title == 'CVE-2026-9999 announced' for d in report.digest)  # hors périmètre → digest
