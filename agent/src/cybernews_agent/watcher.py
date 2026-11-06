@@ -30,6 +30,12 @@ async def watch(settings: Settings, *, max_cycles: int | None = None) -> None:
 
         M.set_poll_interval(settings.poll_interval_s)
         M.start_metrics_server(settings.metrics_port)
+    if settings.discord_bot_token and not settings.bot_enabled:  # sinon la panne est silencieuse
+        log.warning(
+            'DISCORD_BOT_TOKEN est défini mais DISCORD_GUILD_ID est absent ou non numérique (%r) : '
+            'le bot Discord ne démarrera pas',
+            settings.discord_guild_id,
+        )
     if settings.bot_enabled and max_cycles is None:  # max_cycles = mode test : pas de bot éternel
         await asyncio.gather(
             _poll_loop(settings, max_cycles=None),

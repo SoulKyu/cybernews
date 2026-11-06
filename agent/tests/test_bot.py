@@ -376,3 +376,85 @@ async def test_dispatch_error_finalizes_audit_row(store, settings, monkeypatch):
     assert reply.status == 'error' and 'kaboom' not in reply.content  # pas de fuite interne
     row = store._db.execute("SELECT status, error FROM bot_commands WHERE interaction_id = 'err-1'").fetchone()
     assert row[0] == 'error' and 'kaboom' in row[1]
+
+
+# --- review Opus : M11 (adaptateur discord.py), M7 (token sans guilde) ---
+
+
+class _FakeResponse:
+    def __init__(self, calls: list) -> None:
+        self.calls = calls
+
+    async def defer(self, **kw) -> None:
+        self.calls.append(('defer', kw))
+
+    async def send_message(self, content, **kw) -> None:
+        self.calls.append(('send_message', content, kw))
+
+
+class _FakeFollowup:
+    def __init__(self, calls: list) -> None:
+        self.calls = calls
+
+    async def send(self, content, **kw) -> None:
+        self.calls.append(('followup', content, kw))
+
+
+def _interaction(calls, store, settings, guild_id=GUILD):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=1234, guild_id=guild_id, channel_id=ADMIN_CHANNEL,
+        user=SimpleNamespace(id='u-1', roles=(), guild_permissions=SimpleNamespace(manage_guild=True)),
+        client=SimpleNamespace(settings=settings, store=store),
+        response=_FakeResponse(calls), followup=_FakeFollowup(calls),
+    )
+
+
+async def test_serve_defers_before_handling_then_follows_up(store, settings, monkeypatch):
+    """M11 : le defer part AVANT le handler (qui touche la DB) — sinon la fenêtre de 3 s expire."""
+    calls = []
+
+    async def fake_handle(_c, _st, _se):
+        calls.append(('handle',))
+        return B.CmdReply('pong')
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    await B._serve(_interaction(calls, store, settings), 'stats')
+    assert [c[0] for c in calls] == ['defer', 'handle', 'followup']
+    assert calls[0][1]['ephemeral'] is True and calls[0][1]['thinking'] is True
+    _, content, kw = calls[2]
+    assert content == 'pong' and kw['ephemeral'] is True
+    assert kw['allowed_mentions'].everyone is False and kw['allowed_mentions'].roles is False
+
+
+async def test_serve_sends_nothing_when_reply_is_empty(store, settings):
+    """DM / autre guilde : deny('') — aucun message, et surtout pas un followup vide (400)."""
+    calls = []
+    await B._serve(_interaction(calls, store, settings, guild_id='999'), 'stats')
+    assert [c[0] for c in calls if c[0] != 'defer'] == []
+
+
+async def test_watch_warns_when_token_set_without_guild(monkeypatch, settings, tmp_path, caplog):
+    """M7 : token présent mais guilde absente/invalide → le bot ne démarre pas, il faut le dire."""
+    import logging
+
+    from cybernews_agent import watcher
+
+    async def fake_run_once(*_a, **_kw):
+        return []
+
+    monkeypatch.setattr(watcher, 'run_once', fake_run_once)
+    settings.metrics_enabled = False
+    settings.data_dir = tmp_path
+    settings.reports_dir = tmp_path / 'reports'
+    settings.discord_guild_id = 'not-a-number'
+    with caplog.at_level(logging.WARNING, logger='cybernews.watcher'):
+        await watcher.watch(settings, max_cycles=1)
+    assert any('DISCORD_GUILD_ID' in r.getMessage() for r in caplog.records)
+
+    caplog.clear()
+    settings.discord_guild_id = GUILD  # guilde valide : plus aucun avertissement
+    with caplog.at_level(logging.WARNING, logger='cybernews.watcher'):
+        await watcher.watch(settings, max_cycles=1)
+    assert not [r for r in caplog.records if 'DISCORD_GUILD_ID' in r.getMessage()]

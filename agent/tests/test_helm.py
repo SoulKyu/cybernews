@@ -121,3 +121,19 @@ def test_secret_template_carries_bot_token_key():
     secret = next(d for d in docs if d['kind'] == 'Secret')
     assert secret['stringData']['DISCORD_BOT_TOKEN'] == 'tok'
     assert secret['stringData']['MISTRAL_API_KEY'] == 'k'
+
+
+def test_bot_enabled_without_guild_id_fails_to_render():
+    """M7 : un bot activé sans guilde ne démarre jamais — échouer au déploiement, pas en silence."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    r = subprocess.run(
+        ['helm', 'template', str(CHART), '--set', 'bot.enabled=true'], capture_output=True, text=True
+    )
+    assert r.returncode != 0, 'bot.enabled=true sans guildId doit échouer'
+    assert 'bot.guildId' in r.stderr

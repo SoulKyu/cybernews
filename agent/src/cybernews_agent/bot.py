@@ -397,10 +397,13 @@ def context_from_interaction(interaction: discord.Interaction, command: str, opt
 async def _serve(interaction: discord.Interaction, command: str, options: dict | None = None) -> None:
     settings: Settings = interaction.client.settings
     store: Store = interaction.client.store
-    reply = await handle(context_from_interaction(interaction, command, options or {}), store, settings)
-    if not reply.content:  # DM / autre guilde : silence total
+    ctx = context_from_interaction(interaction, command, options or {})
+    # defer AVANT le handler : il touche SQLite, donc il peut dépasser la fenêtre de 3 s de Discord.
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    reply = await handle(ctx, store, settings)
+    if not reply.content:  # DM / autre guilde : silence total (un followup vide serait un 400)
         return
-    await interaction.response.send_message(
+    await interaction.followup.send(
         reply.content, ephemeral=reply.ephemeral, allowed_mentions=discord.AllowedMentions.none()
     )
 

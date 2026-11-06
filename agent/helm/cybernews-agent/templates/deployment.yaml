@@ -81,8 +81,9 @@ spec:
                   name: {{ .Values.secret.name }}
                   key: {{ .Values.secret.keys.discordBotToken }}
                   optional: true
+            # Sans guilde, le bot ne s'enregistre nulle part : mieux vaut un déploiement qui échoue.
             - name: DISCORD_GUILD_ID
-              value: {{ .Values.bot.guildId | quote }}
+              value: {{ required "bot.guildId est requis quand bot.enabled=true" .Values.bot.guildId | quote }}
             - name: DISCORD_ADMIN_CHANNEL_IDS
               value: {{ .Values.bot.adminChannelIds | quote }}
             {{- end }}
