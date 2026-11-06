@@ -113,22 +113,32 @@ async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
         # 3. MANAGE_GUILD, vérifié par Discord côté serveur (jamais un filtre client)
         if not ctx.is_manager:
             return deny('Permission `Gérer le serveur` requise.')
-    # 4. idempotence : Discord rejoue une interaction non acquittée — on la reconnaît AVANT le
-    #    rate-limit pour qu'un retry ne consomme pas le quota ni ne ré-exécute la commande
-    if store.bot_command_seen(ctx.interaction_id):
-        return CmdReply('Commande déjà traitée.', status='duplicate')
-    # 5. rate-limit (mémoire)
-    if not _get_limiter(settings).allow(ctx.user_id, time.monotonic()):
-        return deny('Trop de commandes — réessaie dans quelques secondes.', status='rate_limited')
+    from . import metrics as M
 
     try:
-        reply = await _dispatch(ctx, store, settings)
+        # 4. idempotence, claim-then-execute : l'interaction est réservée AVANT exécution, donc un retry
+        #    Discord arrivant pendant une commande lente est reconnu et ne ré-exécute pas la mutation.
+        #    Avant le rate-limit pour qu'un retry ne consomme pas le quota.
+        if not store.bot_command_claim(
+            ctx.interaction_id, ctx.command, ctx.options,
+            guild_id=ctx.guild_id, channel_id=ctx.channel_id, user_id=ctx.user_id,
+        ):
+            M.BOT_COMMANDS.labels(ctx.command, 'duplicate').inc()  # visible, sans réécrire l'audit
+            return CmdReply('Commande déjà traitée.', status='duplicate')
+        # 5. rate-limit (mémoire)
+        if not _get_limiter(settings).allow(ctx.user_id, time.monotonic()):
+            reply = CmdReply('Trop de commandes — réessaie dans quelques secondes.', status='rate_limited')
+        else:
+            reply = await _dispatch(ctx, store, settings)
+        error = None
     except Exception as e:
         log.exception('bot command %s failed', ctx.command)
-        reply = CmdReply('Erreur interne — voir les logs du pod.', status='error')
-        _record(store, ctx, reply, f'{type(e).__name__}: {e}')
-        return reply
-    _record(store, ctx, reply)
+        reply, error = CmdReply('Erreur interne — voir les logs du pod.', status='error'), f'{type(e).__name__}: {e}'
+    M.BOT_COMMANDS.labels(ctx.command, reply.status).inc()
+    try:
+        store.bot_command_finish(ctx.interaction_id, reply.status, error)
+    except Exception:
+        log.exception('bot audit update failed for %s', ctx.command)  # la réponse part quand même
     return reply
 
 

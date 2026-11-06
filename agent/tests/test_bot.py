@@ -342,3 +342,37 @@ async def test_watch_with_max_cycles_does_not_start_the_bot(monkeypatch, setting
     settings.reports_dir = tmp_path / 'reports'
     await watcher.watch(settings, max_cycles=1)  # mode test : pas de bot éternel
     assert started == []
+
+
+# --- review Opus : H2 (claim-then-execute) ---
+
+
+async def test_concurrent_retry_executes_command_once(store, settings, monkeypatch):
+    """H2 : un retry Discord arrivant pendant une commande lente ne doit pas ré-exécuter la mutation."""
+    import asyncio
+
+    calls = []
+
+    async def slow_dispatch(c, st, se):
+        calls.append(c.interaction_id)
+        await asyncio.sleep(0.05)  # commande lente : le retry arrive pendant l'exécution
+        return B.CmdReply('ok')
+
+    monkeypatch.setattr(B, '_dispatch', slow_dispatch)
+    c = ctx(command='stats', interaction_id='retry-1')
+    first, retry = await asyncio.gather(handle(c, store, settings), handle(c, store, settings))
+    assert len(calls) == 1
+    assert sorted([first.status, retry.status]) == ['duplicate', 'ok']
+    row = store._db.execute("SELECT status FROM bot_commands WHERE interaction_id = 'retry-1'").fetchone()
+    assert row[0] == 'ok'  # statut final écrit après exécution, pas 'in_progress'
+
+
+async def test_dispatch_error_finalizes_audit_row(store, settings, monkeypatch):
+    async def boom(c, st, se):
+        raise RuntimeError('kaboom')
+
+    monkeypatch.setattr(B, '_dispatch', boom)
+    reply = await handle(ctx(command='stats', interaction_id='err-1'), store, settings)
+    assert reply.status == 'error' and 'kaboom' not in reply.content  # pas de fuite interne
+    row = store._db.execute("SELECT status, error FROM bot_commands WHERE interaction_id = 'err-1'").fetchone()
+    assert row[0] == 'error' and 'kaboom' in row[1]

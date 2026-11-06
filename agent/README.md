@@ -134,7 +134,9 @@ reste simplement inactif : rollback bit-à-bit).
 
 **Intents** : aucun intent n'est requis pour les slash commands (`Intents.none()`). `message_content`
 est privilégié et ne sera demandé qu'au P2 (Q&A en thread) — à demander au portail en amont si ce
-chantier est planifié. Le `message_id` des alertes est déjà capturé (`?wait=true`).
+chantier est planifié. Les ids des messages d'alerte (un par chunk) sont renvoyés par `notify_reports`
+(`DeliveryResult.message_ids`, via `?wait=true`) ; ils ne sont pas encore persistés — la table
+`discord_messages` arrive avec le Q&A en thread.
 
 **Sécurité** : garde d'ordre guilde → salon admin → MANAGE_GUILD (vérifié côté Discord, jamais un
 filtre client) → rate-limit (3 s/utilisateur, 20/min global, en mémoire) → idempotence

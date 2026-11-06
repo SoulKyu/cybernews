@@ -351,6 +351,27 @@ class Store:
     def feed_states(self) -> dict[str, dict]:
         return {name: st for name in self._feed_names() if (st := self.feed_state(name))}
 
+    def bot_command_claim(self, interaction_id: str, command: str, options: dict, *, guild_id: str | None,
+                          channel_id: str | None, user_id: str) -> bool:
+        """Réserve l'interaction AVANT exécution (claim-then-execute). False = déjà vue (retry Discord) :
+        l'appelant ne doit pas exécuter. L'UNIQUE sur interaction_id rend le claim atomique."""
+        cur = self._db.execute(
+            'INSERT OR IGNORE INTO bot_commands '
+            '(interaction_id, command, options, guild_id, channel_id, user_id, status, error, created_at) '
+            "VALUES (?, ?, ?, ?, ?, ?, 'in_progress', NULL, ?)",
+            (interaction_id, command, json.dumps(options), guild_id, channel_id, user_id,
+             datetime.now().astimezone().isoformat()),
+        )
+        self._db.commit()
+        return cur.rowcount == 1
+
+    def bot_command_finish(self, interaction_id: str, status: str, error: str | None = None) -> None:
+        self._db.execute(
+            'UPDATE bot_commands SET status = ?, error = ? WHERE interaction_id = ?',
+            (status, error, interaction_id),
+        )
+        self._db.commit()
+
     def bot_command_record(self, interaction_id: str, command: str, options: dict, *, guild_id: str | None,
                            channel_id: str | None, user_id: str, status: str, error: str | None = None) -> None:
         # INSERT OR IGNORE : un retry Discord ne doit pas écraser le statut du 1er traitement
