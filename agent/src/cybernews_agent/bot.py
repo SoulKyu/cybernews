@@ -44,7 +44,7 @@ class CmdContext:
     guild_id: str | None = None
     channel_id: str | None = None
     user_id: str = ''
-    is_manager: bool = False  # interaction.user.guild_permissions.manage_guild, vérifié par Discord
+    is_manager: bool = False  # interaction.permissions.manage_guild : calculé par Discord dans le payload
 
 
 @dataclass(frozen=True)
@@ -180,7 +180,7 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
                 store, settings, o.get('pattern', ''), o.get('kind') or 'term', o.get('aliases', ''), ctx.user_id
             )
         case 'whitelist remove':
-            return _whitelist_remove(store, ctx.options.get('pattern', ''))
+            return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
     return CmdReply('Commande inconnue.', status='unknown')
 
 
@@ -355,7 +355,7 @@ def _whitelist_add(store: Store, settings: Settings, pattern: str, kind: str, al
     return CmdReply('\n'.join(lines))
 
 
-def _whitelist_remove(store: Store, pattern: str) -> CmdReply:
+def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdReply:
     rows = store.whitelist_rows()
     if rows is None:
         return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).', status='bad_request')
@@ -365,7 +365,7 @@ def _whitelist_remove(store: Store, pattern: str) -> CmdReply:
     if not matched:
         return CmdReply(f'`{shown}` introuvable dans la whitelist.', status='bad_request')
     # le seed est ré-appliqué à chaque cycle : le retirer ici serait annulé quelques minutes plus tard
-    if any(r['source'] == 'values' for r in matched):
+    if any(r['source'] == 'values' for r in matched) or norm in {normalize(p) for p in settings.whitelist_seed}:
         return CmdReply(f'`{shown}` vient de `WHITELIST_SEED` (GitOps) : retire-le des values puis redéploie.',
                         status='bad_request')
     store.watchlist_remove(norm)

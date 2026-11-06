@@ -706,3 +706,13 @@ async def test_public_flag_is_audited(store, settings, monkeypatch):
     await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
     opts = json.loads(store._db.execute('SELECT options FROM bot_commands').fetchone()[0])
     assert opts == {'id': 'CVE-2026-1', 'public': 'True'}
+
+
+async def test_whitelist_remove_refuses_a_pattern_listed_in_the_seed(store, settings):
+    """Ajouté par le bot AVANT d'entrer dans WHITELIST_SEED : la ligne garde source='bot', mais le seed
+    la recréerait au cycle suivant — le retrait doit être refusé quand même."""
+    store.watchlist_add('FortiOS', source='bot')
+    settings.whitelist_seed = ['Kubernetes', 'fortios']
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'FORTIOS'}), store, settings)
+    assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
+    assert len(store.watchlist_all()) == 1
