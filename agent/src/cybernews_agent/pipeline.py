@@ -35,6 +35,17 @@ def build_models(settings: Settings) -> dict[str, Model]:
     return models
 
 
+def _anchor_messages(store: Store | None, delivered: object, json_path: Path, feed: str) -> None:
+    """Ids des messages postés → rapport : un thread ouvert dessus a le même id (Q&A en thread)."""
+    ids = getattr(delivered, 'message_ids', ())
+    if store is None or not ids:
+        return
+    try:
+        store.discord_messages_save(ids, json_path, feed)
+    except Exception:  # le Q&A est accessoire : ne jamais casser la comptabilité de livraison
+        log.exception('discord_messages_save failed')
+
+
 def compute_changes(report: FeedReport, previous: list[dict]) -> list[Change]:
     """FR-E: delta vs rapports précédents du même flux.
 
@@ -324,8 +335,9 @@ async def run_once(
                             settings.discord_webhook_url, [r for r, _p in reports], client=notify_client,
                             fmt=settings.discord_format,
                         )
-                        for (report, _p), ok in zip(reports, results):
+                        for (report, md_path), ok in zip(reports, results):
                             delivery[report.feed_name] = delivery.get(report.feed_name, True) and ok
+                            _anchor_messages(store, ok, md_path.with_suffix('.json'), report.feed_name)
                         if not all(results):
                             M.DISCORD_FAILURES.inc()
                     if errors:

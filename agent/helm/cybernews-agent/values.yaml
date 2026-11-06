@@ -28,6 +28,18 @@ bot:
   guildId: ""          # requis si enabled, ENTRE GUILLEMETS (YAML lit un snowflake nu en float) ;
                        # guilde unique : commandes enregistrées guild-scoped (sync instantané)
   adminChannelIds: ""  # CSV des salons autorisés pour les commandes mutantes ; vide = écritures désactivées
+  # Q&A en thread : ouvre un thread sous une alerte, le bot y répond. Exige l'intent privilégié
+  # « Message Content » (portail Discord → Bot) ; sinon le bot repasse en slash commands seules.
+  qa:
+    enabled: false
+    model: deepseek-v4-1-flash-1017
+    maxTurnsPerThread: 0     # 0 = illimité
+    threadCooldownS: 0       # 0 = pas de délai entre deux questions d'un thread
+    maxTokensPerDay: 0       # 0 = illimité ; alerter sur cybernews_qa_tokens_total
+    historyRetentionDays: 30 # 0 = conservé indéfiniment ; au-delà, le thread n'est plus éligible
+    contextTurns: 10         # échanges renvoyés au modèle (taille du contexte, pas un quota)
+    maxConcurrent: 3         # appels LLM simultanés (débit, pas volume)
+    timeoutS: 120
 
 # Vide = API Mistral directe. Sinon l'URL d'une passerelle compatible OpenAI (ex. http://agentgateway.ai-gateway.svc:4000/v1);
 # la clé du Secret est alors celle du client de la passerelle.

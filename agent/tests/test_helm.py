@@ -70,7 +70,9 @@ def test_helm_template_if_available():
 
 def test_values_have_bot_block_disabled_by_default():
     values = yaml.safe_load((CHART / 'values.yaml').read_text())
+    qa = values['bot'].pop('qa')
     assert values['bot'] == {'enabled': False, 'guildId': '', 'adminChannelIds': ''}
+    assert qa['enabled'] is False and qa['maxTurnsPerThread'] == qa['maxTokensPerDay'] == 0  # illimité par défaut
     assert values['secret']['keys']['discordBotToken'] == 'DISCORD_BOT_TOKEN'
 
 
@@ -158,3 +160,16 @@ def test_bot_guild_id_must_be_numeric():
         )
         assert r.returncode != 0, bad
         assert 'bot.guildId' in r.stderr, bad
+
+
+def test_bot_qa_renders_env_only_when_enabled():
+    base = ('--set', 'bot.enabled=true', '--set-string', 'bot.guildId=123456789')
+    env = {e['name']: e.get('value') for e in next(
+        d for d in _render(*base) if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
+    assert 'QA_ENABLED' not in env
+    docs = _render(*base, '--set', 'bot.qa.enabled=true', '--set', 'bot.qa.maxTokensPerDay=500000')
+    env = {e['name']: e.get('value') for e in next(
+        d for d in docs if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
+    assert env['QA_ENABLED'] == 'true' and env['QA_MODEL'] == 'deepseek-v4-1-flash-1017'
+    assert env['QA_MAX_TOKENS_PER_DAY'] == '500000' and env['QA_MAX_TURNS_PER_THREAD'] == '0'
+    assert (env['QA_CONTEXT_TURNS'], env['QA_MAX_CONCURRENT'], env['QA_TIMEOUT_S']) == ('10', '3', '120')

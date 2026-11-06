@@ -93,6 +93,27 @@ CREATE TABLE IF NOT EXISTS tech_whitelist (
 );
 """
 
+# v5 : Q&A en thread — ancres (message webhook → rapport) et sessions par thread
+_SCHEMA_V5 = """
+CREATE TABLE IF NOT EXISTS discord_messages (
+    message_id TEXT PRIMARY KEY,  -- == id du thread ouvert sur ce message
+    report_json TEXT NOT NULL,
+    feed TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS qa_threads (
+    thread_id TEXT PRIMARY KEY,
+    history TEXT NOT NULL DEFAULT '[]',  -- messages pydantic-ai (JSON), bornés à qa_context_turns
+    turns INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    last_active TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS qa_usage (
+    day TEXT PRIMARY KEY,
+    tokens INTEGER NOT NULL DEFAULT 0
+);
+"""
 
 BOT_COMMANDS_RETENTION_DAYS = 90
 
@@ -118,12 +139,13 @@ class Store:
         # v3 whitelist (PR-A) + v4 bot_commands (PR-B, déjà dans _SCHEMA exécuté par __init__) :
         # idempotent à chaque ouverture, gated par existence (IF NOT EXISTS / PRAGMA), pas par numéro de version
         self._db.executescript(_SCHEMA_V3)
+        self._db.executescript(_SCHEMA_V5)
         fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
         if 'paused_until' not in fs_cols:
             self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
         self._db.commit()
-        if int(self.get_meta('schema_version') or 1) < 4:
-            self.set_meta('schema_version', '4')  # v3 = whitelist (PR-A) · v4 = bot (PR-B)
+        if int(self.get_meta('schema_version') or 1) < 5:
+            self.set_meta('schema_version', '5')  # v3 whitelist · v4 bot · v5 Q&A en thread
 
     def is_seen(self, feed: str, item_hash: str) -> bool:
         row = self._db.execute(
@@ -429,6 +451,61 @@ class Store:
             'SELECT pattern, kind, hits, norm, source FROM tech_whitelist ORDER BY pattern'
         ).fetchall()
         return [{'pattern': r[0], 'kind': r[1], 'hits': r[2], 'norm': r[3], 'source': r[4]} for r in rows]
+
+    # --- Q&A en thread (v5) ---
+
+    def discord_messages_save(self, message_ids: Iterable[str], report_json: Path, feed: str) -> None:
+        now = datetime.now().astimezone().isoformat()
+        self._db.executemany(
+            'INSERT OR IGNORE INTO discord_messages (message_id, report_json, feed, created_at) VALUES (?, ?, ?, ?)',
+            [(str(m), str(report_json), feed, now) for m in message_ids],
+        )
+        self._db.commit()
+
+    def discord_message_report(self, message_id: str) -> str | None:
+        row = self._db.execute(
+            'SELECT report_json FROM discord_messages WHERE message_id = ?', (str(message_id),)
+        ).fetchone()
+        return row[0] if row else None
+
+    def qa_thread(self, thread_id: str) -> dict | None:
+        row = self._db.execute(
+            'SELECT history, turns, tokens, last_active FROM qa_threads WHERE thread_id = ?', (thread_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {'history': row[0], 'turns': row[1], 'tokens': row[2], 'last_active': row[3]}
+
+    def qa_thread_save(self, thread_id: str, history: str, tokens: int) -> None:
+        """Un tour de Q&A : historique remplacé, compteurs incrémentés, usage du jour cumulé."""
+        now = datetime.now().astimezone()
+        self._db.execute(
+            'INSERT INTO qa_threads (thread_id, history, turns, tokens, last_active, created_at) '
+            'VALUES (?, ?, 1, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET history = excluded.history, '
+            'turns = turns + 1, tokens = tokens + excluded.tokens, last_active = excluded.last_active',
+            (thread_id, history, tokens, now.isoformat(), now.isoformat()),
+        )
+        self._db.execute(
+            'INSERT INTO qa_usage (day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens',
+            (now.date().isoformat(), tokens),
+        )
+        self._db.commit()
+
+    def qa_tokens_today(self) -> int:
+        row = self._db.execute(
+            'SELECT tokens FROM qa_usage WHERE day = ?', (datetime.now().astimezone().date().isoformat(),)
+        ).fetchone()
+        return row[0] if row else 0
+
+    def purge_qa_threads(self, days: int) -> int:
+        if days <= 0:
+            return 0
+        cutoff = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
+        cur = self._db.execute('DELETE FROM qa_threads WHERE last_active < ?', (cutoff,))
+        self._db.execute('DELETE FROM qa_usage WHERE day < ?', (cutoff[:10],))
+        self._db.execute('DELETE FROM discord_messages WHERE created_at < ?', (cutoff,))
+        self._db.commit()
+        return cur.rowcount
 
     def close(self) -> None:
         self._db.close()
