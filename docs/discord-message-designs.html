@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cybernews — Propositions de format Discord (4 modèles)</title>
+<style>
+:root{--bg:#1e1f22;--panel:#2b2d42;--panel2:#313338;--fg:#dbdee1;--dim:#949ba4;--accent:#5865f2;--green:#23a55a;--red:#f04747;--line:#3f4147;}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 "Segoe UI",Roboto,sans-serif}
+header{padding:26px 36px;background:var(--panel);border-bottom:3px solid var(--accent)}
+header h1{margin:0 0 6px;font-size:24px} header p{margin:0;color:var(--dim);max-width:900px}
+main{max-width:1200px;margin:0 auto;padding:20px 36px 90px}
+h2{margin:34px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px}
+table{border-collapse:collapse;width:100%;font-size:13px} th,td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top} th{background:var(--panel2)}
+.model{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:22px 0}
+.model h3{margin:0 0 4px} .verdict{color:#b5bac1;background:#232428;border-radius:8px;padding:8px 12px}
+.proposal{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0}
+.proposal h4{margin:0 0 4px;font-size:16px} .concept{color:#b5bac1;margin:2px 0 8px}
+.badges span{display:inline-block;margin:0 8px 8px 0;padding:2px 10px;border-radius:14px;background:#232428;border:1px solid var(--line);font-size:12px}
+.budget{color:#23a55a;font-weight:600}
+.discord-win{background:var(--panel);border-radius:8px;overflow:hidden;margin:8px 0}
+.dhead{background:#1e1f22;padding:6px 12px;font-size:12px;color:var(--dim)} .bot{color:#fff;font-weight:700} .tag{background:var(--accent);color:#fff;border-radius:4px;padding:0 5px;font-size:10px;margin:0 6px} .time{float:right}
+.mock{margin:0;padding:14px 16px;white-space:pre-wrap;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace;color:var(--fg);overflow-x:auto}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:10px} .cols h5{margin:8px 0 4px;font-size:12.5px;color:var(--dim);text-transform:uppercase}
+ul{margin:4px 0;padding-left:18px} li{margin:2px 0} .pro{color:#7ee2a8} .con{color:#f09a9a}
+.note{background:#232428;border-left:4px solid var(--accent);padding:12px 16px;border-radius:6px;color:#c4c9ce}
+</style></head><body>
+<header><h1>💬 Cybernews — 12 propositions de message Discord compact</h1>
+<p>Problème : un flux avec plusieurs CVE → 1 embed verbeux illisible. Objectif : message simple, scannable, <b>quoi / risque / action en un coup d'œil</b>, en français, sous 1500 car./CVE.
+4 agents sur 4 modèles différents (GLM 5.3 · Deepseek · Mistral Large 4 · Opus 5 xhigh) ont chacun proposé 3 formats (A/B/C) avec mockup exact, budget caractères et compromis.
+Contraintes Discord intégrées : 10 embeds/msg max, desc 4096, champ 1024, <b>total 6000 unités UTF-16/msg</b>, tableaux = blocs code, boutons lien (max 5) via with_components=true, allowed_mentions désactivé.</p></header>
+<main>
+<h2>📊 Comparaison rapide</h2>
+<table><tr><th>Modèle</th><th>Prop. A</th><th>Prop. B</th><th>Prop. C</th><th>Verdict</th></tr><tr><td>GLM 5.3 (mistral/zai-glm-5-3)</td><td>600-700 · 1 msg = 3 embeds (3 CVE)</td><td>650-750 · 1 msg pour tout le lot</td><td>1300-1400 · 2 embeds (digest + 1 détail)</td><td>B pour un flux bulk (compacité max) ; C si l&#x27;équipe opère depuis Discord ; A si tri CVE pa…</td></tr><tr><td>Deepseek (mistral/deepseek-v4-1-flash-1017)</td><td>650-750 · 3 msgs pour 3 CVE</td><td>800 · 1 msg (12 CVE max avant split)</td><td>380 · 1 msg = 5 CVE max (content 2000)</td><td>B par défaut (seul format qui règle le multi-CVE sans multiplier les messages) ; A si 1 se…</td></tr><tr><td>Mistral Large 4 (mistral/mistral-large-4)</td><td>630 · 4 msgs pour 3 CVE (récap + 3 fiches)</td><td>775 · 1 msg (10 CVE ≈ 2200 u)</td><td>890 · 2 msgs pour 3 CVE (1 chaude)</td><td>C si canal partagé/humain ; B si canal #alertes dédié ; A si chaque CVE forwardable indivi…</td></tr><tr><td>Opus 5 (claude-bridge/claude-opus-5:xhigh)</td><td>315 · 1 msg = 3 embeds (10 CVE max)</td><td>530 · 1 msg (25 CVE possibles)</td><td>1435 · 1 msg = content + 3 embeds</td><td>Hybride B par défaut / A en repli (1 CVE → A ; 2-8 CVE → B ; &gt;8 CVE → B tableau + top 3 ac…</td></tr></table>
+<div class="note">👉 Choisis en répondant <b>"modèle + lettre"</b> (ex: "Opus B", "Deepseek C"). Je l'implémente ensuite dans <code>discord.py</code> + tests + review GLM/Deepseek.</div>
+
+    <section class="model">
+      <h3>🤖 GLM 5.3 (mistral/zai-glm-5-3)</h3>
+      <p class="verdict">💡 Recommandation du modèle : <b>B pour un flux bulk (compacité max) ; C si l&#x27;équipe opère depuis Discord ; A si tri CVE par CVE.</b></p>
+      
+    <div class="proposal" id="glm-a">
+      <h4>A — 1 CVE = 1 embed, 3 fields inline (risque/action/détection)</h4>
+      <p class="concept">Un message = jusqu&#x27;à 3 embeds (1 par CVE) ; chaque embed tient en un coup d&#x27;œil : titre = identité + delta, description = quoi, 3 fields = risque / action / détection.</p>
+      <div class="badges"><span class="budget">~600-700 car./msg</span><span>1 msg = 3 embeds (3 CVE)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">EMBED 1/3 — ⚠️ ESCALADE · CVE-2025-31324 — SAP NetWeaver VC (rouge)
+Desc : Téléversement non authentifié via Visual Composer. ~15 000 instances exposées.
+  ⚔️ Risque     CVSS 9.8 · EPSS 78% · KEV ✅ · Exploité ✅
+  🛡️ Action     Note SAP 3594140 ; bloquer /developmentserver/*
+  👁️ Détection  POST anormaux sur /developmentserver ; webshells JSP
+[🔗 Analyse complète →]
+
+EMBED 2/3 — 🆕 CVE-2025-0282 — Ivanti Connect Secure (orange)
+  ⚔️ CVSS 9.0 · EPSS 12% · KEV ✅
+  🛡️ Patch ≥ 22.7R2.5 ; révoquer sessions admin
+  👁️ Rafales de connexions pré-auth échouées
+
+EMBED 3/3 — 🆕 CVE-2025-32499 — Fortinet FortiWeb (jaune)
+  ⚔️ CVSS 8.1 · EPSS 3%
+  🛡️ Maj ≥ 7.6.1
+  👁️ Requêtes SFTP malformées</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Chaîne d&#x27;attaque détaillée, TTPs, IoC bruts, liste produits complète, prose de mitigation → derrière le bouton</li><li>Gardé : risque/action/détection (ce que l&#x27;analyste scanne en premier)</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Lecture verticale naturelle (1 bloc = 1 CVE)</li><li class="pro">Couleur + emoji delta = priorisation sans lire</li><li class="pro">Action visible sans clic</li></ul><h5>❌ Contre</h5><ul><li class="con">Pas de vue d&#x27;ensemble inter-CVE</li><li class="con">Verbeux dès 4-5 CVE (3 embeds = lourd)</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="glm-b">
+      <h4>B — Digest : 1 embed, 1 ligne/CVE en code block, boutons détail</h4>
+      <p class="concept">Un seul embed, tableau monospace aligné (1 ligne = 1 CVE : id · sévérité · indicateurs · produit → action), détail derrière boutons.</p>
+      <div class="badges"><span class="budget">~650-750 car./msg</span><span>1 msg pour tout le lot</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">EMBED unique — 📰 Digest CVE — 3 nouvelles (1 escalade), couleur = sévérité max
+```
+SÉV  CVE             INDICATEURS           PRODUIT            ACTION
+🔴   CVE-2025-31324  9.8 KEV EXP EPSS78% SAP NetWeaver      → patch 3594140 URGENT
+🟠   CVE-2025-0282   9.0 KEV     EPSS12% Ivanti Connect     → patch 22.7R2.5
+🟡   CVE-2025-32499  8.1          EPSS 3% Fortinet FortiWeb → maj 7.6.1
+```
+Exploitation active confirmée sur la 1ʳᵉ ligne : traiter en priorité.
+[🔴 31324] [🟠 0282] [🟡 32499]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Quasi tout sauf l&#x27;essentiel : description, détection, TTPs, IoC, chaîne disparaissent</li><li>Action réduite à un mini-impératif</li><li>Gardé : sévérité, KEV/EXP/EPSS, produit, action</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Le plus compact (3-4× plus court que A)</li><li class="pro">Vue d&#x27;ensemble immédiate, tri visuel par colonne</li><li class="pro">Une seule notif = moins de spam</li></ul><h5>❌ Contre</h5><ul><li class="con">Zéro action/détection visible sans clic</li><li class="con">Plafond 5 boutons</li><li class="con">Alignement colonnes fragile si noms longs</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="glm-c">
+      <h4>C — Digest systématique + embed détaillé seulement pour CVE chaudes</h4>
+      <p class="concept">Signal/bruit : chaque livraison ouvre sur le digest (style B) ; seules les CVE chaudes (KEV, exploited, escalade) ont un embed de détail dans le même message.</p>
+      <div class="badges"><span class="budget">~1300-1400 car./msg</span><span>2 embeds (digest + 1 détail)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">EMBED 1/2 — DIGEST (tableau comme B)
+EMBED 2/2 — ⚠️ ESCALADE · CVE-2025-31324 (rouge)
+  Upload non authentifié → webshell JSP → RCE. ~15 000 exposés.
+  TTP : T1190, T1505.003
+  IoC : /developmentserver/metadatauploader ; *.jsp hors sapdocs/
+  🛡️ Action  Note SAP 3594140 ; bloquer /developmentserver/* en WAF
+  👁️ Détection POST anormaux ; webshells JSP
+[🔴 31324] [🟠 0282] [🟡 32499] [🔗 Rapport complet]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Idem B pour les CVE froides</li><li>Pour les chaudes : chaîne en 1 ligne, TTP 3 IDs max, IoC top 3, reste derrière le bouton</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Gère l&#x27;asymétrie réelle (1 CVE exploitée sur 10 mérite 10× plus d&#x27;attention)</li><li class="pro">Budget stable quel que soit le volume</li><li class="pro">Actions visibles là où c&#x27;est critique</li></ul><h5>❌ Contre</h5><ul><li class="con">Règle de seuil chaud/froid à documenter</li><li class="con">Rendu moins uniforme</li><li class="con">Implémentation un peu plus complexe</li></ul></div>
+      </div>
+    </div>
+    </section>
+    <section class="model">
+      <h3>🤖 Deepseek (mistral/deepseek-v4-1-flash-1017)</h3>
+      <p class="verdict">💡 Recommandation du modèle : <b>B par défaut (seul format qui règle le multi-CVE sans multiplier les messages) ; A si 1 seule CVE escalated/KEV ; C en mode dégradé (rate-limit).</b></p>
+      
+    <div class="proposal" id="ds-a">
+      <h4>A — Carte CVE : 1 message = 1 CVE</h4>
+      <p class="concept">Carte d&#x27;incident par CVE : titre = ID + badge, desc = 2 phrases, 3 champs (risque / impacté / action), 1 bouton source. 3 CVE = 3 messages triables/épinglables.</p>
+      <div class="badges"><span class="budget">~650-750 car./msg</span><span>3 msgs pour 3 CVE</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">MSG 1/3 — embed rouge
+AUTHOR  Veille CTI · The Hacker News
+TITLE   🆕 🔴 CVE-2024-3400 · PAN-OS GlobalProtect
+DESC    Injection de commande non authentifiée. Exploit public + exploitation active (KEV).
+FIELDS  🎯 Risque (inline)  CVSS 10.0 · CRIT · EPSS 94% · KEV ✅
+        📦 Impacté (inline)  PAN-OS 10.2/11.0/11.1
+        🛠️ Action            MAJ 11.1.2-h3 ou Threat-ID 95187 · grep SESSID= dans les logs
+FOOTER  T1190 · 2024-04-15 06:00
+[ Ouvrir la source ]
+
+MSG 2/3 : ⬆️ 🔴 CVE-2024-21762 FortiOS SSL-VPN (même structure)
+MSG 3/3 : 🔄 🟠 CVE-2024-1709 ConnectWise ScreenConnect</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Chaîne narrative, prérequis, table vulns, liste produits complète, IoC complets, MITRE complet, champ Détection fusionné dans Action</li><li>Liens multiples → 1 bouton</li><li>Digest, footer reviewers/tokens</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Une carte = un ticket : réaction ✅, thread, épingle par CVE</li><li class="pro">Le plus lisible en mobile</li><li class="pro">Δ et KEV impossibles à rater</li></ul><h5>❌ Contre</h5><ul><li class="con">3× plus d&#x27;appels webhook (rate limit), spam canal</li><li class="con">Pas de vue d&#x27;ensemble</li><li class="con">Coût LLM : synthèse par CVE, pas par feed</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="ds-b">
+      <h4>B — Digest tableau + top détail : 1 message par feed</h4>
+      <p class="concept">Un seul message : table monospace des CVE (1 ligne = 1 CVE) + bloc de 3 lignes uniquement pour les CVE KEV/escalade (max 2).</p>
+      <div class="badges"><span class="budget">~800 car./msg</span><span>1 msg (12 CVE max avant split)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">EMBED unique — 🚨 3 CVE · 2 en exploitation active (rouge)
+DESC    🆕 1 nouveau · ⬆️ 1 escalade · 🔄 1 maj
+FIELD   🚨 Vulnérabilités
+```
+| CVE            | Sev  | CVSS | EPSS | KEV | Delta |
+| CVE-2024-3400  | CRIT | 10.0 |  94% | oui | NEW   |
+| CVE-2024-21762 | CRIT |  9.8 |  62% | oui | ESC   |
+| CVE-2024-1709  | CRIT | 10.0 |  41% | non | UPD   |
+```
+⬆️ Priorité — exploitation active
+```
+CVE-2024-3400  PAN-OS GlobalProtect, pre-auth → MAJ 11.1.2-h3 ; grep SESSID=
+CVE-2024-21762 FortiOS SSL-VPN, pre-auth → MAJ 7.4.2 ; 200 anormaux /remote/login
+```
+[ CVE-2024-3400 ] [ CVE-2024-21762 ] [ CVE-2024-1709 ]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Chaîne, prérequis, IoC, MITRE, détection, produits détaillés, digest, reviewers</li><li>Détail uniquement pour KEV/escaladées (max 2), 2 lignes</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Le plus scannable : 3 CVE comparables en 2 s</li><li class="pro">1 msg/feed → zéro rate-limit, zéro spam</li><li class="pro">Dégradation linéaire : 10 CVE = 10 lignes</li></ul><h5>❌ Contre</h5><ul><li class="con">Pas de description par CVE → clic pour le contexte</li><li class="con">Bloc priorité limité à 2</li><li class="con">Alignement fragile si colonnes trop larges</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="ds-c">
+      <h4>C — Fiche d&#x27;action : texte plat, pas d&#x27;embed</h4>
+      <p class="concept">Abandon de l&#x27;embed : 4 lignes de texte brut par CVE dans `content`, jusqu&#x27;à 5 CVE par message. Le plus compact et copiable (ticket/mail/Slack).</p>
+      <div class="badges"><span class="budget">~380 car./msg</span><span>1 msg = 5 CVE max (content 2000)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">content (aucun embed) :
+
+🆕 🔴 **CVE-2024-3400** · PAN-OS GlobalProtect · CVSS 10.0 · EPSS 94% · KEV ✅
+Injection de commande non authentifiée, exploit public, exploitation active.
+→ **Action** : MAJ 11.1.2-h3 ou Threat-ID 95187 · grep SESSID= dans les logs
+&lt;https://www.hackernews.com/...&gt; · T1190
+
+⬆️ 🔴 **CVE-2024-21762** · FortiOS SSL-VPN · CVSS 9.8 · EPSS 62% · KEV ✅
+→ **Action** : MAJ 7.4.2 ou couper le portail · 200 anormaux /remote/login
+&lt;https://www.bleepingcomputer.com/...&gt; · T1190
+
+🔄 🟠 **CVE-2024-1709** · ScreenConnect · CVSS 10.0 · EPSS 41%
+→ **Action** : MAJ 23.9.8 · surveiller comptes admin
+&lt;...&gt; · T1190   —— 1 130 caractères au total</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>L&#x27;embed entier (author, footer, couleur, champs, table)</li><li>Produits multiples → 1 principal ; IoC → 1 motif grep ; MITRE → 1 TTP ; détection, chaîne, digest, reviewers</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Le moins cher (~380 u/CVE), 0 risque de 400</li><li class="pro">Copier-coller natif ticket/mail, indexé par la recherche Discord</li><li class="pro">Aucun problème d&#x27;alignement</li></ul><h5>❌ Contre</h5><ul><li class="con">Pas de couleur → signal sévérité affaibli</li><li class="con">Pas de boutons par défaut</li><li class="con">Mur de texte si &gt; 5 CVE</li></ul></div>
+      </div>
+    </div>
+    </section>
+    <section class="model">
+      <h3>🤖 Mistral Large 4 (mistral/mistral-large-4)</h3>
+      <p class="verdict">💡 Recommandation du modèle : <b>C si canal partagé/humain ; B si canal #alertes dédié ; A si chaque CVE forwardable individuellement.</b></p>
+      
+    <div class="proposal" id="ml-a">
+      <h4>A — Fiche CVE + récap tableau en tête</h4>
+      <p class="concept">Un message-récap tableau précède les fiches ; puis 1 message compact par CVE « quoi / risque / action », triées par sévérité.</p>
+      <div class="badges"><span class="budget">~630 car./msg</span><span>4 msgs pour 3 CVE (récap + 3 fiches)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">RÉCAP (embed rouge) — 🚨 3 CVE ce cycle — 1 critique exploitée
+```
+CVE            SEV       CVSS  EPSS  KEV  WILD  ACTION
+CVE-2026-21001 critical  9.8   87%   ✔    ✔     PATCH MAINTENANT
+CVE-2026-21002 high      8.1   34%   –    –     patch sous 7 j
+CVE-2026-21003 medium    5.3   2%    –    –     cycle normal
+```
+
+FICHE CVE-2026-21001 (embed rouge, ~630 u) :
+title  : 🚨 CVE-2026-21001 — CRITIQUE · KEV · exploitée
+desc   : RCE pré-auth Ivanti Connect Secure ≤ 22.8R2.4, exploitée dans la nature
+fields : [inline] CVSS 9.8 | EPSS 87% | Δ NOUVEAU
+         [inline] Produits : Ivanti Connect Secure ≤ 22.8R2.4
+         Action : patch 22.8R2.5 · WAF /vpn/* · T1190, T1078
+[🔗 Advisory CERT-FR]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Chaîne détaillée, MITRE, prérequis, IoC liste, mitigations/détection listes, digest, liens multiples → 1 ligne Action + TTP condensés + 1 bouton advisory</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Scan 1 glance par CVE, chaque fiche forwardable seule</li><li class="pro">Messages indépendants = pas de perte en cascade</li></ul><h5>❌ Contre</h5><ul><li class="con">3 CVE = 4 messages (bruit)</li><li class="con">Récap + fiches dupliquent l&#x27;ID CVE</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="ml-b">
+      <h4>B — Digest unique : 1 seul message par flux, tableau monospace</h4>
+      <p class="concept">Quoi qu&#x27;il arrive, un seul message : tableau code-block des CVE + 1-2 lignes d&#x27;action prioritaire + boutons liens.</p>
+      <div class="badges"><span class="budget">~775 car./msg</span><span>1 msg (10 CVE ≈ 2200 u)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">EMBED (rouge) — Rapport 2026-11-07 — 3 CVE (1 critique, exploitée ⚠️)
+```
+CVE            SEV       CVSS  EPSS  KEV  WILD  PRODUIT               ACTION
+CVE-2026-21001 critical  9.8   87%   ✔    ✔     Ivanti Connect Secure PATCH MAINTENANT
+CVE-2026-21002 high      8.1   34%   –    –     Windows 11 24H2      patch &lt; 7 j
+CVE-2026-21003 medium    5.3   2%    –    –     Grafana ≥ 11.0        cycle normal
+```
+Action prioritaire : patcher Ivanti Connect Secure (22.8R2.5), TTPs T1190 → T1078.
+[🔗 Advisory CERT-FR] [🔗 Advisory éditeur]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Tout le narratif LLM (chaîne pas à pas, prérequis, IoC inline, mitigations, détection, delta verbeux, digest) → 1 colonne ACTION + bouton advisory</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Le plus scannable : 1 glance = quoi/risque/action</li><li class="pro">Zéro risque de troncature (pas de fields)</li><li class="pro">Coût d&#x27;envoi minimal, idéal #alertes</li></ul><h5>❌ Contre</h5><ul><li class="con">Peu de profondeur inline (clic pour mitigations/détection)</li><li class="con">Tableau code-block moins « joli »</li><li class="con">À 10 CVE la colonne ACTION noie (tri KEV/wild d&#x27;abord)</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="ml-c">
+      <h4>C — Hybride alerte : digest + fiche uniquement pour CVE chaudes</h4>
+      <p class="concept">Digest-tableau toujours (comme B) + fiche compacte (comme A) uniquement pour critical/KEV/exploitées (cap ~3 fiches).</p>
+      <div class="badges"><span class="budget">~890 car./msg</span><span>2 msgs pour 3 CVE (1 chaude)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">MSG 1 — récap tableau (identique à B)
+MSG 2 — fiche CVE chaude (~456 u) :
+title  : 🚨 CVE-2026-21001 — CRITIQUE · KEV · exploitée · NOUVEAU
+desc   : RCE pré-auth Ivanti ≤ 22.8R2.4, exploitée dans la nature. Chaîne : T1190 → T1078.
+fields : [inline] CVSS 9.8 · EPSS 87% · Δ NOUVEAU
+         Action : patch 22.8R2.5 · WAF /vpn/* · IoC : advisory
+[🔗 Advisory CERT-FR]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Idem B pour le gros du flux</li><li>Fiche actionnable seulement si severity=critical OU kev_listed OU exploited_in_wild</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Meilleur ratio signal/bruit : le canal ne « crie » que pour ce qui brûle</li><li class="pro">Règle de filtrage simple</li><li class="pro">Tableau couvre le reste</li></ul><h5>❌ Contre</h5><ul><li class="con">Deux types de messages à maintenir</li><li class="con">CVE « tiède » (EPSS haut, pas KEV) reste en tableau seul → risque de sous-réaction</li></ul></div>
+      </div>
+    </div>
+    </section>
+    <section class="model">
+      <h3>🤖 Opus 5 (claude-bridge/claude-opus-5:xhigh)</h3>
+      <p class="verdict">💡 Recommandation du modèle : <b>Hybride B par défaut / A en repli (1 CVE → A ; 2-8 CVE → B ; &gt;8 CVE → B tableau + top 3 actions). Détail CTI jamais dans l&#x27;embed → thread Discord ou rapport .md.</b></p>
+      
+    <div class="proposal" id="op-a">
+      <h4>A — Fiche flash : 1 embed par CVE, 4 lignes fixes</h4>
+      <p class="concept">Un embed par CVE, zéro champ, description en squelette fixe de 4 lignes — bandeau de couleur = sévérité, lecture verticale par gravité.</p>
+      <div class="badges"><span class="budget">~315 car./msg</span><span>1 msg = 3 embeds (10 CVE max)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">[EMBED 1] rouge — author : 🔴 CRITIQUE · KEV · EXPLOITÉ
+title  : CVE-2026-21509 — FortiOS SSL-VPN : RCE préauth
+desc   : CVSS 9.8 · EPSS 94 % · 🆕 nouveau
+         **Affecté** FortiOS 7.4.0→7.4.4, FortiProxy 7.4.x
+         **Action** patch 7.4.5 sous 24 h — sinon couper le SSL-VPN côté WAN
+         [Avis FortiGuard](…) · [NVD](…)
+footer : FortiGuard PSIRT · 06/11 14:22
+
+[EMBED 2] orange — 🟠 ÉLEVÉ · CVE-2026-21510 Exchange (EOP)
+[EMBED 3] jaune  — 🟡 MOYEN  · CVE-2026-21511 Jenkins git-plugin (XSS)
+
+components : [📄 Rapport complet]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Chaîne d&#x27;attaque, MITRE, prérequis (contexte analyste, pas décisionnel)</li><li>IoC (pas copiable en masse vers SIEM → artefact .md/JSON)</li><li>Détection (va dans la règle Sigma)</li><li>Mitigations liste → 1 ligne Action impérative</li><li>Tableau vulns, digest, méta tokens/items/reviewers</li><li>Δ réduit à un tag inline 🆕/🔄/⬆️</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">1 CVE = 1 bloc visuel, attribution action↔CVE sans ambiguïté</li><li class="pro">Bandeau couleur par CVE = tri immédiat</li><li class="pro">Zéro champ → plus de jonglage 1024/25 champs/6000</li></ul><h5>❌ Contre</h5><ul><li class="con">Components au niveau message → pas de bouton par CVE, liens en markdown inline</li><li class="con">Plafond 10 embeds</li><li class="con">Scroll long sur mobile, pas de vue d&#x27;ensemble</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="op-b">
+      <h4>B — Digest de triage : 1 embed, tableau priorité + 1 ligne d&#x27;action/CVE</h4>
+      <p class="concept">Un seul embed pour tout le lot : tableau monospace de priorisation (CVSS/EPSS/KEV) puis une ligne d&#x27;action par CVE, boutons lien 1:1.</p>
+      <div class="badges"><span class="budget">~530 car./msg</span><span>1 msg (25 CVE possibles)</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">[EMBED] rouge (pire sévérité du lot) — author : Veille CTI · ANSSI-CERTFR
+title  : 3 CVE · 1 critique exploitée
+desc   :
+```
+CVE         SEV   CVSS  EPSS  KEV
+2026-21509  CRIT   9.8   94%  oui
+2026-21510  HAUT   8.1   12%   -
+2026-21511  MOY    6.5   &lt;1%   -
+```
+🔴 **21509** FortiOS SSL-VPN, RCE préauth → **patch 7.4.5 &lt; 24 h** · 🆕
+🟠 **21510** Exchange, élévation post-auth → KB5041585 prochain cycle · 🔄 PoC public
+🟡 **21511** Jenkins git-plugin, XSS → maj 5.2.1, non urgent · 🆕
+footer : 06/11 14:22 · 3 sources
+
+components : [🔴 CVE-2026-21509] [🟠 CVE-2026-21510] [🟡 CVE-2026-21511]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Produits affectés (liste) → nom du produit dans la ligne d&#x27;action</li><li>Bandeau couleur par CVE → 1 couleur pour le lot, sévérité en colonne SEV + emoji</li><li>Liens markdown inline → boutons (meilleure zone de clic mobile)</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Le plus scannable : ordre de priorité explicite, 1 ligne = 1 décision</li><li class="pro">Seul layout où les boutons mappent 1:1 sur les CVE (1 seul embed)</li><li class="pro">Pas de plafond 10 embeds, pas de split, 1 notif mobile</li><li class="pro">Tableau 30 colonnes tient sur mobile</li></ul><h5>❌ Contre</h5><ul><li class="con">Tableau ASCII fragile si une colonne grandit</li><li class="con">Perte de précision versions affectées</li><li class="con">CVE moyenne hérite du bandeau rouge du lot</li><li class="con">&gt; 8 CVE : lignes d&#x27;action = mur de texte (seuil : top 3)</li></ul></div>
+      </div>
+    </div>
+    <div class="proposal" id="op-c">
+      <h4>C — Deux étages : TL;DR en content + 1 embed/CVE + spoiler pour le détail</h4>
+      <p class="concept">Divulgation progressive : ligne content = TL;DR du lot, puis un embed par CVE avec 3 champs inline (Risque/Action/Affecté), profondeur CTI repliée dans un ||spoiler||.</p>
+      <div class="badges"><span class="budget">~1435 car./msg</span><span>1 msg = content + 3 embeds</span></div>
+      <div class="discord-win">
+        <div class="dhead"><span class="bot">cybernews-agent</span><span class="tag">BOT</span><span class="time">06/11 14:22</span></div>
+        <pre class="mock">content : 🛡️ **Veille CTI** — 3 CVE · 1 exploitée activement · action &lt; 24 h sur CVE-2026-21509
+
+[EMBED 1] rouge — 🔴 CRITIQUE · KEV · EXPLOITÉ
+title  : CVE-2026-21509 — FortiOS SSL-VPN : RCE préauth
+desc   : Contournement d&#x27;authentification → RCE sans compte valide.
+         ||Chaîne : SSL-VPN exposé → bypass authN → RCE → persistance. TTP T1190, T1505.003, T1053.005. IoC : 3 IP, 1 webshell. Détection : POST /remote/logincheck anormaux.||
+fields inline : Risque CVSS 9.8·EPSS 94% │ Action patch 7.4.5 &lt; 24 h │ Affecté FortiOS 7.4.0→7.4.4
+
+[EMBED 2] orange — 🟠 ÉLEVÉ · PoC public · CVE-2026-21510 Exchange
+[EMBED 3] jaune  — 🟡 MOYEN · CVE-2026-21511 Jenkins
+components : [📄 Rapport complet] [FortiGuard] [MSRC] [Jenkins]</pre>
+      </div>
+      <div class="cols">
+        <div><h5>✂️ Coupé vs aujourd'hui</h5><ul><li>Tableau vulns, digest, méta tokens/items/reviewers (bruit)</li><li>Prérequis absorbé dans la phrase desc</li><li>Mitigations liste → 1 action inline</li><li>Rien d&#x27;autre : chaîne/TTP/IoC/détection repliés, pas supprimés</li></ul></div>
+        <div><h5>✅ Pour</h5><ul><li class="pro">Aucune perte d&#x27;info : l&#x27;analyste creuse sans quitter Discord</li><li class="pro">Grille Risque/Action/Affecté en champs inline (alignement natif)</li><li class="pro">content = TL;DR stable du lot</li></ul><h5>❌ Contre</h5><ul><li class="con">Le plus lourd (2,7× B)</li><li class="con">Spoiler = tap de plus sur mobile, rendu variable</li><li class="con">Champs inline se replient en colonne sur écran étroit</li><li class="con">Risque : le spoiler devient un dépotoir → régression verbosité</li></ul></div>
+      </div>
+    </div>
+    </section>
+</main></body></html>
