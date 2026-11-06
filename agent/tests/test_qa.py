@@ -436,7 +436,8 @@ async def test_on_ready_joins_anchored_threads_opened_while_offline(store, setti
             joined.append(tid)
         return SimpleNamespace(id=tid, me=me, join=join)
 
-    guild = SimpleNamespace(threads=[thread(int(ALERT_ID)), thread(5), thread(int(ALERT_ID) + 0, me=object())])
+    store.discord_messages_save(["9002"], report_json, "cert-fr")
+    guild = SimpleNamespace(threads=[thread(int(ALERT_ID)), thread(5), thread(9002, me=object())])
     client = Bot(settings, store, qa=True)
     client._synced = True
     monkeypatch.setattr(client, 'get_guild', lambda _id: guild)
@@ -463,3 +464,37 @@ async def test_qa_model_init_failure_keeps_slash_commands(store, settings, monke
     monkeypatch.setattr(B.Bot, 'close', fake_close)
     await B.run_bot(settings, store)
     assert started == [False]
+
+
+async def test_naive_last_active_does_not_raise(store, settings, report_json):
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    store.qa_thread_save(ALERT_ID, '[]', tokens=1)
+    store._db.execute("UPDATE qa_threads SET last_active = '2026-01-01T00:00:00'")
+    store._db.commit()
+    settings.qa_thread_cooldown_s = 60
+    assert (await ask(store, settings, msg())).startswith('réponse')
+
+
+async def test_history_serialization_failure_still_returns_the_answer(store, settings, report_json, monkeypatch):
+    def boom(_m):
+        raise ValueError('cannot serialize')
+
+    monkeypatch.setattr(qa, '_strip_instructions', boom)
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    assert (await ask(store, settings, msg())).startswith('réponse')
+
+
+def test_concurrency_slot_is_per_event_loop():
+    """Un sémaphore réutilisé sur un autre loop lèverait « bound to a different event loop » en contention."""
+    import asyncio
+
+    async def grab():
+        return qa._slot(2), qa._slot(2)
+
+    loops = [asyncio.new_event_loop(), asyncio.new_event_loop()]
+    try:
+        (a1, a2), (b1, _) = (loop.run_until_complete(grab()) for loop in loops)
+        assert a1 is a2 and a1 is not b1
+    finally:
+        for loop in loops:
+            loop.close()

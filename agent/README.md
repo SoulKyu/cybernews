@@ -149,7 +149,8 @@ des échanges **de ce thread uniquement**. Les questions d'exploitation reçoive
 Comment le bot reconnaît ses threads : un thread ouvert sur un message porte le même id que ce message ;
 les ids des messages postés par le webhook sont enregistrés (`discord_messages`, schéma v5) après chaque
 livraison (même Q&A désactivé). Seules les alertes postées avant cette version ne sont pas éligibles.
-Au démarrage, le bot rejoint aussi les threads ouverts pendant une coupure.
+Au démarrage, le bot rejoint aussi les threads actifs ouverts pendant une coupure (pas ceux archivés
+entre-temps : poster un nouveau message ne suffit pas, il faut ouvrir un nouveau thread).
 
 Mise en place :
 1. Portail Discord → *Bot* → *Privileged Gateway Intents* → activer **Message Content Intent**.
@@ -166,7 +167,7 @@ Mise en place :
 | `QA_THREAD_COOLDOWN_S` | `0` | délai entre deux questions d'un thread |
 | `QA_MAX_TOKENS_PER_DAY` | `0` | budget tokens/jour tous threads (0 = illimité) |
 | `QA_CONTEXT_TURNS` | `10` | échanges renvoyés au modèle (taille du contexte, pas un quota) |
-| `QA_HISTORY_RETENTION_DAYS` | `30` | purge des sessions inactives et des ancres d'alertes (0 = jamais) ; un thread purgé repart à zéro, quotas compris |
+| `QA_HISTORY_RETENTION_DAYS` | `30` | au-delà, session **et** ancre de l'alerte sont purgées : le thread n'est plus éligible (0 = jamais) |
 | `QA_MAX_CONCURRENT` | `3` | appels LLM simultanés tous threads confondus (débit, pas volume) |
 | `QA_TIMEOUT_S` | `120` | délai max d'une réponse |
 
