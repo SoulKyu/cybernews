@@ -11,7 +11,7 @@ Veille CTI automatisée avec **pydantic-ai** et la **Responses API de Mistral** 
 - expose `/metrics` (Prometheus) et `/healthz` (heartbeat, probes K8s) (FR-D) ;
 - produit **un rapport par flux** avec une section **perspective attaquant** (chaîne d'attaque, TTP MITRE ATT&CK, IoC — niveau TTP, orienté défense, sans payload opérationnel), rédigé comme un Senior Cybersecurity Engineer ;
 - chaque rapport est **revu par GLM 5.3 (`zai-glm-5-3`) puis Deepseek (`deepseek-v4-1-flash-1017`)**, via Mistral, avec boucle de correction ;
-- envoie les rapports sur **Discord** quand il y a du nouveau, en **texte plat compact** (format DS-C, `DISCORD_FORMAT=text`, ~380 car./CVE, 4 lignes par CVE : identité+métriques / description / action / source+TTP ; découpé en messages ≤ 2000 car. ; mode `embed` legacy disponible) ; `allowed_mentions` désactivé ; alerte embed rouge en cas d'échec ;
+- envoie les rapports sur **Discord** quand il y a du nouveau, en **texte plat compact** (format DS-C, `DISCORD_FORMAT=text`, ~380 car./CVE, 4 lignes par CVE : identité+métriques / description / action / source+TTP ; découpé en messages ≤ 2000 car. ; mode `embed` legacy disponible) ; `allowed_mentions` désactivé ; alerte embed rouge en cas d'échec. Note ops : un échec partiel en mode text renvoie tout le rapport au cycle suivant (doublons possibles, dead-letter après 3 échecs) ;
 - se déploie sur **Kubernetes** (chart Helm) en mode watcher (poll toutes les `POLL_INTERVAL_S` secondes, 1 replica, état sur PVC).
 
 ## Layout

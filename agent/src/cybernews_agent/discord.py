@@ -40,9 +40,16 @@ def _clen(s: str) -> int:
 
 
 def _truncate(s: str, max_units: int) -> str:
+    """Tronque à max_units unités UTF-16 sans jamais couper une paire supplétive (surrogate)."""
     while _clen(s) > max_units and s:
         s = s[:-1]
+    if s and '\ud800' <= s[-1] <= '\udbff':  # surrogate haut orphelin → on le retire
+        s = s[:-1]
     return s
+
+
+def _fit(s: str, max_units: int) -> str:
+    return _truncate(s, max_units)
 
 
 def _code_cell(text: str, width: int) -> str:
@@ -118,9 +125,7 @@ def _chunk_field(name: str, lines: list[str]) -> list[dict]:
             if current:
                 chunks.append(current)
                 current = ''
-            piece = line[:FIELD_VALUE_MAX]  # code-point slice, then shrink to fit the unit budget
-            while _clen(piece) > FIELD_VALUE_MAX:
-                piece = piece[:-1]
+            piece = _fit(line[:FIELD_VALUE_MAX], FIELD_VALUE_MAX)
             chunks.append(piece)
             line = line[len(piece):]
         candidate = f'{current}\n{line}' if current else line
@@ -276,10 +281,11 @@ def build_text_messages(report: FeedReport) -> list[str]:
             counts[c.kind] = counts.get(c.kind, 0) + 1
         delta = '📊 Δ : ' + ' · '.join(f'{counts[k]} {k}' for k in ('escalated', 'updated', 'new') if counts.get(k))
     blocks: list[str] = []
-    change_by_cve = {c.cve: c.kind for c in report.changes if c.cve}
+    change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
     for v in report.vulnerabilities:
         cve = v.identifier.upper()
-        tag = _DELTA_EMOJI.get(change_by_cve.get(cve, ''), '🆕')
+        kind = change_by_cve.get(cve)
+        tag = _DELTA_EMOJI.get(kind, '') if report.changes else '🆕'  # 🆕 seulement au 1er run (pas de changes)
         sev = _SEV_EMOJI.get(v.severity, '⚪')
         product = v.affected[0] if v.affected else ''
         metrics = f'CVSS {v.cvss}' if v.cvss is not None else 'CVSS ?'
@@ -292,13 +298,14 @@ def build_text_messages(report: FeedReport) -> list[str]:
         source = safe_url(report.sources[0]) if report.sources else ''
         ttps = ', '.join(report.attacker_perspective.mitre_attack_ttps[:2])
         action = report.mitigations[0] if report.mitigations else ''
+        link_line = (f'<{source}>' if source else '') + (f' · {md_escape(ttps)}' if ttps and source else (f'{md_escape(ttps)}' if ttps else ''))
         block = (
             f'{tag} {sev} **{md_escape(v.identifier)}**'
             + (f' · {md_escape(product)}' if product else '')
             + f' · {metrics}\n'
             + f'{md_escape(v.description[:300])}\n'
             + (f'→ **Action** : {md_escape(action[:200])}\n' if action else '')
-            + f'<{source}>' + (f' · {md_escape(ttps)}' if ttps else '')
+            + link_line
         )
         blocks.append(block)
     if not blocks:  # pas de CVE : liste compacte des items
@@ -318,15 +325,17 @@ def build_text_messages(report: FeedReport) -> list[str]:
             current = block
         else:
             current = candidate
-        while _clen(current) > CONTENT_MAX:  # un bloc seul trop long : hard-split
-            piece = current[:CONTENT_MAX]
-            while _clen(piece) > CONTENT_MAX:
-                piece = piece[:-1]
+        while _clen(current) > CONTENT_MAX:  # un bloc seul trop long : hard-split (surrogate-safe)
+            piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
             messages.append(piece)
             current = current[len(piece):]
+    while _clen(current) > CONTENT_MAX:  # même garde pour le message final (header seul peut dépasser)
+        piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
+        messages.append(piece)
+        current = current[len(piece):]
     if current.strip():
         messages.append(current)
-    return messages or [header]
+    return messages or [_truncate(header, CONTENT_MAX)]
 
 
 def build_link_buttons(report: FeedReport) -> list[dict]:

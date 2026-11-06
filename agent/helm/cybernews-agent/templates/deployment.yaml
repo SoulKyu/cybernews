@@ -70,6 +70,8 @@ spec:
               value: {{ .Values.metrics.enabled | quote }}
             - name: METRICS_PORT
               value: {{ .Values.metrics.port | quote }}
+            - name: DISCORD_FORMAT
+              value: {{ .Values.discordFormat | quote }}
             - name: ANALYST_MODEL
               value: {{ .Values.analystModel | quote }}
             - name: REVIEWER_MODELS

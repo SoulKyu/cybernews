@@ -541,3 +541,46 @@ async def test_notify_reports_text_partial_failure_marks_report_failed():
     async with httpx.AsyncClient() as client:
         results = await notify_reports(WEBHOOK, [r], client=client, fmt='text')
     assert results == [False]  # un message en échec → le rapport est KO → pas mark_seen
+
+
+def test_text_format_delta_tag_only_when_in_changes():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Change, Vulnerability as V
+
+    r = make_vuln_report()
+    r.changes = [Change(kind='escalated', title='CVE-2026-21509', cve='cve-2026-21509')]  # clé en minuscules
+    m = build_text_messages(r)[0]
+    assert '⬆️ 🔴 **CVE-2026-21509**' in m          # escalated reconnu malgré la casse
+    assert '🆕 🟠 **CVE-2026-21510**' not in m       # pas faussement "nouveau"
+    assert '🟠 **CVE-2026-21510**' in m
+
+
+def test_text_format_no_empty_autolink():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='d')]
+    r.sources = []
+    m = build_text_messages(r)[0]
+    assert '<>' not in m
+
+
+def test_truncate_never_splits_surrogate_pair():
+    from cybernews_agent.discord import _clen, _truncate
+
+    s = 'a' * 1000 + '🚨' * 600  # astral: 2 unités chacune
+    t = _truncate(s, 2000)
+    assert _clen(t) <= 2000
+    assert not ('\ud800' <= t[-1] <= '\udbff')  # pas de surrogate haut orphelin
+
+
+def test_text_format_header_only_truncated():
+    from cybernews_agent.discord import _clen, build_text_messages
+
+    r = make_report()
+    r.feed_name = 'f' * 3000  # header seul > 2000
+    r.vulnerabilities = []
+    r.items = []
+    msgs = build_text_messages(r)
+    assert all(_clen(m) <= 2000 for m in msgs)
