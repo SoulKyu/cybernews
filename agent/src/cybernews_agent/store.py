@@ -509,6 +509,7 @@ class Store:
         cutoff = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
         cur = self._db.execute('DELETE FROM qa_threads WHERE last_active < ?', (cutoff,))
         self._db.execute('DELETE FROM qa_usage WHERE day < ?', (cutoff[:10],))
+        self._db.execute('DELETE FROM discord_messages WHERE created_at < ?', (cutoff,))
         self._db.commit()
         return cur.rowcount
 

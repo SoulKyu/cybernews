@@ -419,6 +419,17 @@ class Bot(discord.Client):
             log.info('commandes enregistrées sur la guilde %s', self.settings.discord_guild_id)
         if self.qa:
             self.store.purge_qa_threads(self.settings.qa_history_retention_days)
+            await self._join_anchored_threads()
+
+    async def _join_anchored_threads(self) -> None:
+        """Threads ouverts pendant une coupure : THREAD_CREATE n'est pas rejoué à la reconnexion."""
+        guild = self.get_guild(int(self.settings.discord_guild_id))
+        for thread in getattr(guild, 'threads', ()):
+            if thread.me is None and self.store.discord_message_report(str(thread.id)) is not None:
+                try:
+                    await thread.join()
+                except discord.HTTPException:
+                    log.exception('impossible de rejoindre le thread %s', thread.id)
 
     async def on_thread_create(self, thread: discord.Thread) -> None:
         """Rejoint les threads ouverts sur une alerte : garantit la réception de leurs messages."""
@@ -569,8 +580,13 @@ async def run_bot(settings: Settings, store: Store | None = None, *, unregister:
 
     own_store = store is None
     store = store or Store(settings.db_path)
-    client = Bot(settings, store, qa=settings.qa_enabled and not unregister)
+    client = None
     try:
+        try:
+            client = Bot(settings, store, qa=settings.qa_enabled and not unregister)
+        except ValueError:  # modèle Q&A non construisible (clé Mistral absente…) : les slash commands restent
+            log.exception('Q&A désactivé : modèle %s indisponible', settings.qa_model)
+            client = Bot(settings, store, qa=False)
         if unregister:
             await client.login(settings.discord_bot_token)
             client.tree.clear_commands(guild=client.guild)
@@ -589,6 +605,7 @@ async def run_bot(settings: Settings, store: Store | None = None, *, unregister:
                 await client.start(settings.discord_bot_token)
     finally:
         M.BOT_CONNECTED.set(0)
-        await client.close()
+        if client is not None:
+            await client.close()
         if own_store:
             store.close()

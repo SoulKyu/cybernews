@@ -106,6 +106,12 @@ spec:
               value: {{ .maxTokensPerDay | int64 | quote }}
             - name: QA_HISTORY_RETENTION_DAYS
               value: {{ .historyRetentionDays | int | quote }}
+            - name: QA_CONTEXT_TURNS
+              value: {{ .contextTurns | int | quote }}
+            - name: QA_MAX_CONCURRENT
+              value: {{ .maxConcurrent | int | quote }}
+            - name: QA_TIMEOUT_S
+              value: {{ .timeoutS | quote }}
             {{- end }}
             {{- end }}
             {{- end }}

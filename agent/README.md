@@ -148,7 +148,8 @@ des échanges **de ce thread uniquement**. Les questions d'exploitation reçoive
 
 Comment le bot reconnaît ses threads : un thread ouvert sur un message porte le même id que ce message ;
 les ids des messages postés par le webhook sont enregistrés (`discord_messages`, schéma v5) après chaque
-livraison. Les alertes postées avant l'activation ne sont donc pas éligibles.
+livraison (même Q&A désactivé). Seules les alertes postées avant cette version ne sont pas éligibles.
+Au démarrage, le bot rejoint aussi les threads ouverts pendant une coupure.
 
 Mise en place :
 1. Portail Discord → *Bot* → *Privileged Gateway Intents* → activer **Message Content Intent**.
@@ -165,10 +166,14 @@ Mise en place :
 | `QA_THREAD_COOLDOWN_S` | `0` | délai entre deux questions d'un thread |
 | `QA_MAX_TOKENS_PER_DAY` | `0` | budget tokens/jour tous threads (0 = illimité) |
 | `QA_CONTEXT_TURNS` | `10` | échanges renvoyés au modèle (taille du contexte, pas un quota) |
-| `QA_HISTORY_RETENTION_DAYS` | `30` | purge des sessions inactives (0 = jamais) |
+| `QA_HISTORY_RETENTION_DAYS` | `30` | purge des sessions inactives et des ancres d'alertes (0 = jamais) ; un thread purgé repart à zéro, quotas compris |
+| `QA_MAX_CONCURRENT` | `3` | appels LLM simultanés tous threads confondus (débit, pas volume) |
+| `QA_TIMEOUT_S` | `120` | délai max d'une réponse |
 
 Sans quota, rien ne plafonne la facture : alerter sur `cybernews_qa_tokens_total`
-(et `cybernews_qa_questions_total{status}`).
+(et `cybernews_qa_questions_total{status}`) ; ces tokens ne sont pas comptés dans `cybernews_llm_tokens_total`
+(veille). Le rapport et les messages du thread sont traités comme des données : un flux RSS piégé peut
+au pire orienter le texte de la réponse (aucun outil, aucune mention).
 
 **Sécurité** : garde d'ordre guilde → salon admin → MANAGE_GUILD (vérifié côté Discord, jamais un
 filtre client) → rate-limit (3 s/utilisateur, 20/min global, en mémoire) → idempotence

@@ -336,3 +336,130 @@ async def test_bot_joins_threads_opened_on_its_alerts(store, settings, report_js
     await client.on_thread_create(SimpleNamespace(id=int(ALERT_ID), join=join))
     await client.on_thread_create(SimpleNamespace(id=5, join=join))
     assert joined == [True]
+
+
+# --- review #8 ---
+
+
+async def test_corrupt_history_resets_the_thread_instead_of_raising(store, settings, report_json):
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    store.qa_thread_save(ALERT_ID, 'not json', tokens=1)
+    store._db.execute("UPDATE qa_threads SET last_active = 'garbage'")
+    store._db.commit()
+    settings.qa_thread_cooldown_s = 60
+    reply = await ask(store, settings, msg())
+    assert reply.endswith('(historique: 0)')
+
+
+async def test_failed_persistence_still_returns_the_paid_answer(store, settings, report_json, monkeypatch):
+    import sqlite3
+
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+
+    def locked(*_a, **_kw):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(store, 'qa_thread_save', locked)
+    assert (await ask(store, settings, msg())).startswith('réponse')
+
+
+async def test_persisted_history_does_not_duplicate_the_report(store, settings, report_json):
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    for i in range(3):
+        await ask(store, settings, msg(f'Q{i}', message_id=f'm-{i}'))
+    assert 'CVE-2026-21509' not in store.qa_thread(ALERT_ID)['history']  # le rapport est réinjecté à chaque tour
+
+
+async def test_llm_timeout_is_answered(store, settings, report_json):
+    import asyncio
+
+    from pydantic_ai.models.function import FunctionModel
+
+    async def slow(_m, _i):
+        await asyncio.sleep(5)
+
+    settings.qa_timeout_s = 0.05
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    reply = await ask(store, settings, msg(), FunctionModel(slow))
+    assert 'Erreur' in reply
+
+
+async def test_global_concurrency_is_bounded(store, settings, report_json):
+    import asyncio
+
+    from pydantic_ai.models.function import FunctionModel
+
+    settings.qa_max_concurrent = 2
+    running, peak = 0, 0
+
+    async def fn(messages, _info):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return ModelResponse(parts=[TextPart('ok')])
+
+    ids = [str(9100 + i) for i in range(5)]
+    store.discord_messages_save(ids, report_json, 'cert-fr')
+    await asyncio.gather(*(ask(store, settings, msg(channel_id=t, message_id=f'm{t}'), FunctionModel(fn)) for t in ids))
+    assert peak == 2
+
+
+def test_purge_also_drops_old_anchors(store, report_json):
+    store.discord_messages_save(['1'], report_json, 'cert-fr')
+    store._db.execute("UPDATE discord_messages SET created_at = '2000-01-01T00:00:00+00:00'")
+    store.discord_messages_save(['2'], report_json, 'cert-fr')
+    store.purge_qa_threads(30)
+    assert store.discord_message_report('1') is None and store.discord_message_report('2') is not None
+
+
+def test_split_reply_counts_utf16_and_cuts_giant_words():
+    from cybernews_agent.discord import _clen
+
+    for text in ('🛡️' * 1500, 'x' * 4500):
+        parts = qa.split_reply(text)
+        assert len(parts) > 1 and all(_clen(p) <= 2000 for p in parts)
+        assert ''.join(parts) == text
+
+
+async def test_on_ready_joins_anchored_threads_opened_while_offline(store, settings, report_json, monkeypatch):
+    from types import SimpleNamespace
+
+    from cybernews_agent.bot import Bot
+
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    joined = []
+
+    def thread(tid, me=None):
+        async def join():
+            joined.append(tid)
+        return SimpleNamespace(id=tid, me=me, join=join)
+
+    guild = SimpleNamespace(threads=[thread(int(ALERT_ID)), thread(5), thread(int(ALERT_ID) + 0, me=object())])
+    client = Bot(settings, store, qa=True)
+    client._synced = True
+    monkeypatch.setattr(client, 'get_guild', lambda _id: guild)
+    await client.on_ready()
+    assert joined == [int(ALERT_ID)]  # ancrée et pas encore membre
+
+
+async def test_qa_model_init_failure_keeps_slash_commands(store, settings, monkeypatch):
+    from cybernews_agent import bot as B
+
+    started = []
+
+    async def fake_start(self, _token):
+        started.append(self.qa)
+
+    async def fake_close(self):
+        pass
+
+    def no_key(*_a, **_kw):
+        raise ValueError('MISTRAL_API_KEY is required')
+
+    monkeypatch.setattr(B, 'mistral_responses', no_key)
+    monkeypatch.setattr(B.Bot, 'start', fake_start)
+    monkeypatch.setattr(B.Bot, 'close', fake_close)
+    await B.run_bot(settings, store)
+    assert started == [False]
