@@ -12,8 +12,8 @@ from .watcher import watch as watch_loop  # sinon la commande Typer `watch` ci-d
 from .watchlist import compile_rules, match_text, normalize
 
 app = typer.Typer(help='Cybernews CTI watcher (pydantic-ai + Mistral Responses API)')
-watch_app = typer.Typer(help='Boucle de veille (sans sous-commande) ; sous-commandes : whitelist technos')
-app.add_typer(watch_app, name='watch')
+whitelist_app = typer.Typer(help='Whitelist technos (périmètre surveillé)')
+app.add_typer(whitelist_app, name='whitelist')
 
 
 def _configure_logging() -> None:
@@ -40,17 +40,11 @@ def run(feed: str | None = typer.Option(None, help='Only this feed (default: all
     typer.echo(f'{len(reports)} report(s)')
 
 
-@watch_app.callback(invoke_without_command=True)
+@app.command()
 def watch(
-    ctx: typer.Context,
     max_cycles: int | None = typer.Option(None, help='Stop after N cycles (testing); default: loop forever'),
 ) -> None:
-    """Watch loop: poll feeds every POLL_INTERVAL_S and process new items (K8s watcher mode).
-
-    Sans sous-commande = boucle de veille ; `watch add|list|remove|test` = whitelist technos (PR-A).
-    """
-    if ctx.invoked_subcommand is not None:
-        return
+    """Watch loop: poll feeds every POLL_INTERVAL_S and process new items (K8s watcher mode)."""
     _configure_logging()
     settings = load_settings()
     asyncio.run(watch_loop(settings, max_cycles=max_cycles))
@@ -59,8 +53,8 @@ def watch(
 # ---------- PR-A : whitelist technos (local, sans bot) ----------
 
 
-@watch_app.command('add')
-def watch_add(
+@whitelist_app.command('add')
+def whitelist_add(
     pattern: str = typer.Argument(..., help='Techno, ex. Kubernetes ou forti (prefix vendeur)'),
     kind: str = typer.Option('term', help='term (frontières des deux côtés) | prefix (vendeur)'),
     alias: list[str] = typer.Option([], '--alias', help='Alias (répétable), ex. --alias k8s'),
@@ -82,8 +76,8 @@ def watch_add(
         store.close()
 
 
-@watch_app.command('list')
-def watch_list() -> None:
+@whitelist_app.command('list')
+def whitelist_list() -> None:
     """Liste les entrées de la whitelist."""
     store = Store(load_settings().db_path)
     try:
@@ -100,8 +94,8 @@ def watch_list() -> None:
     typer.echo(f'{len(rows)} entrée(s)')
 
 
-@watch_app.command('remove')
-def watch_remove(pattern: str = typer.Argument(..., help='Pattern (ou sa forme normalisée)')) -> None:
+@whitelist_app.command('remove')
+def whitelist_remove(pattern: str = typer.Argument(..., help='Pattern (ou sa forme normalisée)')) -> None:
     """Retire une entrée de la whitelist (par forme normalisée)."""
     store = Store(load_settings().db_path)
     try:
@@ -113,8 +107,8 @@ def watch_remove(pattern: str = typer.Argument(..., help='Pattern (ou sa forme n
         store.close()
 
 
-@watch_app.command('test')
-def watch_test(text: str = typer.Argument(..., help='Texte à tester contre la whitelist')) -> None:
+@whitelist_app.command('test')
+def whitelist_test(text: str = typer.Argument(..., help='Texte à tester contre la whitelist')) -> None:
     """Teste un texte contre la whitelist (mêmes règles que le pipeline)."""
     store = Store(load_settings().db_path)
     try:

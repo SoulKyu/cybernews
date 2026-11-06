@@ -197,7 +197,7 @@ async def test_rate_limit_global_per_minute(store, settings):
 async def test_watch_list_without_table(store, settings):
     store._db.execute('DROP TABLE IF EXISTS tech_whitelist')  # simule un schéma sans la table
     store._db.commit()
-    reply = await handle(ctx(command='watch list'), store, settings)
+    reply = await handle(ctx(command='whitelist list'), store, settings)
     assert 'non activée' in reply.content
 
 
@@ -207,7 +207,7 @@ async def test_watch_list_reads_whitelist_when_present(store, settings):
     )
     store._db.execute("INSERT INTO tech_whitelist (pattern, norm, kind, hits, added_by, added_at) VALUES ('kubernetes', 'kubernetes', 'term', 3, 'u', '2026-11-06')")
     store._db.commit()
-    reply = await handle(ctx(command='watch list'), store, settings)
+    reply = await handle(ctx(command='whitelist list'), store, settings)
     assert 'kubernetes' in reply.content and '3 hit' in reply.content
 
 
@@ -239,11 +239,10 @@ async def test_handler_never_raises_on_broken_store(store, settings, monkeypatch
 # --- client discord.py (aucun socket) ---
 
 
-async def test_commands_registered_with_manage_guild_on_mutations(store, settings):
+async def test_commands_registered(store, settings):
     client = B.Bot(settings, store)
     payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
-    assert set(payload) == {'stats', 'cve', 'feed', 'watch'}
-    assert payload['feed']['default_member_permissions'] == 32  # MANAGE_GUILD
+    assert set(payload) == {'stats', 'cve', 'feed', 'whitelist'}
     assert payload['stats']['default_member_permissions'] is None
     subs = {o['name'] for o in payload['feed']['options']}
     assert subs == {'list', 'pause', 'resume'}
@@ -538,4 +537,92 @@ def test_commands_are_registered_on_the_guild(store, settings):
     """sync(guild=) n'envoie que les commandes de la guilde : sans copie, Discord reçoit une liste vide."""
     client = B.Bot(settings, store)
     names = {c.name for c in client.tree.get_commands(guild=client.guild)}
-    assert names == {'stats', 'cve', 'feed', 'watch'}
+    assert names == {'stats', 'cve', 'feed', 'whitelist'}
+
+
+# --- PR C : /watch add|remove, option public:, /feed list ouvert ---
+
+
+async def test_watch_add_then_remove(store, settings):
+    added = await handle(
+        ctx(command='whitelist add', options={'pattern': 'Kubernetes', 'kind': 'term', 'aliases': 'k8s, kube'}),
+        store, settings,
+    )
+    assert added.status == 'ok', added.content
+    row = store.watchlist_all()[0]
+    assert (row['pattern'], row['kind'], row['source'], row['added_by']) == ('Kubernetes', 'term', 'bot', 'discord:u-1')
+    assert set(row['aliases']) == {'k8s', 'kube'}
+
+    removed = await handle(
+        ctx(command='whitelist remove', options={'pattern': 'kubernetes'}, interaction_id='i-2', user_id='u-2'),
+        store, settings,
+    )
+    assert removed.status == 'ok'
+    assert store.watchlist_all() == []
+
+
+async def test_watch_writes_need_admin_channel_and_manage_guild(store, settings):
+    opts = {'pattern': 'fortios', 'kind': 'term'}
+    wrong_channel = await handle(ctx(command='whitelist add', options=opts, channel_id='999'), store, settings)
+    not_manager = await handle(ctx(command='whitelist remove', options=opts, interaction_id='i-2', is_manager=False),
+                               store, settings)
+    assert wrong_channel.status == not_manager.status == 'denied'
+    assert store.watchlist_all() == []
+
+
+@pytest.mark.parametrize('opts', [
+    {'pattern': 'CVE-2026-1234', 'kind': 'term'},   # identifiant, pas une techno
+    {'pattern': 'ab', 'kind': 'term'},              # trop court après normalisation
+    {'pattern': 'fortios', 'kind': 'regex'},        # pas de regex utilisateur (ReDoS)
+    {'pattern': 'x' * 101, 'kind': 'term'},         # borne de taille
+])
+async def test_watch_add_rejects_bad_input(store, settings, opts):
+    reply = await handle(ctx(command='whitelist add', options=opts), store, settings)
+    assert reply.status == 'bad_request'
+    assert store.watchlist_all() == []
+
+
+async def test_watch_add_duplicate_and_cap(store, settings):
+    settings.whitelist_max_entries = 1
+    first = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    settings.bot_command_cooldown_s = 0
+    dup = await handle(ctx(command='whitelist add', options={'pattern': 'FortiOS'}, interaction_id='i-2'), store, settings)
+    full = await handle(ctx(command='whitelist add', options={'pattern': 'exchange'}, interaction_id='i-3'), store, settings)
+    assert first.status == 'ok'
+    assert dup.status == full.status == 'bad_request'
+    assert 'max' in full.content.lower() or '1' in full.content
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_watch_remove_unknown(store, settings):
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'nope-nope'}), store, settings)
+    assert reply.status == 'bad_request'
+
+
+async def test_serve_public_reply_is_visible_to_the_channel(store, settings, monkeypatch):
+    calls = []
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply('pong')
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
+    assert calls[0][1]['ephemeral'] is False  # la visibilité se décide au defer, pas au followup
+    assert calls[1][2]['ephemeral'] is False
+    assert calls[1][2]['allowed_mentions'].everyone is False
+
+
+def test_command_surface(store, settings):
+    """/feed list ouvert à tous (droits vérifiés par le handler) ; public: seulement en lecture seule."""
+    client = B.Bot(settings, store)
+    payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
+    assert payload['feed']['default_member_permissions'] is None
+    subs = {o['name']: o for o in payload['whitelist']['options']}
+    assert set(subs) == {'list', 'add', 'remove'}
+
+    def has_public(opts):
+        return any(o['name'] == 'public' for o in opts or [])
+
+    assert has_public(payload['cve']['options'])
+    assert has_public(subs['list'].get('options'))
+    assert not has_public(subs['add'].get('options')) and not has_public(subs['remove'].get('options'))

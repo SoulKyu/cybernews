@@ -60,7 +60,7 @@ cybernews-agent bot --unregister         # supprime les commandes de la guilde (
 
 Rapports : `reports/<flux>/<YYYY-MM-DD>-<HHMMSS>.md` + `.json` (inclut les avis des reviewers et le coût en tokens).
 
-## Watchlist (PR-A)
+## Whitelist techno
 
 Périmètre de technos surveillées (`WHITELIST_*`, stocké dans `state.db`, table `tech_whitelist`, schéma v3) :
 
@@ -72,10 +72,10 @@ Périmètre de technos surveillées (`WHITELIST_*`, stocké dans `state.db`, tab
 - Métriques : `cybernews_whitelist_hits_total{tech}`, `cybernews_whitelist_strict_empty_total{feed}`.
 
 ```bash
-cybernews-agent watch add Kubernetes --alias k8s --by ops   # kind: term (défaut) | prefix
-cybernews-agent watch list
-cybernews-agent watch test "RCE in k8s cluster"
-cybernews-agent watch remove kubernetes
+cybernews-agent whitelist add Kubernetes --alias k8s --by ops   # kind: term (défaut) | prefix
+cybernews-agent whitelist list
+cybernews-agent whitelist test "RCE in k8s cluster"
+cybernews-agent whitelist remove kubernetes
 ```
 
 Seed GitOps : `WHITELIST_SEED` (CSV) dans `values.yaml` (bloc `whitelist:`) — complète le store sans jamais supprimer les entrées ajoutées via le bot/CLI ; le wiring ConfigMap arrive avec le bot (PR-B).
@@ -103,16 +103,20 @@ vérification Ed25519). Une panne de la gateway ne tue jamais la veille RSS : le
 redémarre le bot avec un backoff exponentiel, et la liveness reste portée par `/healthz`
 (heartbeat du poll loop).
 
-Commandes (toutes éphémères, `allowed_mentions` désactivé, entrées échappées) :
+Commandes (réponse visible par toi seul par défaut ; `public:True` sur `/cve` et `/whitelist list` pour la
+partager au salon ; `allowed_mentions` désactivé, entrées échappées). Les groupes sont visibles de tous :
+Discord ne sait pas restreindre une sous-commande, les écritures sont donc vérifiées par le bot.
 
 | Commande | Rôle | Droits |
 |---|---|---|
 | `/stats` | runs 24 h, tokens, santé des flux, whitelist, taille de la base | tous |
-| `/cve <id>` | KEV + EPSS + rapports passés, avec l'âge des données | tous |
+| `/cve <id> [public]` | KEV + EPSS + rapports passés, avec l'âge des données | tous |
 | `/feed list` | flux de `feeds.yaml` + état (ok / backoff / pause) | tous |
 | `/feed pause <name> <duration>` | pause humaine (`paused_until`, distincte du backoff auto) | MANAGE_GUILD + salon admin |
 | `/feed resume <name>` | lève la pause | MANAGE_GUILD + salon admin |
-| `/watch list` | whitelist techno (lecture seule ; « non activée » si la table n'existe pas) | tous |
+| `/whitelist list [public]` | whitelist techno (« non activée » si la table n'existe pas) | tous |
+| `/whitelist add <pattern> [kind] [aliases]` | ajoute une techno (mêmes règles que la CLI, cap `WHITELIST_MAX_ENTRIES`) | MANAGE_GUILD + salon admin |
+| `/whitelist remove <pattern>` | retire une techno | MANAGE_GUILD + salon admin |
 
 ### Mise en place
 

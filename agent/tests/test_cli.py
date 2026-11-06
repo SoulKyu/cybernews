@@ -69,31 +69,31 @@ def test_cli_watch_subcommands(tmp_path, monkeypatch):
     monkeypatch.setenv('DATA_DIR', str(tmp_path))
     runner = CliRunner()
     # add
-    r = runner.invoke(app, ['watch', 'add', 'Kubernetes', '--alias', 'k8s', '--by', 'ops'])
+    r = runner.invoke(app, ['whitelist', 'add', 'Kubernetes', '--alias', 'k8s', '--by', 'ops'])
     assert r.exit_code == 0, r.output
     # add ambigu → warning mais ajouté
-    r = runner.invoke(app, ['watch', 'add', 'Java'])
+    r = runner.invoke(app, ['whitelist', 'add', 'Java'])
     assert r.exit_code == 0 and 'ambigu' in r.output
     # add trop court → refusé
-    r = runner.invoke(app, ['watch', 'add', 'go'])
+    r = runner.invoke(app, ['whitelist', 'add', 'go'])
     assert r.exit_code != 0
     # doublon
-    r = runner.invoke(app, ['watch', 'add', 'kubernetes'])
+    r = runner.invoke(app, ['whitelist', 'add', 'kubernetes'])
     assert r.exit_code != 0 or 'déjà' in r.output
     # list
-    r = runner.invoke(app, ['watch', 'list'])
+    r = runner.invoke(app, ['whitelist', 'list'])
     assert r.exit_code == 0, r.output
     assert 'Kubernetes' in r.output and 'k8s' in r.output and 'Java' in r.output
     assert '  go ' not in r.output
     # test
-    r = runner.invoke(app, ['watch', 'test', 'Critical RCE in k8s cluster'])
+    r = runner.invoke(app, ['whitelist', 'test', 'Critical RCE in k8s cluster'])
     assert r.exit_code == 0 and 'Kubernetes' in r.output
-    r = runner.invoke(app, ['watch', 'test', 'nothing relevant here'])
+    r = runner.invoke(app, ['whitelist', 'test', 'nothing relevant here'])
     assert r.exit_code == 0 and 'aucun' in r.output.lower()
     # remove
-    r = runner.invoke(app, ['watch', 'remove', 'kubernetes'])
+    r = runner.invoke(app, ['whitelist', 'remove', 'kubernetes'])
     assert r.exit_code == 0, r.output
-    r = runner.invoke(app, ['watch', 'list'])
+    r = runner.invoke(app, ['whitelist', 'list'])
     assert 'Kubernetes' not in r.output and 'Java' in r.output
-    r = runner.invoke(app, ['watch', 'remove', 'kubernetes'])
+    r = runner.invoke(app, ['whitelist', 'remove', 'kubernetes'])
     assert r.exit_code != 0  # déjà supprimé
