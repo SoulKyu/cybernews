@@ -59,9 +59,9 @@ def test_watch_command_calls_the_loop(monkeypatch):
     assert calls == {'max_cycles': 1}
 
 
-# ---------- PR-A: CLI watch add|list|remove|test (local, sans bot) ----------
+# ---------- CLI whitelist add|list|remove|test (local, sans bot) ----------
 
-def test_cli_watch_subcommands(tmp_path, monkeypatch):
+def test_cli_whitelist_subcommands(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     from cybernews_agent.cli import app

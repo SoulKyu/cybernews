@@ -404,7 +404,7 @@ def _interaction(calls, store, settings, guild_id=GUILD):
 
     return SimpleNamespace(
         id=1234, guild_id=guild_id, channel_id=ADMIN_CHANNEL,
-        user=SimpleNamespace(id='u-1', roles=(), guild_permissions=SimpleNamespace(manage_guild=True)),
+        user=SimpleNamespace(id='u-1'), permissions=SimpleNamespace(manage_guild=True),
         client=SimpleNamespace(settings=settings, store=store),
         response=_FakeResponse(calls), followup=_FakeFollowup(calls),
     )
@@ -543,7 +543,7 @@ def test_commands_are_registered_on_the_guild(store, settings):
 # --- PR C : /watch add|remove, option public:, /feed list ouvert ---
 
 
-async def test_watch_add_then_remove(store, settings):
+async def test_whitelist_add_then_remove(store, settings):
     added = await handle(
         ctx(command='whitelist add', options={'pattern': 'Kubernetes', 'kind': 'term', 'aliases': 'k8s, kube'}),
         store, settings,
@@ -561,7 +561,7 @@ async def test_watch_add_then_remove(store, settings):
     assert store.watchlist_all() == []
 
 
-async def test_watch_writes_need_admin_channel_and_manage_guild(store, settings):
+async def test_whitelist_writes_need_admin_channel_and_manage_guild(store, settings):
     opts = {'pattern': 'fortios', 'kind': 'term'}
     wrong_channel = await handle(ctx(command='whitelist add', options=opts, channel_id='999'), store, settings)
     not_manager = await handle(ctx(command='whitelist remove', options=opts, interaction_id='i-2', is_manager=False),
@@ -575,26 +575,35 @@ async def test_watch_writes_need_admin_channel_and_manage_guild(store, settings)
     {'pattern': 'ab', 'kind': 'term'},              # trop court après normalisation
     {'pattern': 'fortios', 'kind': 'regex'},        # pas de regex utilisateur (ReDoS)
     {'pattern': 'x' * 101, 'kind': 'term'},         # borne de taille
+    {'pattern': 'fortios', 'aliases': ','.join(f'alias{i}' for i in range(11))},  # 10 alias max
 ])
-async def test_watch_add_rejects_bad_input(store, settings, opts):
+async def test_whitelist_add_rejects_bad_input(store, settings, opts):
     reply = await handle(ctx(command='whitelist add', options=opts), store, settings)
     assert reply.status == 'bad_request'
     assert store.watchlist_all() == []
 
 
-async def test_watch_add_duplicate_and_cap(store, settings):
-    settings.whitelist_max_entries = 1
+async def test_whitelist_add_duplicate(store, settings):
     first = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
     settings.bot_command_cooldown_s = 0
     dup = await handle(ctx(command='whitelist add', options={'pattern': 'FortiOS'}, interaction_id='i-2'), store, settings)
-    full = await handle(ctx(command='whitelist add', options={'pattern': 'exchange'}, interaction_id='i-3'), store, settings)
     assert first.status == 'ok'
-    assert dup.status == full.status == 'bad_request'
-    assert 'max' in full.content.lower() or '1' in full.content
+    assert dup.status == 'bad_request' and 'déjà dans la whitelist' in dup.content
     assert len(store.watchlist_all()) == 1
 
 
-async def test_watch_remove_unknown(store, settings):
+async def test_whitelist_add_cap(store, settings):
+    settings.whitelist_max_entries = 1
+    settings.bot_command_cooldown_s = 0
+    await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    full = await handle(ctx(command='whitelist add', options={'pattern': 'exchange'}, interaction_id='i-2'), store, settings)
+    again = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}, interaction_id='i-3'), store, settings)
+    assert full.status == 'bad_request' and 'Whitelist pleine' in full.content
+    assert 'déjà dans la whitelist' in again.content  # le doublon est signalé comme tel, même à pleine capacité
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_remove_unknown(store, settings):
     reply = await handle(ctx(command='whitelist remove', options={'pattern': 'nope-nope'}), store, settings)
     assert reply.status == 'bad_request'
 
@@ -626,3 +635,74 @@ def test_command_surface(store, settings):
     assert has_public(payload['cve']['options'])
     assert has_public(subs['list'].get('options'))
     assert not has_public(subs['add'].get('options')) and not has_public(subs['remove'].get('options'))
+
+
+def _real_interaction(permissions: str, user_id: str = '7'):
+    """Vrai discord.Interaction construit depuis un payload gateway, avec intents=0 comme en prod."""
+    import discord
+
+    client = discord.Client(intents=discord.Intents.none())
+    st = client._connection
+    st.user = discord.ClientUser(state=st, data={'id': '222', 'username': 'bot', 'discriminator': '0', 'avatar': None})
+    return discord.Interaction(state=st, data={
+        'id': '111', 'application_id': '222', 'type': 2, 'token': 't', 'version': 1,
+        'attachment_size_limit': 8388608, 'guild_id': GUILD, 'channel_id': ADMIN_CHANNEL,
+        'locale': 'fr', 'guild_locale': 'fr', 'guild': {'id': GUILD, 'locale': 'fr', 'features': []},
+        'app_permissions': '0', 'data': {'id': '333', 'name': 'whitelist', 'type': 1},
+        'member': {
+            'user': {'id': user_id, 'username': 'u', 'discriminator': '0', 'global_name': None, 'avatar': None},
+            'roles': ['9'], 'permissions': permissions, 'joined_at': '2026-01-01T00:00:00+00:00',
+            'deaf': False, 'mute': False, 'flags': 0,
+        },
+    })
+
+
+def test_manage_guild_comes_from_the_interaction_payload():
+    """Sans intent GUILDS, les rôles ne sont jamais en cache : guild_permissions est toujours vide.
+    Seules les permissions calculées par Discord dans le payload font foi."""
+    admin = B.context_from_interaction(_real_interaction('32'), 'whitelist add', {})
+    member = B.context_from_interaction(_real_interaction('2048'), 'whitelist add', {})  # SEND_MESSAGES seul
+    assert admin.is_manager is True
+    assert member.is_manager is False
+
+
+async def test_whitelist_remove_refuses_gitops_seed(store, settings):
+    store.watchlist_add('fortios', source='values')
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'fortios'}), store, settings)
+    assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_remove_reports_every_deleted_kind(store, settings):
+    store.watchlist_add('forti', kind='term', source='bot')
+    store.watchlist_add('forti', kind='prefix', source='bot')
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), store, settings)
+    assert reply.status == 'ok' and 'term' in reply.content and 'prefix' in reply.content
+    assert store.watchlist_all() == []
+
+
+async def test_whitelist_add_refused_when_whitelist_disabled(store, settings):
+    settings.whitelist_enabled = False
+    reply = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    assert reply.status == 'bad_request' and 'WHITELIST_ENABLED' in reply.content
+    assert store.watchlist_all() == []
+
+
+@pytest.mark.parametrize('command', ['whitelist add', 'whitelist remove'])
+async def test_whitelist_writes_without_table(store, settings, command):
+    store._db.execute('DROP TABLE tech_whitelist')
+    store._db.commit()
+    reply = await handle(ctx(command=command, options={'pattern': 'fortios'}), store, settings)
+    assert reply.status == 'bad_request' and 'non activée' in reply.content
+
+
+async def test_whitelist_add_drops_short_aliases_before_storing(store, settings):
+    await handle(ctx(command='whitelist add', options={'pattern': 'kubernetes', 'aliases': 'k8s,k'}), store, settings)
+    assert store.watchlist_all()[0]['aliases'] == ['k8s']
+
+
+async def test_public_flag_is_audited(store, settings, monkeypatch):
+    calls = []
+    await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
+    opts = json.loads(store._db.execute('SELECT options FROM bot_commands').fetchone()[0])
+    assert opts == {'id': 'CVE-2026-1', 'public': 'True'}

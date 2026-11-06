@@ -21,13 +21,14 @@ from .config import Settings, load_feeds
 from .discord import CONTENT_MAX, _truncate
 from .report import md_escape
 from .store import Store
-from .watchlist import compile_rules, normalize
+from .watchlist import MIN_LEN, compile_rules, normalize
 
 log = logging.getLogger('cybernews.bot')
 
 # exigent canal admin + MANAGE_GUILD (vérifiés ici : Discord ne sait pas restreindre une sous-commande)
 MUTATING = frozenset({'feed pause', 'feed resume', 'whitelist add', 'whitelist remove'})
 MAX_PATTERN_LEN = 100
+MAX_ALIASES = 10
 PUBLIC_HELP = 'Afficher la réponse à tout le salon (défaut : visible par toi seul)'
 MAX_PAUSE_S = 30 * 86400
 _DURATION_RE = re.compile(r'^(\d{1,3})\s*([mhd])$', re.IGNORECASE)
@@ -43,7 +44,6 @@ class CmdContext:
     guild_id: str | None = None
     channel_id: str | None = None
     user_id: str = ''
-    user_roles: tuple[str, ...] = ()
     is_manager: bool = False  # interaction.user.guild_permissions.manage_guild, vérifié par Discord
 
 
@@ -176,8 +176,9 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             return _whitelist_list(store)
         case 'whitelist add':
             o = ctx.options
-            return _whitelist_add(store, settings, o.get('pattern', ''), o.get('kind') or 'term',
-                              o.get('aliases', ''), ctx.user_id)
+            return _whitelist_add(
+                store, settings, o.get('pattern', ''), o.get('kind') or 'term', o.get('aliases', ''), ctx.user_id
+            )
         case 'whitelist remove':
             return _whitelist_remove(store, ctx.options.get('pattern', ''))
     return CmdReply('Commande inconnue.', status='unknown')
@@ -326,33 +327,50 @@ def _whitelist_list(store: Store) -> CmdReply:
 
 def _whitelist_add(store: Store, settings: Settings, pattern: str, kind: str, aliases: str, user_id: str) -> CmdReply:
     """Mêmes règles que la CLI (compile_rules) : pas de regex, pas d'identifiant CVE, 3 car. min, cap."""
+    if not settings.whitelist_enabled:
+        return CmdReply('Whitelist désactivée (`WHITELIST_ENABLED=false`).', status='bad_request')
     pattern = pattern.strip()
     alias_list = [a.strip() for a in aliases.split(',') if a.strip()]
     if kind not in ('term', 'prefix'):
         return CmdReply('Type attendu : `term` ou `prefix`.', status='bad_request')
     if not pattern or len(pattern) > MAX_PATTERN_LEN or any(len(a) > MAX_PATTERN_LEN for a in alias_list):
         return CmdReply(f'Pattern requis, {MAX_PATTERN_LEN} caractères max.', status='bad_request')
-    count = store.whitelist_count()
-    if count is None:
+    if len(alias_list) > MAX_ALIASES:
+        return CmdReply(f'{MAX_ALIASES} alias max.', status='bad_request')
+    rows = store.whitelist_rows()
+    if rows is None:
         return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).', status='bad_request')
-    if count >= settings.whitelist_max_entries:
-        return CmdReply(f'Whitelist pleine ({settings.whitelist_max_entries} entrées max).', status='bad_request')
     rules, warnings = compile_rules([{'pattern': pattern, 'kind': kind, 'aliases': alias_list}], max_entries=1)
     if not rules:
         return CmdReply('Refusé : ' + md_escape('; '.join(warnings) or 'pattern inutilisable'), status='bad_request')
-    if not store.watchlist_add(pattern, kind=kind, aliases=alias_list, added_by=f'discord:{user_id}', source='bot'):
+    if any(r['norm'] == rules[0].norm and r['kind'] == kind for r in rows):
         return CmdReply(f'`{md_escape(pattern)}` est déjà dans la whitelist.', status='bad_request')
+    if len(rows) >= settings.whitelist_max_entries:
+        return CmdReply(f'Whitelist pleine ({settings.whitelist_max_entries} entrées max).', status='bad_request')
+    kept = [a for a in alias_list if len(normalize(a)) >= MIN_LEN]  # même filtre que compile_rules
+    if not store.watchlist_add(pattern, kind=kind, aliases=kept, added_by=f'discord:{user_id}', source='bot'):
+        return CmdReply(f'`{md_escape(pattern)}` est déjà dans la whitelist.', status='bad_request')  # course
     lines = [f'🎯 ajouté : `{md_escape(pattern)}` ({kind})']
     lines += [f'⚠️ {md_escape(w)}' for w in warnings]
     return CmdReply('\n'.join(lines))
 
 
 def _whitelist_remove(store: Store, pattern: str) -> CmdReply:
-    if store.whitelist_count() is None:
+    rows = store.whitelist_rows()
+    if rows is None:
         return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).', status='bad_request')
-    if not store.watchlist_remove(normalize(pattern.strip()[:MAX_PATTERN_LEN])):
-        return CmdReply(f'`{md_escape(pattern[:MAX_PATTERN_LEN])}` introuvable dans la whitelist.', status='bad_request')
-    return CmdReply(f'🗑️ retiré : `{md_escape(pattern[:MAX_PATTERN_LEN])}`')
+    shown = md_escape(pattern.strip()[:MAX_PATTERN_LEN])
+    norm = normalize(pattern.strip()[:MAX_PATTERN_LEN])
+    matched = [r for r in rows if r['norm'] == norm]
+    if not matched:
+        return CmdReply(f'`{shown}` introuvable dans la whitelist.', status='bad_request')
+    # le seed est ré-appliqué à chaque cycle : le retirer ici serait annulé quelques minutes plus tard
+    if any(r['source'] == 'values' for r in matched):
+        return CmdReply(f'`{shown}` vient de `WHITELIST_SEED` (GitOps) : retire-le des values puis redéploie.',
+                        status='bad_request')
+    store.watchlist_remove(norm)
+    kinds = ', '.join(sorted(str(r['kind']) for r in matched))
+    return CmdReply(f'🗑️ retiré : `{shown}` ({kinds})')
 
 
 # --- client discord.py -----------------------------------------------------
@@ -427,7 +445,7 @@ def _register(tree: app_commands.CommandTree) -> None:
     @app_commands.choices(kind=[app_commands.Choice(name=k, value=k) for k in ('term', 'prefix')])
     async def whitelist_add(
         interaction: discord.Interaction, pattern: app_commands.Range[str, 1, MAX_PATTERN_LEN],
-        kind: str = 'term', aliases: str = '',
+        kind: str = 'term', aliases: app_commands.Range[str, 0, 400] = '',
     ) -> None:
         await _serve(interaction, 'whitelist add', {'pattern': pattern, 'kind': kind, 'aliases': aliases})
 
@@ -443,7 +461,6 @@ def _register(tree: app_commands.CommandTree) -> None:
 
 def context_from_interaction(interaction: discord.Interaction, command: str, options: dict) -> CmdContext:
     user = interaction.user
-    perms = getattr(user, 'guild_permissions', None)
     return CmdContext(
         command=command,
         options={k: str(v) for k, v in options.items()},
@@ -451,8 +468,8 @@ def context_from_interaction(interaction: discord.Interaction, command: str, opt
         guild_id=str(interaction.guild_id) if interaction.guild_id else None,
         channel_id=str(interaction.channel_id) if interaction.channel_id else None,
         user_id=str(user.id),
-        user_roles=tuple(str(r.id) for r in getattr(user, 'roles', ()) or ()),
-        is_manager=bool(getattr(perms, 'manage_guild', False)),
+        # permissions calculées par Discord (payload) : sans intent GUILDS, user.guild_permissions est toujours vide
+        is_manager=bool(interaction.guild_id and interaction.permissions.manage_guild),
     )
 
 
@@ -461,7 +478,10 @@ async def _serve(
 ) -> None:
     settings: Settings = interaction.client.settings
     store: Store = interaction.client.store
-    ctx = context_from_interaction(interaction, command, options or {})
+    options = dict(options or {})
+    if public:
+        options['public'] = True  # audité : la réponse a été diffusée au salon
+    ctx = context_from_interaction(interaction, command, options)
     # defer AVANT le handler : il touche SQLite, donc il peut dépasser la fenêtre de 3 s de Discord.
     try:
         await interaction.response.defer(ephemeral=not public, thinking=True)

@@ -36,7 +36,7 @@ agent/
 │   ├── bot.py                # bot gateway : slash commands, guards, audit
 │   ├── pipeline.py           # run_once / process_feed
 │   ├── watcher.py            # boucle de poll
-│   └── cli.py                # cybernews-agent run|watch|canary|bot
+│   └── cli.py                # cybernews-agent run|watch|whitelist|canary|bot
 └── tests/
 ```
 

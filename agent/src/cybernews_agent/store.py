@@ -429,9 +429,9 @@ class Store:
         if not self.table_exists('tech_whitelist'):
             return None
         rows = self._db.execute(
-            'SELECT pattern, kind, hits FROM tech_whitelist ORDER BY pattern'
+            'SELECT pattern, kind, hits, norm, source FROM tech_whitelist ORDER BY pattern'
         ).fetchall()
-        return [{'pattern': r[0], 'kind': r[1], 'hits': r[2]} for r in rows]
+        return [{'pattern': r[0], 'kind': r[1], 'hits': r[2], 'norm': r[3], 'source': r[4]} for r in rows]
 
     def close(self) -> None:
         self._db.close()
