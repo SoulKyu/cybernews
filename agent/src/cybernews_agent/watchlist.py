@@ -52,7 +52,11 @@ class CompiledRule:
         return self._re
 
 
-_CVE_LIKE_RE = re.compile(r'^[A-Z]{2,10}-\d', re.IGNORECASE)
+# Allowlist de formats d'avis réels (et non "MOT-chiffre" générique, qui rejetait RHEL-9, SHA-256, ISO-27001)
+_CVE_LIKE_RE = re.compile(
+    r'^(CVE-\d{4}-\d|GHSA(-[a-z0-9]{4}){3}|CNVD-\d{4}-|JVNDB-\d{4}-|RHSA-\d{4}:|DSA-\d{3,}|USN-\d+-\d+|MS\d{2}-\d{3})',
+    re.IGNORECASE,
+)
 
 
 def compile_rules(rows: Iterable[dict], max_entries: int = DEFAULT_MAX_ENTRIES) -> tuple[list[CompiledRule], list[str]]:

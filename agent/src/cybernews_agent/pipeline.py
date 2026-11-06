@@ -194,17 +194,19 @@ async def process_feed(
         kev = store.kev_all()
         enrich_report(report, kev, epss_map)
     # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
-    if rules:
-        pattern_to_id = {r.pattern: r.id for r in rules}
-        matched_ids: set[int] = set()
-        for v in report.vulnerabilities:
-            tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules)
-            v.watch_tags = tags
-            for t in tags:
-                M.WHITELIST_HITS.labels(t).inc()
-                if pattern_to_id.get(t) is not None:
-                    matched_ids.add(pattern_to_id[t])
-        report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
+    # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
+    # halluciné ne doit jamais survivre — whitelist vide/désactivée ⇒ sortie identique à l'octet près.
+    pattern_to_id = {r.pattern: r.id for r in rules}
+    matched_ids: set[int] = set()
+    for v in report.vulnerabilities:
+        tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules) if rules else []
+        v.watch_tags = tags
+        for t in tags:
+            M.WHITELIST_HITS.labels(t[:40]).inc()  # label borné (texte opérateur)
+            if pattern_to_id.get(t) is not None:
+                matched_ids.add(pattern_to_id[t])
+    report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
+    if matched_ids:
         store.watchlist_bump(matched_ids)
     for it in report.items:
         cves = extract_cves(it.title, it.summary)

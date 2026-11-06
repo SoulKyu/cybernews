@@ -100,14 +100,14 @@ class Store:
             self._db.execute('DROP TABLE report_items')
             self._db.executescript(_SCHEMA)
             self._db.commit()
-        # migrations versionnées (meta.schema_version) ; v3 = whitelist technos + paused_until
-        version = int(self.get_meta('schema_version') or 1)
-        if version < 3 or True:  # v3 idempotent: exécuté à chaque ouverture, gated par IF NOT EXISTS / PRAGMA
-            self._db.executescript(_SCHEMA_V3)
-            fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
-            if 'paused_until' not in fs_cols:
-                self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
-            self._db.commit()
+        # v3 (whitelist technos + paused_until) : idempotent à chaque ouverture, gated par existence
+        # (IF NOT EXISTS / PRAGMA) et non par numéro de version — indépendant de l'ordre de merge avec PR-B
+        self._db.executescript(_SCHEMA_V3)
+        fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
+        if 'paused_until' not in fs_cols:
+            self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
+        self._db.commit()
+        if int(self.get_meta('schema_version') or 1) < 3:
             self.set_meta('schema_version', '3')
 
     def is_seen(self, feed: str, item_hash: str) -> bool:

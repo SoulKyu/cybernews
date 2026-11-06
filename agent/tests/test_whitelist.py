@@ -422,3 +422,54 @@ async def test_pipeline_strict_keeps_matches_below_threshold(tmp_path):
     report = reports[0][0]
     assert not any(d.title == 'Second item' for d in report.digest)  # match → analysé, pas digest
     assert any(d.title == 'CVE-2026-9999 announced' for d in report.digest)  # hors périmètre → digest
+
+
+# --- review Opus : M1 (tags hallucinés), M3 (identifiants d'avis), M9b (anti-ReDoS) ---
+
+
+@respx.mock
+async def test_pipeline_hallucinated_watch_tags_dropped_when_whitelist_empty(tmp_path):
+    """M1 : watch_tags est dans le schéma de sortie du LLM ; whitelist vide ⇒ aucun tag ne survit."""
+    import httpx as _hx
+
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import render_markdown
+
+    respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
+    vulns = [{'identifier': 'CVE-2026-1', 'severity': 'high', 'affected': ['kube-api'],
+              'description': 'RCE dans Kubernetes', 'watch_tags': ['Kubernetes']}]  # halluciné par le LLM
+    models = wl_models(vulns)
+    models['analyst'].custom_output_args['watch_tags'] = ['Kubernetes']
+    reports = await run_once(settings, models=models)
+    report, _ = reports[0]
+    assert report.watch_tags == []
+    assert report.vulnerabilities[0].watch_tags == []
+    assert '🎯' not in '\n'.join(build_text_messages(report))
+    assert 'Périmètre surveillé' not in render_markdown(report)
+
+
+def test_compile_rules_rejects_advisory_ids():
+    for raw in ['CVE-2026-1234', 'GHSA-abcd-efgh-ijkl', 'RHSA-2024:1234', 'MS17-010', 'USN-1234-1']:
+        rules, warnings = compile_rules([row(raw)])
+        assert rules == [], raw
+        assert any('identifiant' in w for w in warnings), raw
+
+
+def test_compile_rules_accepts_tech_names_with_dash_and_digits():
+    """M3 : l'ancien filtre ^[A-Z]{2,10}-\\d rejetait des technos légitimes."""
+    for raw in ['RHEL-9', 'SHA-256', 'ISO-27001', 'AES-256', 'Log4j-2']:
+        rules, warnings = compile_rules([row(raw)])
+        assert not any('identifiant' in w for w in warnings), raw
+
+
+def test_compile_rules_regex_metachars_are_inert():
+    """M9b : aucun métacaractère utilisateur n'atteint re.compile (ReDoS impossible par construction)."""
+    import time
+
+    rules, _ = compile_rules([row('(a+)+$'), row('.*'), row('aaa|bbb'), row('[evil]{1,99}')])
+    for r in rules:
+        assert all(c in 'abcdefghijklmnopqrstuvwxyz0123456789 ' for c in r.norm), r.norm
+    t0 = time.perf_counter()
+    match_text('a' * 50_000 + '!', rules)
+    assert time.perf_counter() - t0 < 0.5
