@@ -417,17 +417,20 @@ def _webhook_url(webhook_url: str, *, with_components: bool) -> str:
 
 @dataclass(frozen=True)
 class DeliveryResult:
-    """Résultat de livraison. `__bool__` garde le pipeline (`all(results)`, `and ok`) intact."""
+    """Résultat de livraison. `__bool__` garde le pipeline (`all(results)`, `and ok`) intact.
+
+    `message_ids` : ids des messages Discord créés (wait=true), un par chunk en format texte — un thread
+    peut être ouvert sur n'importe lequel (Q&A thread P1). Égalité/hash générés par la dataclass.
+    """
     ok: bool
-    message_id: str | None = None  # id du message Discord (wait=true) — débloque le Q&A thread (P1)
+    message_ids: tuple[str, ...] = ()
+
+    @property
+    def message_id(self) -> str | None:
+        return self.message_ids[0] if self.message_ids else None
 
     def __bool__(self) -> bool:
         return self.ok
-
-    def __eq__(self, other: object) -> bool:
-        if isinstance(other, bool):
-            return self.ok == other
-        return super().__eq__(other)
 
 
 def _message_id(resp: httpx.Response) -> str | None:
@@ -459,7 +462,8 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             await asyncio.sleep(2 ** (attempt - 1))
             continue
         if resp.status_code in (200, 204):
-            return DeliveryResult(True, _message_id(resp))
+            mid = _message_id(resp)
+            return DeliveryResult(True, (mid,) if mid else ())
         if resp.status_code == 429:
             rate_limit_hits += 1
             if rate_limit_hits > MAX_RATE_LIMIT_HITS:
@@ -506,7 +510,8 @@ async def notify_reports(
                         )
                     )
                     await asyncio.sleep(0.3)  # étale les messages d'un même rapport (évite le 429)
-                results.append(all(oks))  # un rapport = OK seulement si tous ses messages sont livrés
+                # un rapport = OK seulement si tous ses messages sont livrés ; on garde tous les ids (H1)
+                results.append(DeliveryResult(all(oks), tuple(m for o in oks for m in o.message_ids)))
             else:
                 payload: dict = {
                     'embeds': [build_report_embed(report)],
@@ -556,7 +561,7 @@ async def notify_canary(webhook_url: str, *, client: httpx.AsyncClient) -> Deliv
             ],
             'allowed_mentions': {'parse': []},
         }
-        return bool(await _post_with_retry(webhook_url, client=client, payload=payload))
+        return await _post_with_retry(webhook_url, client=client, payload=payload)
     except Exception:
         log.exception('notify_canary failed')
         return DeliveryResult(False)

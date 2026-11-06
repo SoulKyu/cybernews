@@ -336,7 +336,7 @@ async def test_notify_canary_returns_false_on_failure():
     respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
     async with httpx.AsyncClient() as client:
         ok = await notify_canary(WEBHOOK, client=client)
-    assert ok is False
+    assert bool(ok) is False
 
 
 @respx.mock
@@ -346,7 +346,7 @@ async def test_notify_canary_returns_true_on_success():
     respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
         ok = await notify_canary(WEBHOOK, client=client)
-    assert ok is True
+    assert bool(ok) is True
 
 
 @respx.mock
@@ -525,7 +525,7 @@ async def test_notify_reports_text_mode_sends_content_no_embeds():
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
         results = await notify_reports(WEBHOOK, [make_vuln_report()], client=client, fmt='text')
-    assert results == [True]
+    assert [bool(r) for r in results] == [True]
     body = json.loads(route.calls.last.request.content)
     assert 'content' in body and 'embeds' not in body
     assert body['allowed_mentions'] == {'parse': []}
@@ -538,7 +538,7 @@ async def test_notify_reports_embed_mode_still_works():
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
         results = await notify_reports(WEBHOOK, [make_vuln_report()], client=client, fmt='embed')
-    assert results == [True]
+    assert [bool(r) for r in results] == [True]
     body = json.loads(route.calls.last.request.content)
     assert body['embeds'] and 'content' not in body
 
@@ -552,7 +552,7 @@ async def test_notify_reports_text_partial_failure_marks_report_failed():
     r.vulnerabilities = [V(identifier=f'CVE-2026-{9000+i}', severity='critical', description='x' * 600) for i in range(25)]
     async with httpx.AsyncClient() as client:
         results = await notify_reports(WEBHOOK, [r], client=client, fmt='text')
-    assert results == [False]  # un message en échec → le rapport est KO → pas mark_seen
+    assert [bool(r) for r in results] == [False]  # un message en échec → le rapport est KO → pas mark_seen
 
 
 def test_text_format_delta_tag_only_when_in_changes():
@@ -776,3 +776,40 @@ async def test_notify_reports_returns_truthy_results_and_keeps_all_semantics():
     assert len(results) == 2
     assert all(results)  # __bool__ → pipeline inchangé
     assert [r.message_id for r in results] == ['9', '9']
+
+
+
+# --- review Opus : H1 (message_ids en format texte), M2 (égalité DeliveryResult) ---
+
+
+@respx.mock
+async def test_notify_reports_text_captures_all_message_ids(monkeypatch):
+    """H1 : en format texte (le défaut), chaque chunk livré garde son id Discord (Q&A thread P1)."""
+    import cybernews_agent.discord as d
+    from cybernews_agent.report import Vulnerability as V
+
+    monkeypatch.setattr(d.asyncio, 'sleep', _no_sleep)
+    ids = iter(['111', '222', '333', '444', '555', '666'])
+    respx.post(WEBHOOK).mock(side_effect=lambda req: httpx.Response(200, json={'id': next(ids)}))
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(60)]
+    n_msgs = len(d.build_text_messages(r))
+    async with httpx.AsyncClient() as client:
+        results = await d.notify_reports(WEBHOOK, [r], client=client, fmt='text')
+    assert len(results) == 1 and bool(results[0]) is True
+    assert results[0].message_ids == tuple(['111', '222', '333', '444', '555', '666'][:n_msgs])
+    assert results[0].message_id == '111'
+
+
+async def _no_sleep(_s):
+    return None
+
+
+def test_delivery_result_equality_and_hash():
+    """M2 : l'égalité/hash viennent de la dataclass (l'ancien __eq__ cassait a == b et le contrat hash/eq)."""
+    from cybernews_agent.discord import DeliveryResult
+
+    a, b = DeliveryResult(True, ('1',)), DeliveryResult(True, ('1',))
+    assert a == b and hash(a) == hash(b) and a in [b]
+    assert DeliveryResult(True, ('1',)) != DeliveryResult(True, ('2',))
+    assert all([a, b]) and not DeliveryResult(False)  # sémantique booléenne du pipeline inchangée
