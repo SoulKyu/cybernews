@@ -125,3 +125,92 @@ def test_match_200_rules_40_items():
     hits = [match_text(t, rules) for t in texts]
     assert sum(1 for h in hits if h) == 40  # chaque texte matche (39 produits + k8s)
     assert hits[-1] == ['kubernetes']
+
+
+# ---------- store v3 : tech_whitelist + paused_until + versioned migration ----------
+
+import json
+import sqlite3
+from datetime import datetime
+
+from cybernews_agent.store import Store
+
+
+def _make_v2_db(path):
+    """Fixture db au schéma v2 : tables v2 + meta.schema_version=2, SANS tech_whitelist/paused_until."""
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE seen_items (feed TEXT NOT NULL, item_hash TEXT NOT NULL, first_seen TEXT NOT NULL,"
+        " PRIMARY KEY (feed, item_hash));"
+        "CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, feed TEXT NOT NULL, date TEXT NOT NULL,"
+        " md_path TEXT NOT NULL, json_path TEXT NOT NULL, reviews TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);"
+        "CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ok INTEGER NOT NULL,"
+        " error TEXT, tokens INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE kev_cache (cve TEXT PRIMARY KEY, data TEXT NOT NULL, fetched_at TEXT NOT NULL);"
+        "CREATE TABLE epss_cache (cve TEXT PRIMARY KEY, score REAL NOT NULL, fetched_at TEXT NOT NULL);"
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "CREATE TABLE feed_state (feed TEXT PRIMARY KEY, etag TEXT, last_modified TEXT, last_success TEXT,"
+        " consecutive_failures INTEGER NOT NULL DEFAULT 0, disabled_until TEXT);"
+        "CREATE TABLE report_items (report_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,"
+        " title TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'unknown',"
+        " exploited_in_wild INTEGER NOT NULL DEFAULT 0, score REAL NOT NULL DEFAULT 0,"
+        " PRIMARY KEY (report_id, kind, key));"
+        "INSERT INTO meta (key, value) VALUES ('schema_version', '2');"
+        "INSERT INTO feed_state (feed, etag) VALUES ('old-feed', 'e1');"
+    )
+    con.commit()
+    con.close()
+
+
+def test_store_migrates_v2_to_v3(tmp_path):
+    db = tmp_path / 'v2.db'
+    _make_v2_db(db)
+    store = Store(db)
+    cols = [r[1] for r in store._db.execute('PRAGMA table_info(feed_state)').fetchall()]
+    assert 'paused_until' in cols
+    tables = {r[0] for r in store._db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    assert 'tech_whitelist' in tables
+    assert store.get_meta('schema_version') == '3'
+    # données existantes intactes
+    assert store.feed_state('old-feed')['etag'] == 'e1'
+    # idempotent : réouverture ne re-migre pas
+    store.close()
+    store2 = Store(db)
+    assert store2.get_meta('schema_version') == '3'
+    store2.close()
+
+
+def test_store_fresh_db_is_v3(tmp_path):
+    store = Store(tmp_path / 'fresh.db')
+    assert store.get_meta('schema_version') == '3'
+    store.close()
+
+
+def test_store_wal_mode(tmp_path):
+    store = Store(tmp_path / 'wal.db')
+    mode = store._db.execute('PRAGMA journal_mode').fetchone()[0]
+    store.close()
+    assert mode.lower() == 'wal'
+
+
+def test_watchlist_add_all_remove_bump(tmp_path):
+    store = Store(tmp_path / 's.db')
+    assert store.watchlist_add('Kubernetes', aliases=['k8s'], added_by='ops') is True
+    assert store.watchlist_add('kubernetes') is False  # doublon (même norm) → ignoré
+    assert store.watchlist_add('Forti', kind='prefix', source='bot') is True
+    rows = store.watchlist_all()
+    assert [r['pattern'] for r in rows] == ['Kubernetes', 'Forti']
+    assert rows[0]['norm'] == 'kubernetes' and rows[0]['aliases'] == ['k8s']
+    assert rows[0]['source'] == 'values' and rows[0]['added_by'] == 'ops'
+    assert rows[1]['kind'] == 'prefix' and rows[1]['source'] == 'bot'
+    assert rows[0]['hits'] == 0 and rows[0]['last_hit'] is None
+    # bump
+    store.watchlist_bump([rows[0]['id'], rows[0]['id'], 999])  # doublon + id inconnu : sans effet de bord
+    after = store.watchlist_all()
+    assert after[0]['hits'] == 1 and after[0]['last_hit'] is not None
+    assert after[1]['hits'] == 0
+    # remove par norm
+    assert store.watchlist_remove('kubernetes') is True
+    assert store.watchlist_remove('kubernetes') is False
+    assert [r['pattern'] for r in store.watchlist_all()] == ['Forti']
+    store.close()

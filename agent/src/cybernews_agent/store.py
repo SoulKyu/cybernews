@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .report import ReviewVerdict
+from .watchlist import normalize
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS seen_items (
@@ -64,11 +65,31 @@ CREATE TABLE IF NOT EXISTS report_items (
 );
 """
 
+# v3 (PR-A) : whitelist technos — additif, jamais destructif
+_SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS tech_whitelist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL DEFAULT 'global',
+    pattern TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'term',
+    aliases TEXT NOT NULL DEFAULT '[]',   -- JSON list
+    source TEXT NOT NULL DEFAULT 'values',  -- 'bot' | 'values'
+    added_by TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 0,
+    last_hit TEXT,
+    UNIQUE(scope, norm, kind)
+);
+"""
+
 
 class Store:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(db_path))
+        self._db.execute('PRAGMA journal_mode=WAL')  # lecteurs concurrents (CLI watch + watcher)
+        self._db.execute('PRAGMA busy_timeout=5000')
         self._db.executescript(_SCHEMA)
         self._migrate()
 
@@ -79,6 +100,15 @@ class Store:
             self._db.execute('DROP TABLE report_items')
             self._db.executescript(_SCHEMA)
             self._db.commit()
+        # migrations versionnées (meta.schema_version) ; v3 = whitelist technos + paused_until
+        version = int(self.get_meta('schema_version') or 1)
+        if version < 3:
+            self._db.executescript(_SCHEMA_V3)
+            fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
+            if 'paused_until' not in fs_cols:
+                self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
+            self._db.commit()
+            self.set_meta('schema_version', '3')
 
     def is_seen(self, feed: str, item_hash: str) -> bool:
         row = self._db.execute(
@@ -233,6 +263,48 @@ class Store:
              'link': r[0], 'severity': r[2], 'exploited_in_wild': bool(r[3])}
             for r in rows
         ]
+
+    # --- v3 : whitelist technos ---
+
+    def watchlist_all(self) -> list[dict]:
+        rows = self._db.execute(
+            'SELECT id, scope, pattern, norm, kind, aliases, source, added_by, added_at, hits, last_hit '
+            'FROM tech_whitelist ORDER BY id'
+        ).fetchall()
+        return [
+            {'id': r[0], 'scope': r[1], 'pattern': r[2], 'norm': r[3], 'kind': r[4],
+             'aliases': json.loads(r[5]), 'source': r[6], 'added_by': r[7], 'added_at': r[8],
+             'hits': r[9], 'last_hit': r[10]}
+            for r in rows
+        ]
+
+    def watchlist_add(self, pattern: str, kind: str = 'term', aliases: list[str] | None = None,
+                      added_by: str = '', source: str = 'values') -> bool:
+        """Ajoute une entrée. False si doublon (même scope/norm/kind)."""
+        cur = self._db.execute(
+            'INSERT OR IGNORE INTO tech_whitelist (scope, pattern, norm, kind, aliases, source, added_by, added_at) '
+            "VALUES ('global', ?, ?, ?, ?, ?, ?, ?)",
+            (pattern, normalize(pattern), kind, json.dumps(aliases or []), source, added_by,
+             datetime.now().astimezone().isoformat()),
+        )
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def watchlist_remove(self, norm: str) -> bool:
+        cur = self._db.execute('DELETE FROM tech_whitelist WHERE norm = ?', (norm,))
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def watchlist_bump(self, ids: Iterable[int]) -> None:
+        ids = list(set(ids))
+        if not ids:
+            return
+        now = datetime.now().astimezone().isoformat()
+        self._db.executemany(
+            'UPDATE tech_whitelist SET hits = hits + 1, last_hit = ? WHERE id = ?',
+            [(now, i) for i in ids],
+        )
+        self._db.commit()
 
     def close(self) -> None:
         self._db.close()
