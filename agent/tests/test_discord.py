@@ -458,10 +458,16 @@ def test_text_format_structure():
     assert len(msgs) == 1
     m = msgs[0]
     assert '🛡️ **Veille CTI — t**' in m
-    assert '🔴 **CVE-2026-21509** · FortiOS 7.4.x · CVSS 9.8 · EPSS 94% · KEV ✅ · exploitée ⚠️' in m
+    # tableau monospace compact en tête (ASCII only dans le bloc code)
+    assert '```' in m and 'CVE' in m and 'CRIT' in m and '9.8' in m and '94%' in m
+    # bloc détaillé uniquement pour la CVE chaude (critical/KEV) ; lien masqué court, jamais l'URL en clair
+    assert '🔴 **CVE-2026-21509**' in m
+    assert '[fortiguard.com](https://www.fortiguard.com/)' in m
+    assert 'https://www.fortiguard.com/' not in m.replace('[fortiguard.com](https://www.fortiguard.com/)', '')  # URL jamais en clair
     assert '→ **Action** : Patch 7.4.5 < 24h' in m
-    assert '<https://www.fortiguard.com/> · T1190' in m
-    assert '🟠 **CVE-2026-21510**' in m and '🟡 **CVE-2026-21511**' in m
+    # CVE froides : dans le tableau uniquement, pas de bloc détaillé
+    assert '🟠 **CVE-2026-21510**' not in m and '🟡 **CVE-2026-21511**' not in m
+    assert 'CVE-2026-21510' in m and 'CVE-2026-21511' in m  # présents dans le tableau
 
 
 def test_text_format_chunking_under_2000():
@@ -470,13 +476,14 @@ def test_text_format_chunking_under_2000():
 
     r = make_vuln_report()
     r.vulnerabilities = [
-        V(identifier=f'CVE-2026-{9000+i}', severity='high', cvss=8.0, affected=['prod'],
-          description='x' * 400)
-        for i in range(10)
+        V(identifier=f'CVE-2026-{9000+i}', severity='critical', cvss=9.5, affected=['prod'],
+          description='x' * 600)
+        for i in range(25)
     ]
     msgs = build_text_messages(r)
-    assert len(msgs) > 1
+    assert len(msgs) > 1  # 25 CVE + 3 blocs chauds = découpe en plusieurs messages
     assert all(_clen(m) <= 2000 for m in msgs)
+    assert sum(m.count('CVE-2026-') for m in msgs) >= 25  # aucune CVE perdue dans le découpage
 
 
 def test_text_format_no_vulns_lists_items():
@@ -493,9 +500,11 @@ def test_text_format_escapes_untrusted():
     from cybernews_agent.report import Vulnerability as V
 
     r = make_vuln_report()
-    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='x](https://evil.example) **bold**')]
+    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='critical', description='x](https://evil.example) **bold** https://evil.example/very/long/path?q=a%20b')]
     m = build_text_messages(r)[0]
     assert '](https://evil.example)' not in m
+    assert '%20' not in m  # jamais d'URL percent-encodée en clair dans le texte
+    assert 'evil.example' in m  # domaine visible, pas l'URL longue
 
 
 def test_config_format_validator():
@@ -537,7 +546,7 @@ async def test_notify_reports_text_partial_failure_marks_report_failed():
     from cybernews_agent.report import Vulnerability as V
 
     r = make_vuln_report()
-    r.vulnerabilities = [V(identifier=f'CVE-2026-{9000+i}', severity='high', description='x' * 400) for i in range(10)]
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{9000+i}', severity='critical', description='x' * 600) for i in range(25)]
     async with httpx.AsyncClient() as client:
         results = await notify_reports(WEBHOOK, [r], client=client, fmt='text')
     assert results == [False]  # un message en échec → le rapport est KO → pas mark_seen
@@ -551,8 +560,8 @@ def test_text_format_delta_tag_only_when_in_changes():
     r.changes = [Change(kind='escalated', title='CVE-2026-21509', cve='cve-2026-21509')]  # clé en minuscules
     m = build_text_messages(r)[0]
     assert '⬆️ 🔴 **CVE-2026-21509**' in m          # escalated reconnu malgré la casse
-    assert '🆕 🟠 **CVE-2026-21510**' not in m       # pas faussement "nouveau"
-    assert '🟠 **CVE-2026-21510**' in m
+    assert '🟠 **CVE-2026-21510**' not in m          # CVE froide : pas de bloc détaillé du tout
+    assert 'CVE-2026-21510' in m                      # mais présente dans le tableau
 
 
 def test_text_format_no_empty_autolink():
@@ -584,3 +593,52 @@ def test_text_format_header_only_truncated():
     r.items = []
     msgs = build_text_messages(r)
     assert all(_clen(m) <= 2000 for m in msgs)
+
+
+def test_text_format_dedupes_vulns():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    v = V(identifier='CVE-2026-21509', severity='critical', kev_listed=True, exploited_in_wild=True, description='RCE')
+    r.vulnerabilities = [v, v, v]  # le LLM a répété 3x la même CVE
+    m = build_text_messages(r)[0]
+    assert m.count('**CVE-2026-21509**') == 1
+    assert m.count('CVE-2026-21509') == 2  # 1x tableau + 1x bloc détaillé (chaude)
+
+
+def test_text_format_hot_cap_3():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='critical', description='x') for i in range(6)]
+    m = build_text_messages(r)[0]
+    assert m.count('🔴 **') == 3  # max 3 blocs détaillés, le reste reste dans le tableau
+
+
+def test_text_format_no_url_leak_in_titles_or_digest():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import FeedItemSummary
+
+    r = make_report()
+    r.vulnerabilities = []
+    r.items = [FeedItemSummary(title='GHSA-x https://vendor.example/long%20path%20with%20stuff', link='https://vendor.example/a')]
+    r.digest = [FeedItemSummary(title='digest https://evil.example/a%20b%20c', link='https://evil.example/x')]
+    m = build_text_messages(r)[0]
+    assert '%20' not in m
+    assert 'vendor.example/long%20path' not in m
+    assert 'vendor.example' in m  # domaine ok
+
+
+def test_text_format_table_chunked_per_rows():
+    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(60)]
+    msgs = build_text_messages(r)
+    for m in msgs:
+        assert _clen(m) <= 2000
+        assert m.count('```') % 2 == 0  # fences toujours équilibrées
+    assert sum(m.count('CVE-2026-') for m in msgs) == 60

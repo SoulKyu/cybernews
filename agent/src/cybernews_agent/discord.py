@@ -1,8 +1,9 @@
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timezone
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -54,7 +55,7 @@ def _fit(s: str, max_units: int) -> str:
 
 def _code_cell(text: str, width: int) -> str:
     """Cell text for a monospace code-block table: no backticks, padded/truncated to width UTF-16 units."""
-    cell = _truncate(text.replace('`', "'"), width)
+    cell = _truncate(text.replace('`', "'").replace('\n', ' '), width)
     return cell + ' ' * (width - _clen(cell))  # pad by units: astral chars count double
 
 
@@ -268,68 +269,113 @@ _DELTA_EMOJI = {'new': '🆕', 'updated': '🔄', 'escalated': '⬆️', 'resolv
 CONTENT_MAX = 2000  # limite du champ content Discord (unités UTF-16)
 
 
-def build_text_messages(report: FeedReport) -> list[str]:
-    """Format DS-C : texte plat dans `content`, ~4 lignes par CVE, aucune embed.
+_URL_IN_TEXT_RE = re.compile(r'https?://\S+', re.IGNORECASE)
 
-    Un message par bloc de CVE (découpé pour rester <= 2000 unités UTF-16).
+
+def _short_url_label(url: str) -> str:
+    """Label court pour un lien masqué : domaine, sans www."""
+    host = (urlparse(url).hostname or url)[:40]
+    return md_escape(host.removeprefix('www.'))
+
+
+def _clean_prose(text: str, max_len: int) -> str:
+    """Prose compacte : URLs remplacées par leur domaine (jamais d'URL longue %20 en clair), tronquée."""
+    text = _URL_IN_TEXT_RE.sub(lambda m: _short_url_label(m.group(0)), text)
+    return _truncate(text, max_len)
+
+
+def _cve_table(vulns: list) -> str:
+    """Tableau monospace ASCII (pas d'emoji dans un bloc code : ça casserait l'alignement)."""
+    rows = [
+        [
+            v.identifier,
+            {'critical': 'CRIT', 'high': 'HIGH', 'medium': 'MED', 'low': 'LOW'}.get(v.severity, '?'),
+            f'{v.cvss}' if v.cvss is not None else '?',
+            f'{v.epss:.0%}' if v.epss is not None else '?',
+            'oui' if v.kev_listed else 'non',
+            'ITW' if v.exploited_in_wild else '-',
+        ]
+        for v in vulns
+    ]
+    return _md_table(['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'WILD'], rows, [16, 5, 5, 5, 4, 5])
+
+
+def _is_hot(v) -> bool:
+    return v.severity == 'critical' or v.kev_listed or v.exploited_in_wild
+
+
+def build_text_messages(report: FeedReport) -> list[str]:
+    """Format DS-C v2 : texte plat dans `content`. Tableau monospace compact en tête ;
+    bloc détaillé (4 lignes max) UNIQUEMENT pour les CVE chaudes (critical/KEV/exploitée/⬆️), max 3.
+    Liens = liens masqués [domaine](url) — jamais d'URL longue en clair. Découpé à <= 2000 unités UTF-16.
     """
-    header = f'🛡️ **Veille CTI — {md_escape(report.feed_name)}** · {report.period} · {len(report.vulnerabilities)} CVE'
+    # dédup des vulnérabilités par identifiant (le LLM peut répéter)
+    seen_ids: set[str] = set()
+    vulns = []
+    for v in report.vulnerabilities:
+        key = v.identifier.strip().upper()
+        if key not in seen_ids:
+            seen_ids.add(key)
+            vulns.append(v)
+
+    header = f'🛡️ **Veille CTI — {md_escape(report.feed_name)}** · {report.period} · {len(vulns)} CVE'
     delta = ''
     if report.changes:
         counts: dict[str, int] = {}
         for c in report.changes:
             counts[c.kind] = counts.get(c.kind, 0) + 1
         delta = '📊 Δ : ' + ' · '.join(f'{counts[k]} {k}' for k in ('escalated', 'updated', 'new') if counts.get(k))
-    blocks: list[str] = []
+
     change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
-    for v in report.vulnerabilities:
-        cve = v.identifier.upper()
-        kind = change_by_cve.get(cve)
-        tag = _DELTA_EMOJI.get(kind, '') if report.changes else '🆕'  # 🆕 seulement au 1er run (pas de changes)
-        sev = _SEV_EMOJI.get(v.severity, '⚪')
-        product = v.affected[0] if v.affected else ''
-        metrics = f'CVSS {v.cvss}' if v.cvss is not None else 'CVSS ?'
-        if v.epss is not None:
-            metrics += f' · EPSS {v.epss:.0%}'
-        if v.kev_listed:
-            metrics += ' · KEV ✅'
-        if v.exploited_in_wild:
-            metrics += ' · exploitée ⚠️'
-        source = safe_url(report.sources[0]) if report.sources else ''
-        ttps = ', '.join(report.attacker_perspective.mitre_attack_ttps[:2])
-        action = report.mitigations[0] if report.mitigations else ''
-        link_line = (f'<{source}>' if source else '') + (f' · {md_escape(ttps)}' if ttps and source else (f'{md_escape(ttps)}' if ttps else ''))
-        block = (
-            f'{tag} {sev} **{md_escape(v.identifier)}**'
-            + (f' · {md_escape(product)}' if product else '')
-            + f' · {metrics}\n'
-            + f'{md_escape(v.description[:300])}\n'
-            + (f'→ **Action** : {md_escape(action[:200])}\n' if action else '')
-            + link_line
-        )
-        blocks.append(block)
-    if not blocks:  # pas de CVE : liste compacte des items
-        for it in report.items[:10]:
-            blocks.append(
-                f'• {md_escape(it.title[:100])}' + (f' <{safe_url(it.link)}>' if it.link.startswith(('http://', 'https://')) else '')
+    parts: list[str] = [header + ('\n' + delta if delta else '')]
+    if vulns:
+        ROWS_PER_BLOCK = 28  # une ligne de tableau fait ~60 unités fixes
+        for i in range(0, len(vulns), ROWS_PER_BLOCK):
+            chunk = vulns[i : i + ROWS_PER_BLOCK]
+            suffix = f' ({i // ROWS_PER_BLOCK + 1})' if len(vulns) > ROWS_PER_BLOCK else ''
+            parts.append('```' + suffix + '\n' + _cve_table(chunk) + '\n```')
+        hot = [v for v in vulns if _is_hot(v) or change_by_cve.get(v.identifier.strip().upper()) == 'escalated'][:3]
+        for v in hot:
+            cve = v.identifier.strip().upper()
+            kind = change_by_cve.get(cve)
+            tag = _DELTA_EMOJI.get(kind, '') if report.changes else '🆕'
+            sev = _SEV_EMOJI.get(v.severity, '⚪')
+            product = v.affected[0] if v.affected else ''
+            action = report.mitigations[0] if report.mitigations else ''
+            source = safe_url(report.sources[0]) if report.sources else ''
+            link = f'[{_short_url_label(report.sources[0])}]({source})' if source else ''
+            ttps = ', '.join(report.attacker_perspective.mitre_attack_ttps[:2])
+            block = (
+                f'{tag} {sev} **{md_escape(v.identifier)}**'
+                + (f' · {md_escape(product[:60])}' if product else '')
+                + '\n'
+                + f'{md_escape(_clean_prose(v.description, 140))}\n'
+                + (f'→ **Action** : {md_escape(_clean_prose(action, 120))}\n' if action else '')
+                + ' '.join(x for x in [link, md_escape(ttps)] if x)
             )
+            parts.append(block)
+    else:  # pas de CVE : liste compacte des items
+        for it in report.items[:10]:
+            link = f'[{_short_url_label(it.link)}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
+            parts.append(f'• {md_escape(_clean_prose(it.title, 100))}' + (f' {link}' if link else ''))
     if report.digest:
-        blocks.append('🧾 Digest : ' + ', '.join(md_escape(d.title[:60]) for d in report.digest[:5]))
+        parts.append('🧾 Digest : ' + ', '.join(md_escape(_clean_prose(d.title, 60)) for d in report.digest[:5]))
+
     # assemblage en messages <= CONTENT_MAX unités, coupure sur les limites de blocs
     messages: list[str] = []
-    current = header + ('\n' + delta if delta else '')
-    for block in blocks:
+    current = parts[0]
+    for block in parts[1:]:
         candidate = f'{current}\n\n{block}' if current else block
-        if _clen(candidate) > CONTENT_MAX and current != header + (('\n' + delta) if delta else ''):
+        if _clen(candidate) > CONTENT_MAX and current != parts[0]:
             messages.append(current)
             current = block
         else:
             current = candidate
-        while _clen(current) > CONTENT_MAX:  # un bloc seul trop long : hard-split (surrogate-safe)
+        while _clen(current) > CONTENT_MAX:  # hard-split surrogate-safe
             piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
             messages.append(piece)
             current = current[len(piece):]
-    while _clen(current) > CONTENT_MAX:  # même garde pour le message final (header seul peut dépasser)
+    while _clen(current) > CONTENT_MAX:
         piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
         messages.append(piece)
         current = current[len(piece):]
