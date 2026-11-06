@@ -8,7 +8,7 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from .report import FeedReport, md_escape, safe_url
+from .report import FeedReport, Vulnerability, md_escape, safe_url
 
 log = logging.getLogger('cybernews.discord')
 
@@ -290,7 +290,9 @@ _SENTENCE_END_RE = re.compile(r'(?<=[.!?])\s')
 _UNKNOWN = '—'
 _DELTA_LABELS = {  # (singulier, pluriel), dans l'ordre d'affichage
     'escalated': ('aggravée', 'aggravées'), 'updated': ('mise à jour', 'mises à jour'), 'new': ('nouvelle', 'nouvelles'),
+    'resolved': ('résolue', 'résolues'),
 }
+MAX_SOURCE_URL = 300  # au-delà, le lien serait coupé entre deux messages : on l'écarte
 
 
 def _version(text: str) -> str:
@@ -310,29 +312,46 @@ def _cut_on_word(text: str, max_units: int) -> str:
     return head.rstrip(' ,;:—-') + '…'
 
 
-def _sentence(v) -> str:
-    """Phrase de la puce : `summary` du modèle, sinon la 1re phrase de la description."""
-    text = _URL_IN_TEXT_RE.sub(lambda m: _short_url_label(m.group(0)), v.summary or v.description)
-    return _cut_on_word(_SENTENCE_END_RE.split(text.strip(), maxsplit=1)[0], 120)
+def _sentence(v: Vulnerability) -> str:
+    """Phrase de la puce : `summary` du modèle, sinon la 1re phrase de la description.
+    Une fin de phrase exige une majuscule derrière et 20 caractères devant : « e.g. », « v1.2. » ne coupent pas."""
+    text = _URL_IN_TEXT_RE.sub(lambda m: _short_url_label(m.group(0)), (v.summary or '').strip() or v.description)
+    text = ' '.join(text.split())
+    for m in _SENTENCE_END_RE.finditer(text):
+        if m.start() >= 20 and text[m.end():m.end() + 1].isupper():
+            text = text[: m.start()]
+            break
+    return _cut_on_word(text, 120)
 
 
-def _cve_table(vulns: list, default_patch: str = '') -> str:
-    """Tableau monospace ASCII (pas d'emoji dans un bloc code). Colonnes ajustées au contenu."""
-    rows = [
+_CVE_HEADERS = ['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'PATCH']
+
+
+def _cve_rows(vulns: list, default_patch: str) -> list[list[str]]:
+    return [
         [
             v.identifier,
             {'critical': 'CRIT', 'high': 'HIGH', 'medium': 'MED', 'low': 'LOW'}.get(v.severity, _UNKNOWN),
-            f'{v.cvss}' if v.cvss is not None else _UNKNOWN,
+            f'{v.cvss:.1f}' if v.cvss is not None else _UNKNOWN,
             f'{v.epss:.0%}' if v.epss is not None else _UNKNOWN,
             'oui' if v.kev_listed else 'non',
             (_version(v.patch or '') or default_patch or _UNKNOWN)[:12],
         ]
         for v in vulns
     ]
-    headers = ['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'PATCH']
-    widths = [max(_clen(r[i]) for r in [headers, *rows]) for i in range(len(headers))]
+
+
+def _cve_widths(vulns: list, default_patch: str) -> list[int]:
+    """Largeurs calculées sur TOUTES les CVE : tous les blocs ont la même largeur de ligne (découpage exact)."""
+    rows = [_CVE_HEADERS, *_cve_rows(vulns, default_patch)]
+    widths = [max(_clen(r[i]) for r in rows) for i in range(len(_CVE_HEADERS))]
     widths[0] = min(widths[0], 40)
-    return _md_table(headers, rows, widths)
+    return widths
+
+
+def _cve_table(vulns: list, default_patch: str, widths: list[int]) -> str:
+    """Tableau monospace ASCII (pas d'emoji dans un bloc code)."""
+    return _md_table(_CVE_HEADERS, _cve_rows(vulns, default_patch), widths)
 
 
 def build_text_messages(report: FeedReport) -> list[str]:
@@ -358,9 +377,9 @@ def build_text_messages(report: FeedReport) -> list[str]:
         counts: dict[str, int] = {}
         for c in report.changes:
             counts[c.kind] = counts.get(c.kind, 0) + 1
-        delta = '📊 Δ : ' + ' · '.join(
-            f'{counts[k]} {_DELTA_LABELS[k][counts[k] > 1]}' for k in _DELTA_LABELS if counts.get(k)
-        )
+        labels = [f'{n} {_DELTA_LABELS[k][1] if n > 1 else _DELTA_LABELS[k][0]}'
+                  for k in _DELTA_LABELS if (n := counts.get(k))]
+        delta = '📊 Δ : ' + ' · '.join(labels) if labels else ''
 
     change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
     parts: list[str] = [header + ('\n' + delta if delta else '')]
@@ -371,21 +390,22 @@ def build_text_messages(report: FeedReport) -> list[str]:
         if report.mitigations and len(vulns) == 1:
             # seul le token version/KB, jamais la prose qui suit (« 7.4.5 ou supérieur » → « 7.4.5 »)
             default_patch = _version(report.mitigations[0])
-        # lignes par bloc dérivées de la largeur réelle d'une ligne (paddée, donc constante), en laissant
+        # lignes par bloc dérivées de la largeur d'une ligne (identique dans tous les blocs), en laissant
         # la place de l'en-tête + ligne Δ pour que le 1er bloc parte avec l'en-tête au lieu d'un message seul
-        row_units = _clen(_cve_table(vulns[:1], default_patch).split('\n')[0]) + 1
+        widths = _cve_widths(vulns, default_patch)
+        row_units = sum(widths) + 3 * len(widths) + 2  # '| ' + cellules jointes par ' | ' + ' |' + saut de ligne
         ROWS_PER_BLOCK = max(1, (CONTENT_MAX - _clen(parts[0]) - 20) // row_units - 2)
         for i in range(0, len(vulns), ROWS_PER_BLOCK):
             chunk = vulns[i : i + ROWS_PER_BLOCK]
             suffix = f' ({i // ROWS_PER_BLOCK + 1})' if len(vulns) > ROWS_PER_BLOCK else ''
-            parts.append('```' + suffix + '\n' + _cve_table(chunk, default_patch) + '\n```')
+            parts.append('```' + suffix + '\n' + _cve_table(chunk, default_patch, widths) + '\n```')
         # une ligne par CVE : produit — phrase ; l'exploitation n'apparaît que si elle est avérée
         for v in vulns[:15]:  # cap des puces ; le tableau reste exhaustif
             tag = _DELTA_EMOJI.get(change_by_cve.get(v.identifier.strip().upper()), '') if report.changes else ''
             marks = tag + ('🎯' if v.watch_tags else '')
-            line = '• ' + (f'{marks} ' if marks else '') + f'**{md_escape(v.identifier)}**'
-            if v.affected:
-                line += ' · ' + md_escape(_cut_on_word(_clean_prose(v.affected[0], 200), 40))
+            line = '• ' + (f'{marks} ' if marks else '') + f'**{md_escape(_cut_on_word(v.identifier, 60))}**'
+            if v.affected and (product := _cut_on_word(_clean_prose(v.affected[0], 200), 40)):
+                line += ' · ' + md_escape(product)
             if sentence := _sentence(v):
                 line += ' — ' + md_escape(sentence)
             if v.exploited_in_wild:
@@ -401,11 +421,14 @@ def build_text_messages(report: FeedReport) -> list[str]:
         bullets.append(f'… et {len(vulns) - 15} autres CVE (voir tableau)')
     links: dict[str, str] = {}  # domaine → 1re URL sûre : chaque source une seule fois
     for url in report.sources:
-        if (safe := safe_url(url)) and safe.startswith(('http://', 'https://')):
+        safe = safe_url(url)
+        if safe.startswith(('http://', 'https://')) and _clen(safe) <= MAX_SOURCE_URL:
             links.setdefault(_short_url_label(safe), safe)
     if links and vulns:
         label = 'Source' if len(links) == 1 else 'Sources'
-        bullets.append(f'🔗 {label} : ' + ' · '.join(f'[{md_escape(d)}]({u})' for d, u in list(links.items())[:3]))
+        shown = ' · '.join(f'[{md_escape(d)}]({u})' for d, u in list(links.items())[:3])
+        more = f' · +{len(links) - 3}' if len(links) > 3 else ''
+        bullets.append(f'🔗 {label} : {shown}{more}')
     digest = []
     if report.digest:
         digest.append('🧾 Digest : ' + ', '.join(md_escape(_clean_prose(d.title, 60)) for d in report.digest[:5]))
@@ -428,7 +451,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
             piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
             messages.append(piece)
             current = current[len(piece):]
-    while _clen(current) > CONTENT_MAX:
+    while _clen(current) > CONTENT_MAX:  # en-tête seul (aucun bloc) : la boucle ci-dessus n'a pas tourné
         piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
         messages.append(piece)
         current = current[len(piece):]

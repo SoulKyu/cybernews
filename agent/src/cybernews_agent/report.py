@@ -158,7 +158,13 @@ def render_markdown(report: FeedReport) -> str:
             )
         lines.append('')
         for v in report.vulnerabilities:
-            lines += [f'### {md_escape(v.identifier)}', '', md_escape(v.description), '']
+            lines += [f'### {md_escape(v.identifier)}', '']
+            # résumé et correctif alimentent l'alerte Discord : reviewers et boucle de correction doivent les voir
+            if v.summary:
+                lines.append(f'- Résumé : {md_escape(v.summary)}')
+            if v.patch:
+                lines.append(f'- Correctif : {md_escape(v.patch)}')
+            lines += ([''] if v.summary or v.patch else []) + [md_escape(v.description), '']
     else:
         lines += ['Aucune.', '']
     ap = report.attacker_perspective

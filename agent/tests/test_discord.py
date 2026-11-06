@@ -973,3 +973,81 @@ def test_analyst_schema_documents_every_rendered_field():
     props = Vulnerability.model_json_schema()['properties']
     for name in ('affected', 'patch', 'summary', 'description'):
         assert props[name].get('description'), name
+
+
+# ---------- review #9 ----------
+
+
+def test_text_format_heterogeneous_rows_keep_fences_balanced():
+    """La largeur d'une ligne dépend de toutes les lignes : l'estimer sur la 1re débordait au-delà de ~32 CVE."""
+    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_pwn_watch_report()
+    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high')] + [
+        V(identifier=f'GHSA-aaaa-bbbb-{i:04d}', severity='critical', cvss=9.8, epss=0.5, patch='KB5041585')
+        for i in range(40)
+    ]
+    msgs = build_text_messages(r)
+    assert all(_clen(m) <= 2000 and m.count('```') % 2 == 0 for m in msgs)
+    assert '| CVE' in msgs[0]  # l'en-tête ne part jamais seul
+    assert sum(m.count('GHSA-aaaa-bbbb-') for m in msgs) == 40 + 14  # tableau exhaustif + puces (cap 15)
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('Contournement possible via e.g. un proxy. Suite.', 'Contournement possible via e.g. un proxy.'),
+    ('Corrigé en v1.2. Next une attaque plus longue encore.', 'Corrigé en v1.2. Next une attaque plus longue encore.'),
+    ('Exécution de code à distance sans authentification. Deuxième phrase.', 'Exécution de code à distance sans authentification.'),
+])
+def test_bullet_sentence_does_not_stop_on_abbreviations(text, expected):
+    from cybernews_agent.discord import _sentence
+    from cybernews_agent.report import Vulnerability as V
+
+    assert _sentence(V(identifier='CVE-1', severity='high', description=text)) == expected
+
+
+def test_text_format_degenerate_fields():
+    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_pwn_watch_report()
+    r.vulnerabilities = [V(identifier='X' * 300, severity='high', affected=[''], summary='   ', description='Repli.')]
+    r.sources = ['https://ok.example/a', 'https://long.example/' + 'a' * 3000]
+    msgs = build_text_messages(r)
+    bullet = next(line for line in msgs[0].split('\n') if line.startswith('•'))
+    assert ' · ' not in bullet and bullet.endswith('— Repli.')  # pas de séparateur orphelin, repli sur la description
+    assert _clen(bullet) < 200  # identifiant borné
+    assert 'long.example' not in ''.join(msgs) and '[ok.example]' in msgs[-1]  # URL géante écartée, pas coupée
+
+
+def test_reviewers_see_summary_and_patch():
+    """Les reviewers et la boucle de correction travaillent sur render_markdown : sans ces champs, ils disparaissaient."""
+    from cybernews_agent.report import render_markdown
+
+    md = render_markdown(make_pwn_watch_report())
+    assert "Résumé : Une image malveillante peut s'échapper" in md and 'Correctif : Mettre à jour' in md
+
+
+def test_delta_with_only_resolved_changes():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Change
+
+    r = make_pwn_watch_report()
+    r.changes = [Change(kind='resolved', title='x', cve='CVE-2026-1')]
+    assert '📊 Δ : 1 résolue\n' in build_text_messages(r)[0]
+
+
+def test_cvss_cell_is_bounded():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_pwn_watch_report()
+    r.vulnerabilities[0].cvss = 9.9132345678901234
+    assert '| 9.9  |' in build_text_messages(r)[0]
+
+
+def test_sources_beyond_three_are_counted():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_pwn_watch_report()
+    r.sources = [f'https://s{i}.example/' for i in range(5)]
+    assert build_text_messages(r)[0].endswith('[s2.example](https://s2.example/) · +2')
