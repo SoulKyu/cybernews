@@ -275,7 +275,7 @@ _URL_IN_TEXT_RE = re.compile(r'https?://\S+', re.IGNORECASE)
 def _short_url_label(url: str) -> str:
     """Label court pour un lien masqué : domaine, sans www."""
     host = (urlparse(url).hostname or url)[:40]
-    return md_escape(host.removeprefix('www.'))
+    return host.removeprefix('www.')  # échappement au call site (évite le double escape)
 
 
 def _clean_prose(text: str, max_len: int) -> str:
@@ -297,7 +297,7 @@ def _cve_table(vulns: list) -> str:
         ]
         for v in vulns
     ]
-    return _md_table(['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'WILD'], rows, [16, 5, 5, 5, 4, 5])
+    return _md_table(['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'WILD'], rows, [30, 5, 5, 5, 4, 5])
 
 
 def _is_hot(v) -> bool:
@@ -329,7 +329,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
     change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
     parts: list[str] = [header + ('\n' + delta if delta else '')]
     if vulns:
-        ROWS_PER_BLOCK = 28  # une ligne de tableau fait ~60 unités fixes
+        ROWS_PER_BLOCK = 22  # ligne ~84 unités (colonne CVE 30) → 22 lignes ≈ 1850 u. < 2000
         for i in range(0, len(vulns), ROWS_PER_BLOCK):
             chunk = vulns[i : i + ROWS_PER_BLOCK]
             suffix = f' ({i // ROWS_PER_BLOCK + 1})' if len(vulns) > ROWS_PER_BLOCK else ''
@@ -343,11 +343,11 @@ def build_text_messages(report: FeedReport) -> list[str]:
             product = v.affected[0] if v.affected else ''
             action = report.mitigations[0] if report.mitigations else ''
             source = safe_url(report.sources[0]) if report.sources else ''
-            link = f'[{_short_url_label(report.sources[0])}]({source})' if source else ''
-            ttps = ', '.join(report.attacker_perspective.mitre_attack_ttps[:2])
+            link = f'[{md_escape(_short_url_label(report.sources[0]))}]({source})' if source else ''
+            ttps = _clean_prose(', '.join(report.attacker_perspective.mitre_attack_ttps[:2]), 40)
             block = (
                 f'{tag} {sev} **{md_escape(v.identifier)}**'
-                + (f' · {md_escape(product[:60])}' if product else '')
+                + (f' · {md_escape(_clean_prose(product, 60))}' if product else '')
                 + '\n'
                 + f'{md_escape(_clean_prose(v.description, 140))}\n'
                 + (f'→ **Action** : {md_escape(_clean_prose(action, 120))}\n' if action else '')
@@ -356,7 +356,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
             parts.append(block)
     else:  # pas de CVE : liste compacte des items
         for it in report.items[:10]:
-            link = f'[{_short_url_label(it.link)}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
+            link = f'[{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
             parts.append(f'• {md_escape(_clean_prose(it.title, 100))}' + (f' {link}' if link else ''))
     if report.digest:
         parts.append('🧾 Digest : ' + ', '.join(md_escape(_clean_prose(d.title, 60)) for d in report.digest[:5]))
@@ -366,7 +366,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
     current = parts[0]
     for block in parts[1:]:
         candidate = f'{current}\n\n{block}' if current else block
-        if _clen(candidate) > CONTENT_MAX and current != parts[0]:
+        if _clen(candidate) > CONTENT_MAX:
             messages.append(current)
             current = block
         else:

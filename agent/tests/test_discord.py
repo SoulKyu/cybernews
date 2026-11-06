@@ -642,3 +642,40 @@ def test_text_format_table_chunked_per_rows():
         assert _clen(m) <= 2000
         assert m.count('```') % 2 == 0  # fences toujours équilibrées
     assert sum(m.count('CVE-2026-') for m in msgs) == 60
+
+
+def test_text_format_no_url_leak_in_affected_and_ttps():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import AttackerPerspective, Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier='CVE-2026-1', severity='critical',
+                           affected=['prod https://vendor.example/a%20b%20c'],
+                           description='d')]
+    r.attacker_perspective = AttackerPerspective(attack_chain=[], mitre_attack_ttps=['T1190 https://x.example/%20'], prerequisites=[], iocs=[])
+    m = build_text_messages(r)[0]
+    assert '%20' not in m
+
+
+def test_text_format_long_header_plus_table_keeps_fences_balanced():
+    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.feed_name = 'F' * 700  # header énorme
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(30)]
+    msgs = build_text_messages(r)
+    for m in msgs:
+        assert _clen(m) <= 2000
+        assert m.count('```') % 2 == 0, 'fence non équilibré'
+    assert sum(m.count('CVE-2026-') for m in msgs) == 30
+
+
+def test_text_format_long_ghsa_not_truncated():
+    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.report import Vulnerability as V
+
+    r = make_vuln_report()
+    r.vulnerabilities = [V(identifier='GHSA-aaaa-bbbb-cccc-dddd-eeee', severity='medium', description='x')]
+    m = build_text_messages(r)[0]
+    assert 'GHSA-aaaa-bbbb-cccc-dddd-eeee' in m  # ID complet dans le tableau
