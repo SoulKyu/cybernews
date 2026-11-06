@@ -7,9 +7,13 @@ import typer
 from .config import load_feeds, load_settings
 from .discord import notify_canary
 from .pipeline import run_once
+from .store import Store
 from .watcher import watch as watch_loop  # sinon la commande Typer `watch` ci-dessous masque cette fonction
+from .watchlist import compile_rules, match_text, normalize
 
 app = typer.Typer(help='Cybernews CTI watcher (pydantic-ai + Mistral Responses API)')
+watch_app = typer.Typer(help='Boucle de veille (sans sous-commande) ; sous-commandes : whitelist technos')
+app.add_typer(watch_app, name='watch')
 
 
 def _configure_logging() -> None:
@@ -35,14 +39,93 @@ def run(feed: str | None = typer.Option(None, help='Only this feed (default: all
     typer.echo(f'{len(reports)} report(s)')
 
 
-@app.command()
+@watch_app.callback(invoke_without_command=True)
 def watch(
+    ctx: typer.Context,
     max_cycles: int | None = typer.Option(None, help='Stop after N cycles (testing); default: loop forever'),
 ) -> None:
-    """Watch loop: poll feeds every POLL_INTERVAL_S and process new items (K8s watcher mode)."""
+    """Watch loop: poll feeds every POLL_INTERVAL_S and process new items (K8s watcher mode).
+
+    Sans sous-commande = boucle de veille ; `watch add|list|remove|test` = whitelist technos (PR-A).
+    """
+    if ctx.invoked_subcommand is not None:
+        return
     _configure_logging()
     settings = load_settings()
     asyncio.run(watch_loop(settings, max_cycles=max_cycles))
+
+
+# ---------- PR-A : whitelist technos (local, sans bot) ----------
+
+
+@watch_app.command('add')
+def watch_add(
+    pattern: str = typer.Argument(..., help='Techno, ex. Kubernetes ou forti (prefix vendeur)'),
+    kind: str = typer.Option('term', help='term (frontières des deux côtés) | prefix (vendeur)'),
+    alias: list[str] = typer.Option([], '--alias', help='Alias (répétable), ex. --alias k8s'),
+    by: str = typer.Option('', '--by', help='Auteur de l’ajout (audit)'),
+) -> None:
+    """Ajoute une techno à la whitelist (store local)."""
+    rules, warnings = compile_rules([{'pattern': pattern, 'kind': kind, 'aliases': alias}], max_entries=10**6)
+    for w in warnings:
+        typer.echo(f'⚠️  {w}', err=True)
+    if not rules:
+        raise typer.BadParameter(f'pattern {pattern!r} inutilisable (trop court après normalisation)')
+    store = Store(load_settings().db_path)
+    try:
+        if not store.watchlist_add(pattern, kind=kind, aliases=alias, added_by=by, source='bot'):
+            typer.echo(f'{pattern!r} existe déjà (même normalisation {rules[0].norm!r})', err=True)
+            raise typer.Exit(code=1)
+        typer.echo(f'✅ ajouté : {pattern!r} ({kind})' + (f' alias {alias}' if alias else ''))
+    finally:
+        store.close()
+
+
+@watch_app.command('list')
+def watch_list() -> None:
+    """Liste les entrées de la whitelist."""
+    store = Store(load_settings().db_path)
+    try:
+        rows = store.watchlist_all()
+    finally:
+        store.close()
+    if not rows:
+        typer.echo('whitelist vide')
+        return
+    typer.echo(f'{"ID":>4}  {"PATTERN":<24} {"KIND":<7} {"ALIASES":<16} {"HITS":>5}  SOURCE  ADDED_BY')
+    for r in rows:
+        typer.echo(f'{r["id"]:>4}  {r["pattern"][:24]:<24} {r["kind"]:<7} {",".join(r["aliases"])[:16]:<16} '
+                   f'{r["hits"]:>5}  {r["source"]:<6}  {r["added_by"]}')
+    typer.echo(f'{len(rows)} entrée(s)')
+
+
+@watch_app.command('remove')
+def watch_remove(pattern: str = typer.Argument(..., help='Pattern (ou sa forme normalisée)')) -> None:
+    """Retire une entrée de la whitelist (par forme normalisée)."""
+    store = Store(load_settings().db_path)
+    try:
+        if not store.watchlist_remove(normalize(pattern)):
+            typer.echo(f'{pattern!r} (norm {normalize(pattern)!r}) introuvable dans la whitelist', err=True)
+            raise typer.Exit(code=1)
+        typer.echo(f'🗑️  retiré : {pattern!r}')
+    finally:
+        store.close()
+
+
+@watch_app.command('test')
+def watch_test(text: str = typer.Argument(..., help='Texte à tester contre la whitelist')) -> None:
+    """Teste un texte contre la whitelist (mêmes règles que le pipeline)."""
+    store = Store(load_settings().db_path)
+    try:
+        rows = store.watchlist_all()
+    finally:
+        store.close()
+    rules, _warnings = compile_rules(rows)
+    hits = match_text(text, rules)
+    if hits:
+        typer.echo('🎯 match : ' + ', '.join(hits))
+    else:
+        typer.echo('aucun match')
 
 
 @app.command()

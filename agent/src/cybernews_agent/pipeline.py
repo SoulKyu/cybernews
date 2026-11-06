@@ -17,7 +17,8 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .triage import dedup_key, normalize_title, rank, score_item
+from .triage import dedup_key, is_kev_or_itw, normalize_title, rank, score_item
+from .watchlist import compile_rules, match_text
 import hashlib
 
 log = logging.getLogger('cybernews.pipeline')
@@ -127,26 +128,43 @@ async def process_feed(
         fresh = await epss_scores(client, all_cves, settings, store)
         epss_map.update(fresh)
     scored = []
+    rules: list = run_ctx.get('watchlist') or []
     for it in items:
         cves = extract_cves(it.title, it.summary)
-        s = score_item(it, feed, kev_set, epss_map, cves)
+        s = score_item(it, feed, kev_set, epss_map, cves, rules=rules,
+                       whitelist_bonus=settings.whitelist_score_bonus)
         key = dedup_key(it, cves)
         run_ctx['corroboration'].setdefault(key, set()).add(feed.name)
         scored.append((key, s))
     # dédup cross-feeds dans ce run : seule la 1re occurrence est analysée
+    # (les clés ne sont consommées qu'après la décision strict — voir plus bas)
     to_analyze = [s for key, s in scored if key not in run_ctx['seen']]
-    for key, _s in scored:
-        run_ctx['seen'].add(key)
     ranked = rank(to_analyze)
     # split par seuil de score, puis cap à max_items_per_feed ; le reste → digest
     top = [s for s in ranked if s.score >= settings.digest_score_threshold][: settings.max_items_per_feed]
     digest = ranked[len(top):]  # top est un préfixe de ranked
-    if not top:
+    if settings.whitelist_mode == 'strict' and rules:
+        # strict : le périmètre EST le filtre — les matchs sont analysés même sous le seuil de score
+        keep = [s for s in ranked if s.watch_tags or (settings.whitelist_strict_exempt_kev and is_kev_or_itw(s, kev_set))]
+        if not keep:
+            M.WHITELIST_STRICT_EMPTY.labels(feed.name).inc()
+            log.info('feed %s: mode strict sans match whitelist — pas de rapport', feed.name)
+            return None  # pas de fallback analyze-best en strict
+        top = keep[: settings.max_items_per_feed]
+        top_ids = {id(s) for s in top}
+        digest = [s for s in ranked if id(s) not in top_ids]
+    elif not top:
         # tout est sous le seuil → on analyse quand même le meilleur item (rien ne doit disparaître)
         top = ranked[:1]
         digest = ranked[1:]
     if not top:
         return None
+    # dédup cross-feeds : on ne consomme les clés QUE du livré (analysé ou digest) —
+    # un refus strict ne doit pas priver un autre flux de sa copie de la même CVE
+    delivered = {id(s) for s in top} | {id(s) for s in digest}
+    for key, s in scored:
+        if id(s) in delivered:
+            run_ctx['seen'].add(key)
     log.info('feed %s: %d new, %d analysés, %d en digest', feed.name, len(items), len(top), len(digest))
 
     # FR-E: mémoire — couverture précédente dans le prompt
@@ -175,6 +193,21 @@ async def process_feed(
     if settings.enrichment_enabled:
         kev = store.kev_all()
         enrich_report(report, kev, epss_map)
+    # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
+    # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
+    # halluciné ne doit jamais survivre — whitelist vide/désactivée ⇒ sortie identique à l'octet près.
+    pattern_to_id = {r.pattern: r.id for r in rules}
+    matched_ids: set[int] = set()
+    for v in report.vulnerabilities:
+        tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules) if rules else []
+        v.watch_tags = tags
+        for t in tags:
+            M.WHITELIST_HITS.labels(t[:40]).inc()  # label borné (texte opérateur)
+            if pattern_to_id.get(t) is not None:
+                matched_ids.add(pattern_to_id[t])
+    report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
+    if matched_ids:
+        store.watchlist_bump(matched_ids)
     for it in report.items:
         cves = extract_cves(it.title, it.summary)
         it.corroboration = len(run_ctx['corroboration'].get(_item_key(it.title, it.link, cves), {feed.name}))
@@ -244,7 +277,16 @@ async def run_once(
         if settings.enrichment_enabled:
             await ensure_kev_fresh(client, settings, store)
             kev_set = set(store.kev_all().keys())
-        run_ctx = {'seen': set(), 'corroboration': {}}
+        run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': []}
+        if settings.whitelist_enabled:
+            # seed GitOps : complète le store sans jamais supprimer les entrées bot (INSERT OR IGNORE)
+            for p in settings.whitelist_seed:
+                store.watchlist_add(p, source='values')
+            # règles compilées une fois par run (pas d'I/O dans la boucle de scoring)
+            wrules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
+            for w in wwarnings:
+                log.warning('watchlist: %s', w)
+            run_ctx['watchlist'] = wrules
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
                 result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,

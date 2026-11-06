@@ -723,3 +723,21 @@ def test_text_format_no_orphan_dash_without_product():
     r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='d')]
     m = build_text_messages(r)[0]
     assert '• CVE-2026-1 —  ' not in m and '• CVE-2026-1 — ·' not in m
+
+
+# ---------- PR-A: whitelist 🎯 ----------
+
+def test_text_format_watchlist_header_and_cve_prefix():
+    from cybernews_agent.discord import build_text_messages
+
+    r = make_vuln_report()
+    r.vulnerabilities[0].watch_tags = ['FortiOS']
+    r.watch_tags = ['FortiOS']
+    m = build_text_messages(r)[0]
+    assert '· 🎯 1 sur votre périmètre' in m
+    assert '• 🎯CVE-2026-21509' in m          # préfixe 🎯 sur la ligne de la CVE matchée
+    assert '• CVE-2026-21510' in m            # CVE non matchée : pas de 🎯
+    # watch_tags vide → header inchangé, aucun 🎯 sur les lignes
+    r2 = make_vuln_report()
+    m2 = build_text_messages(r2)[0]
+    assert 'sur votre périmètre' not in m2 and '🎯CVE' not in m2

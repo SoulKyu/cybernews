@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     stix_export: bool = True
     # Format des messages Discord : 'text' (DS-C, compact) ou 'embed' (riche, legacy)
     discord_format: str = 'text'
+    # PR-A: whitelist technos (périmètre surveillé)
+    whitelist_enabled: bool = True
+    whitelist_mode: str = 'boost'  # 'boost' (+score) | 'strict' (non-matchés → digest, KEV toujours livré)
+    whitelist_score_bonus: float = 80.0  # ajouté APRÈS la multiplication par le poids du flux
+    whitelist_max_entries: int = 200
+    whitelist_strict_exempt_kev: bool = True  # plancher non négociable : KEV/exploitée toujours livrée
+    whitelist_seed: Annotated[list[str], NoDecode] = Field(default_factory=list)  # WHITELIST_SEED CSV ou liste yaml
 
     @field_validator('discord_format')
     @classmethod
@@ -61,7 +68,14 @@ class Settings(BaseSettings):
             raise ValueError("discord_format doit être 'text' ou 'embed'")
         return v
 
-    @field_validator('reviewer_models', mode='before')
+    @field_validator('whitelist_mode')
+    @classmethod
+    def _check_whitelist_mode(cls, v: str) -> str:
+        if v not in ('boost', 'strict'):
+            raise ValueError("whitelist_mode doit être 'boost' ou 'strict'")
+        return v
+
+    @field_validator('reviewer_models', 'whitelist_seed', mode='before')
     @classmethod
     def _split_csv(cls, v: object) -> object:
         if isinstance(v, str):

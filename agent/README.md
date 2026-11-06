@@ -57,6 +57,26 @@ cybernews-agent canary                   # message de test sur le webhook Discor
 
 Rapports : `reports/<flux>/<YYYY-MM-DD>-<HHMMSS>.md` + `.json` (inclut les avis des reviewers et le coût en tokens).
 
+## Watchlist (PR-A)
+
+Périmètre de technos surveillées (`WHITELIST_*`, stocké dans `state.db`, table `tech_whitelist`, schéma v3) :
+
+- **Matching** (`watchlist.py`, pur) : normalisation NFKD/lower/ponctuation **+ retrait des versions** ("FortiOS 7.4" matche "FortiOS 7.6.1"), kinds `term` (frontières des deux côtés) et `prefix` (vendeur, ex. `forti` → FortiGate/FortiOS), alias OR-ed (`k8s` → `kubernetes`). Jamais de regex utilisateur (ReDoS). Longueur min 3, cap 200 entrées, warning sur termes ambigus (`java`, `windows`…).
+- **Pré-LLM** : match sur titre+summary → bonus `WHITELIST_SCORE_BONUS` (80) ajouté **après** la multiplication par le poids du flux.
+- **Post-review** : match sur `affected`+`description`+`identifier` → tag 🎯 sur la CVE (jamais de retrait), section `## 🎯 Périmètre surveillé` dans le .md, compteur `hits` bumpé dans le store.
+- **Modes** : `boost` (défaut, rien n'est supprimé) | `strict` (opt-in) — les items hors périmètre partent en digest, **aucun rapport** si rien ne matche (pas de fallback), plancher non négociable : une CVE KEV/exploitée est toujours livrée (`WHITELIST_STRICT_EXEMPT_KEV=true`).
+- **Whitelist vide = invisible** : sortie Discord byte-identical (golden test).
+- Métriques : `cybernews_whitelist_hits_total{tech}`, `cybernews_whitelist_strict_empty_total{feed}`.
+
+```bash
+cybernews-agent watch add Kubernetes --alias k8s --by ops   # kind: term (défaut) | prefix
+cybernews-agent watch list
+cybernews-agent watch test "RCE in k8s cluster"
+cybernews-agent watch remove kubernetes
+```
+
+Seed GitOps : `WHITELIST_SEED` (CSV) dans `values.yaml` (bloc `whitelist:`) — complète le store sans jamais supprimer les entrées ajoutées via le bot/CLI ; le wiring ConfigMap arrive avec le bot (PR-B).
+
 ## Kubernetes (Helm)
 
 ```bash

@@ -32,3 +32,27 @@ def test_load_feeds_invalid(tmp_path: Path):
     p.write_text('feeds:\n  - name: x\n')  # missing url
     with pytest.raises(Exception):
         load_feeds(p)
+
+
+# ---------- PR-A: whitelist settings ----------
+
+def test_whitelist_defaults():
+    s = Settings(mistral_api_key='k')
+    assert s.whitelist_enabled is True
+    assert s.whitelist_mode == 'boost'
+    assert s.whitelist_score_bonus == 80.0
+    assert s.whitelist_max_entries == 200
+    assert s.whitelist_strict_exempt_kev is True
+    assert s.whitelist_seed == []
+
+
+def test_whitelist_mode_validator():
+    assert Settings(mistral_api_key='k', whitelist_mode='strict').whitelist_mode == 'strict'
+    with pytest.raises(Exception):
+        Settings(mistral_api_key='k', whitelist_mode='paranoid')
+
+
+def test_whitelist_seed_from_env_csv(monkeypatch):
+    monkeypatch.setenv('WHITELIST_SEED', 'kubernetes, forti ,k8s')
+    s = Settings(mistral_api_key='k')
+    assert s.whitelist_seed == ['kubernetes', 'forti', 'k8s']

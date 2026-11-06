@@ -315,6 +315,9 @@ def build_text_messages(report: FeedReport) -> list[str]:
             vulns.append(v)
 
     header = f'🛡️ **Veille CTI — {md_escape(report.feed_name)}** · {report.period} · {len(vulns)} CVE'
+    n_watch = sum(1 for v in vulns if v.watch_tags)
+    if n_watch:  # PR-A — compte de CVE taguées (pas de technos), masqué si 0
+        header += f' · 🎯 {n_watch} sur votre périmètre'
     delta = ''
     if report.changes:
         counts: dict[str, int] = {}
@@ -344,12 +347,13 @@ def build_text_messages(report: FeedReport) -> list[str]:
             cve = v.identifier.strip().upper()
             kind = change_by_cve.get(cve)
             tag = _DELTA_EMOJI.get(kind, '') if report.changes else ''
+            watch = '🎯' if v.watch_tags else ''
             product = v.affected[0] if v.affected else ''
             desc_short = _clean_prose(v.description, 40)
             exploit = 'Oui (ITW)' if v.exploited_in_wild else ('KEV' if v.kev_listed else 'Non observee')
             source = safe_url(report.sources[0]) if report.sources else ''
             link = f'[{md_escape(_short_url_label(report.sources[0]))}]({source})' if source else ''
-            line = f'• {tag}{md_escape(v.identifier)}' + (f' — {md_escape(_clean_prose(product, 40))}' if product else '')
+            line = f'• {tag}{watch}{md_escape(v.identifier)}' + (f' — {md_escape(_clean_prose(product, 40))}' if product else '')
             if desc_short:
                 line += f' {md_escape(desc_short)}'
             line += f' · exploitation : {exploit}'

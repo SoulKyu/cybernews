@@ -11,6 +11,17 @@ metrics:
 
 discordFormat: text  # text (DS-C compact) | embed (legacy)
 
+# PR-A : whitelist technos (périmètre surveillé) — seed GitOps ; complète le store, ne supprime jamais les entrées bot
+# Wiring ConfigMap : avec le bot Discord (PR-B).
+whitelist:  # INERT jusqu'à PR-B (aucun template ne le consomme encore)
+  # whitelist:
+  enabled: true
+  mode: boost        # boost (+score, rien supprimé) | strict (hors périmètre → digest ; KEV toujours livré)
+  scoreBonus: 80
+  maxEntries: 200
+  strictExemptKev: true
+  seed: ""           # CSV des technos seedées, ex. "kubernetes,forti"
+
 # Vide = API Mistral directe. Sinon l'URL d'une passerelle compatible OpenAI (ex. http://agentgateway.ai-gateway.svc:4000/v1);
 # la clé du Secret est alors celle du client de la passerelle.
 llmBaseUrl: ""
