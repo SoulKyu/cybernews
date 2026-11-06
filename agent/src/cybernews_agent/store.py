@@ -306,8 +306,11 @@ class Store:
         self._db.commit()
         return cur.rowcount > 0
 
-    def watchlist_remove(self, norm: str) -> bool:
-        cur = self._db.execute('DELETE FROM tech_whitelist WHERE norm = ?', (norm,))
+    def watchlist_remove(self, norm: str, kind: str | None = None) -> bool:
+        if kind is None:
+            cur = self._db.execute('DELETE FROM tech_whitelist WHERE norm = ?', (norm,))
+        else:
+            cur = self._db.execute('DELETE FROM tech_whitelist WHERE norm = ? AND kind = ?', (norm, kind))
         self._db.commit()
         return cur.rowcount > 0
 
@@ -429,9 +432,9 @@ class Store:
         if not self.table_exists('tech_whitelist'):
             return None
         rows = self._db.execute(
-            'SELECT pattern, kind, hits FROM tech_whitelist ORDER BY pattern'
+            'SELECT pattern, kind, hits, norm, source FROM tech_whitelist ORDER BY pattern'
         ).fetchall()
-        return [{'pattern': r[0], 'kind': r[1], 'hits': r[2]} for r in rows]
+        return [{'pattern': r[0], 'kind': r[1], 'hits': r[2], 'norm': r[3], 'source': r[4]} for r in rows]
 
     def close(self) -> None:
         self._db.close()

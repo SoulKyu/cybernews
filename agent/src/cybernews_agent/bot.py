@@ -21,10 +21,15 @@ from .config import Settings, load_feeds
 from .discord import CONTENT_MAX, _truncate
 from .report import md_escape
 from .store import Store
+from .watchlist import MIN_LEN, compile_rules, normalize
 
 log = logging.getLogger('cybernews.bot')
 
-MUTATING = frozenset({'feed pause', 'feed resume'})  # exigent canal admin + MANAGE_GUILD
+# exigent canal admin + MANAGE_GUILD (vérifiés ici : Discord ne sait pas restreindre une sous-commande)
+MUTATING = frozenset({'feed pause', 'feed resume', 'whitelist add', 'whitelist remove'})
+MAX_PATTERN_LEN = 100
+MAX_ALIASES = 10
+PUBLIC_HELP = 'Afficher la réponse à tout le salon (défaut : visible par toi seul)'
 MAX_PAUSE_S = 30 * 86400
 _DURATION_RE = re.compile(r'^(\d{1,3})\s*([mhd])$', re.IGNORECASE)
 _CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,}$')
@@ -39,14 +44,12 @@ class CmdContext:
     guild_id: str | None = None
     channel_id: str | None = None
     user_id: str = ''
-    user_roles: tuple[str, ...] = ()
-    is_manager: bool = False  # interaction.user.guild_permissions.manage_guild, vérifié par Discord
+    is_manager: bool = False  # interaction.permissions.manage_guild : calculé par Discord dans le payload
 
 
 @dataclass(frozen=True)
 class CmdReply:
     content: str
-    ephemeral: bool = True
     status: str = 'ok'  # ok | denied | rate_limited | duplicate | bad_request | error | unknown
 
 
@@ -169,8 +172,15 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             return _feed_pause(store, settings, ctx.options.get('name', ''), ctx.options.get('duration', ''))
         case 'feed resume':
             return _feed_resume(store, settings, ctx.options.get('name', ''))
-        case 'watch list':
-            return _watch_list(store)
+        case 'whitelist list':
+            return _whitelist_list(store)
+        case 'whitelist add':
+            o = ctx.options
+            return _whitelist_add(
+                store, settings, o.get('pattern', ''), o.get('kind') or 'term', o.get('aliases', ''), ctx.user_id
+            )
+        case 'whitelist remove':
+            return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
     return CmdReply('Commande inconnue.', status='unknown')
 
 
@@ -191,7 +201,7 @@ def _stats(store: Store, settings: Settings) -> CmdReply:
         lines.append('**Feeds**')
         lines += [f'· `{md_escape(name)}` — {_health(st)}' for name, st in sorted(states.items())]
     count = store.whitelist_count()
-    lines.append('Whitelist techno : non activée' if not count else f'Whitelist techno : {count} entrée(s)')
+    lines.append('Whitelist techno : non activée' if count is None else f'Whitelist techno : {count} entrée(s)')
     return CmdReply('\n'.join(lines))
 
 
@@ -302,7 +312,7 @@ def _feed_resume(store: Store, settings: Settings, name: str) -> CmdReply:
     return CmdReply(f'▶️ `{md_escape(name)}` repris (le backoff automatique reste indépendant).')
 
 
-def _watch_list(store: Store) -> CmdReply:
+def _whitelist_list(store: Store) -> CmdReply:
     rows = store.whitelist_rows()
     if rows is None:
         return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).')
@@ -312,6 +322,65 @@ def _watch_list(store: Store) -> CmdReply:
     lines += [f'· `{md_escape(r["pattern"])}` ({md_escape(str(r["kind"]))}, {r["hits"] or 0} hit(s))' for r in rows[:30]]
     if len(rows) > 30:
         lines.append(f'… et {len(rows) - 30} autre(s)')
+    return CmdReply('\n'.join(lines))
+
+
+def _whitelist_add(store: Store, settings: Settings, pattern: str, kind: str, aliases: str, user_id: str) -> CmdReply:
+    """Mêmes règles que la CLI (compile_rules) : pas de regex, pas d'identifiant CVE, 3 car. min, cap."""
+    if not settings.whitelist_enabled:
+        return CmdReply('Whitelist désactivée (`WHITELIST_ENABLED=false`).', status='bad_request')
+    pattern = pattern.strip()
+    alias_list = [a.strip() for a in aliases.split(',') if a.strip()]
+    if kind not in ('term', 'prefix'):
+        return CmdReply('Type attendu : `term` ou `prefix`.', status='bad_request')
+    if not pattern or len(pattern) > MAX_PATTERN_LEN or any(len(a) > MAX_PATTERN_LEN for a in alias_list):
+        return CmdReply(f'Pattern requis, {MAX_PATTERN_LEN} caractères max.', status='bad_request')
+    if len(alias_list) > MAX_ALIASES:
+        return CmdReply(f'{MAX_ALIASES} alias max.', status='bad_request')
+    rows = store.whitelist_rows()
+    if rows is None:
+        return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).', status='bad_request')
+    rules, warnings = compile_rules([{'pattern': pattern, 'kind': kind, 'aliases': alias_list}], max_entries=1)
+    if not rules:
+        return CmdReply('Refusé : ' + md_escape('; '.join(warnings) or 'pattern inutilisable'), status='bad_request')
+    if any(r['norm'] == rules[0].norm and r['kind'] == kind for r in rows):
+        return CmdReply(f'`{md_escape(pattern)}` est déjà dans la whitelist.', status='bad_request')
+    if len(rows) >= settings.whitelist_max_entries:
+        return CmdReply(f'Whitelist pleine ({settings.whitelist_max_entries} entrées max).', status='bad_request')
+    kept = [a for a in alias_list if len(normalize(a)) >= MIN_LEN]  # même filtre que compile_rules
+    if not store.watchlist_add(pattern, kind=kind, aliases=kept, added_by=f'discord:{user_id}', source='bot'):
+        return CmdReply(f'`{md_escape(pattern)}` est déjà dans la whitelist.', status='bad_request')  # course
+    lines = [f'🎯 ajouté : `{md_escape(pattern)}` ({kind})']
+    lines += [f'⚠️ {md_escape(w)}' for w in warnings]
+    return CmdReply('\n'.join(lines))
+
+
+def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdReply:
+    rows = store.whitelist_rows()
+    if rows is None:
+        return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).', status='bad_request')
+    shown = md_escape(pattern.strip()[:MAX_PATTERN_LEN])
+    norm = normalize(pattern.strip()[:MAX_PATTERN_LEN])
+    matched = [r for r in rows if r['norm'] == norm]
+    if not matched:
+        return CmdReply(f'`{shown}` introuvable dans la whitelist.', status='bad_request')
+    # le seed (source 'values', ou listé dans WHITELIST_SEED) est ré-appliqué en `term` à chaque cycle :
+    # le retirer ici serait annulé quelques minutes plus tard
+    seeded = {normalize(p) for p in settings.whitelist_seed}
+
+    def protected(r: dict) -> bool:
+        return r['source'] == 'values' or (r['norm'] in seeded and r['kind'] == 'term')
+
+    removable = [r for r in matched if not protected(r)]
+    seed_note = f'`{shown}` vient de `WHITELIST_SEED` (GitOps) : retire-le des values puis redéploie.'
+    if not removable:
+        return CmdReply(seed_note, status='bad_request')
+    for r in removable:
+        store.watchlist_remove(norm, r['kind'])
+    kinds = ', '.join(sorted(str(r['kind']) for r in removable))
+    lines = [f'🗑️ retiré : `{shown}` ({kinds})']
+    if len(removable) < len(matched):
+        lines.append('Le `term` reste : ' + seed_note)
     return CmdReply('\n'.join(lines))
 
 
@@ -348,16 +417,13 @@ def _register(tree: app_commands.CommandTree) -> None:
         await _serve(interaction, 'stats')
 
     @tree.command(name='cve', description='Détail KEV/EPSS/rapports d\'une CVE')
-    @app_commands.describe(id='Identifiant CVE, ex. CVE-2026-1234')
-    async def cve(interaction: discord.Interaction, id: str) -> None:
-        await _serve(interaction, 'cve', {'id': id})
+    @app_commands.describe(id='Identifiant CVE, ex. CVE-2026-1234', public=PUBLIC_HELP)
+    async def cve(interaction: discord.Interaction, id: str, public: bool = False) -> None:
+        await _serve(interaction, 'cve', {'id': id}, public=public)
 
-    # Discord ne sait pas restreindre une sous-commande : le MANAGE_GUILD (32) est porté par le groupe
-    # (les mutations restent aussi vérifiées côté handler).
-    group = app_commands.Group(
-        name='feed', description='État, pause et reprise des flux',
-        default_permissions=discord.Permissions(manage_guild=True),
-    )
+    # Groupes ouverts à tous : Discord ne sait pas restreindre une sous-commande, donc pause/resume et
+    # add/remove sont gardés côté handler (salon admin + MANAGE_GUILD, ce dernier fourni par Discord).
+    group = app_commands.Group(name='feed', description='État, pause et reprise des flux')
 
     @group.command(name='list', description='Liste les flux et leur état')
     async def feed_list(interaction: discord.Interaction) -> None:
@@ -375,18 +441,37 @@ def _register(tree: app_commands.CommandTree) -> None:
 
     tree.add_command(group)
 
-    watch = app_commands.Group(name='watch', description='Whitelist techno (lecture seule)')
+    whitelist = app_commands.Group(name='whitelist', description='Whitelist techno (périmètre surveillé)')
 
-    @watch.command(name='list', description='Affiche la whitelist techno')
-    async def watch_list(interaction: discord.Interaction) -> None:
-        await _serve(interaction, 'watch list')
+    @whitelist.command(name='list', description='Affiche la whitelist techno')
+    @app_commands.describe(public=PUBLIC_HELP)
+    async def whitelist_list(interaction: discord.Interaction, public: bool = False) -> None:
+        await _serve(interaction, 'whitelist list', public=public)
 
-    tree.add_command(watch)
+    @whitelist.command(name='add', description='Ajoute une techno (salon admin, Gérer le serveur)')
+    @app_commands.describe(
+        pattern='Techno, ex. FortiOS', kind='term : mot entier · prefix : préfixe vendeur (ex. forti)',
+        aliases='Alias séparés par des virgules, ex. k8s,kube',
+    )
+    @app_commands.choices(kind=[app_commands.Choice(name=k, value=k) for k in ('term', 'prefix')])
+    async def whitelist_add(
+        interaction: discord.Interaction, pattern: app_commands.Range[str, 1, MAX_PATTERN_LEN],
+        kind: str = 'term', aliases: app_commands.Range[str, 0, 400] = '',
+    ) -> None:
+        await _serve(interaction, 'whitelist add', {'pattern': pattern, 'kind': kind, 'aliases': aliases})
+
+    @whitelist.command(name='remove', description='Retire une techno (salon admin, Gérer le serveur)')
+    @app_commands.describe(pattern='Techno à retirer')
+    async def whitelist_remove(
+        interaction: discord.Interaction, pattern: app_commands.Range[str, 1, MAX_PATTERN_LEN],
+    ) -> None:
+        await _serve(interaction, 'whitelist remove', {'pattern': pattern})
+
+    tree.add_command(whitelist)
 
 
 def context_from_interaction(interaction: discord.Interaction, command: str, options: dict) -> CmdContext:
     user = interaction.user
-    perms = getattr(user, 'guild_permissions', None)
     return CmdContext(
         command=command,
         options={k: str(v) for k, v in options.items()},
@@ -394,18 +479,23 @@ def context_from_interaction(interaction: discord.Interaction, command: str, opt
         guild_id=str(interaction.guild_id) if interaction.guild_id else None,
         channel_id=str(interaction.channel_id) if interaction.channel_id else None,
         user_id=str(user.id),
-        user_roles=tuple(str(r.id) for r in getattr(user, 'roles', ()) or ()),
-        is_manager=bool(getattr(perms, 'manage_guild', False)),
+        # permissions calculées par Discord (payload) : sans intent GUILDS, user.guild_permissions est toujours vide
+        is_manager=bool(interaction.guild_id and interaction.permissions.manage_guild),
     )
 
 
-async def _serve(interaction: discord.Interaction, command: str, options: dict | None = None) -> None:
+async def _serve(
+    interaction: discord.Interaction, command: str, options: dict | None = None, *, public: bool = False,
+) -> None:
     settings: Settings = interaction.client.settings
     store: Store = interaction.client.store
-    ctx = context_from_interaction(interaction, command, options or {})
+    options = dict(options or {})
+    if public:
+        options['public'] = True  # audité : la réponse a été diffusée au salon
+    ctx = context_from_interaction(interaction, command, options)
     # defer AVANT le handler : il touche SQLite, donc il peut dépasser la fenêtre de 3 s de Discord.
     try:
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(ephemeral=not public, thinking=True)
     except discord.HTTPException:  # redélivrance gateway : un autre traitement a déjà la main
         log.warning('interaction %s déjà acquittée (%s) : commande non rejouée', interaction.id, command)
         return
@@ -415,7 +505,7 @@ async def _serve(interaction: discord.Interaction, command: str, options: dict |
     try:
         await interaction.followup.send(
             _truncate(reply.content, CONTENT_MAX),  # 2000 unités : au-delà Discord renvoie 50035
-            ephemeral=reply.ephemeral, allowed_mentions=discord.AllowedMentions.none(),
+            ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(),
         )
     except discord.HTTPException:  # la commande a déjà pris effet : on ne la rejoue pas
         log.exception('followup %s échoué', command)

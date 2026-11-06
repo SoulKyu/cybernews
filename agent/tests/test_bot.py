@@ -107,7 +107,7 @@ async def test_stats_shows_runs_and_no_secrets(store, settings):
     assert '1500' in reply.content
     assert 'super-secret-token' not in reply.content
     assert 'webhooks' not in reply.content  # jamais d'URL de webhook
-    assert 'Whitelist techno : non activée' in reply.content
+    assert 'Whitelist techno : 0 entrée(s)' in reply.content  # table présente mais vide ≠ non activée
 
 
 async def test_stats_reports_feed_health(store, settings):
@@ -197,7 +197,7 @@ async def test_rate_limit_global_per_minute(store, settings):
 async def test_watch_list_without_table(store, settings):
     store._db.execute('DROP TABLE IF EXISTS tech_whitelist')  # simule un schéma sans la table
     store._db.commit()
-    reply = await handle(ctx(command='watch list'), store, settings)
+    reply = await handle(ctx(command='whitelist list'), store, settings)
     assert 'non activée' in reply.content
 
 
@@ -207,7 +207,7 @@ async def test_watch_list_reads_whitelist_when_present(store, settings):
     )
     store._db.execute("INSERT INTO tech_whitelist (pattern, norm, kind, hits, added_by, added_at) VALUES ('kubernetes', 'kubernetes', 'term', 3, 'u', '2026-11-06')")
     store._db.commit()
-    reply = await handle(ctx(command='watch list'), store, settings)
+    reply = await handle(ctx(command='whitelist list'), store, settings)
     assert 'kubernetes' in reply.content and '3 hit' in reply.content
 
 
@@ -239,11 +239,10 @@ async def test_handler_never_raises_on_broken_store(store, settings, monkeypatch
 # --- client discord.py (aucun socket) ---
 
 
-async def test_commands_registered_with_manage_guild_on_mutations(store, settings):
+async def test_commands_registered(store, settings):
     client = B.Bot(settings, store)
     payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
-    assert set(payload) == {'stats', 'cve', 'feed', 'watch'}
-    assert payload['feed']['default_member_permissions'] == 32  # MANAGE_GUILD
+    assert set(payload) == {'stats', 'cve', 'feed', 'whitelist'}
     assert payload['stats']['default_member_permissions'] is None
     subs = {o['name'] for o in payload['feed']['options']}
     assert subs == {'list', 'pause', 'resume'}
@@ -405,7 +404,7 @@ def _interaction(calls, store, settings, guild_id=GUILD):
 
     return SimpleNamespace(
         id=1234, guild_id=guild_id, channel_id=ADMIN_CHANNEL,
-        user=SimpleNamespace(id='u-1', roles=(), guild_permissions=SimpleNamespace(manage_guild=True)),
+        user=SimpleNamespace(id='u-1'), permissions=SimpleNamespace(manage_guild=True),
         client=SimpleNamespace(settings=settings, store=store),
         response=_FakeResponse(calls), followup=_FakeFollowup(calls),
     )
@@ -538,4 +537,196 @@ def test_commands_are_registered_on_the_guild(store, settings):
     """sync(guild=) n'envoie que les commandes de la guilde : sans copie, Discord reçoit une liste vide."""
     client = B.Bot(settings, store)
     names = {c.name for c in client.tree.get_commands(guild=client.guild)}
-    assert names == {'stats', 'cve', 'feed', 'watch'}
+    assert names == {'stats', 'cve', 'feed', 'whitelist'}
+
+
+# --- PR C : /watch add|remove, option public:, /feed list ouvert ---
+
+
+async def test_whitelist_add_then_remove(store, settings):
+    added = await handle(
+        ctx(command='whitelist add', options={'pattern': 'Kubernetes', 'kind': 'term', 'aliases': 'k8s, kube'}),
+        store, settings,
+    )
+    assert added.status == 'ok', added.content
+    row = store.watchlist_all()[0]
+    assert (row['pattern'], row['kind'], row['source'], row['added_by']) == ('Kubernetes', 'term', 'bot', 'discord:u-1')
+    assert set(row['aliases']) == {'k8s', 'kube'}
+
+    removed = await handle(
+        ctx(command='whitelist remove', options={'pattern': 'kubernetes'}, interaction_id='i-2', user_id='u-2'),
+        store, settings,
+    )
+    assert removed.status == 'ok'
+    assert store.watchlist_all() == []
+
+
+async def test_whitelist_writes_need_admin_channel_and_manage_guild(store, settings):
+    opts = {'pattern': 'fortios', 'kind': 'term'}
+    wrong_channel = await handle(ctx(command='whitelist add', options=opts, channel_id='999'), store, settings)
+    not_manager = await handle(ctx(command='whitelist remove', options=opts, interaction_id='i-2', is_manager=False),
+                               store, settings)
+    assert wrong_channel.status == not_manager.status == 'denied'
+    assert store.watchlist_all() == []
+
+
+@pytest.mark.parametrize('opts', [
+    {'pattern': 'CVE-2026-1234', 'kind': 'term'},   # identifiant, pas une techno
+    {'pattern': 'ab', 'kind': 'term'},              # trop court après normalisation
+    {'pattern': 'fortios', 'kind': 'regex'},        # pas de regex utilisateur (ReDoS)
+    {'pattern': 'x' * 101, 'kind': 'term'},         # borne de taille
+    {'pattern': 'fortios', 'aliases': ','.join(f'alias{i}' for i in range(11))},  # 10 alias max
+])
+async def test_whitelist_add_rejects_bad_input(store, settings, opts):
+    reply = await handle(ctx(command='whitelist add', options=opts), store, settings)
+    assert reply.status == 'bad_request'
+    assert store.watchlist_all() == []
+
+
+async def test_whitelist_add_duplicate(store, settings):
+    first = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    settings.bot_command_cooldown_s = 0
+    dup = await handle(ctx(command='whitelist add', options={'pattern': 'FortiOS'}, interaction_id='i-2'), store, settings)
+    assert first.status == 'ok'
+    assert dup.status == 'bad_request' and 'déjà dans la whitelist' in dup.content
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_add_cap(store, settings):
+    settings.whitelist_max_entries = 1
+    settings.bot_command_cooldown_s = 0
+    await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    full = await handle(ctx(command='whitelist add', options={'pattern': 'exchange'}, interaction_id='i-2'), store, settings)
+    again = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}, interaction_id='i-3'), store, settings)
+    assert full.status == 'bad_request' and 'Whitelist pleine' in full.content
+    assert 'déjà dans la whitelist' in again.content  # le doublon est signalé comme tel, même à pleine capacité
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_remove_unknown(store, settings):
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'nope-nope'}), store, settings)
+    assert reply.status == 'bad_request'
+
+
+async def test_serve_public_reply_is_visible_to_the_channel(store, settings, monkeypatch):
+    calls = []
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply('pong')
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
+    assert calls[0][1]['ephemeral'] is False  # la visibilité se décide au defer, pas au followup
+    assert calls[1][2]['ephemeral'] is False
+    assert calls[1][2]['allowed_mentions'].everyone is False
+
+
+def test_command_surface(store, settings):
+    """/feed list ouvert à tous (droits vérifiés par le handler) ; public: seulement en lecture seule."""
+    client = B.Bot(settings, store)
+    payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
+    assert payload['feed']['default_member_permissions'] is None
+    subs = {o['name']: o for o in payload['whitelist']['options']}
+    assert set(subs) == {'list', 'add', 'remove'}
+
+    def has_public(opts):
+        return any(o['name'] == 'public' for o in opts or [])
+
+    assert has_public(payload['cve']['options'])
+    assert has_public(subs['list'].get('options'))
+    assert not has_public(subs['add'].get('options')) and not has_public(subs['remove'].get('options'))
+
+
+def _real_interaction(permissions: str, user_id: str = '7'):
+    """Vrai discord.Interaction construit depuis un payload gateway, avec intents=0 comme en prod."""
+    import discord
+
+    client = discord.Client(intents=discord.Intents.none())
+    st = client._connection
+    st.user = discord.ClientUser(state=st, data={'id': '222', 'username': 'bot', 'discriminator': '0', 'avatar': None})
+    return discord.Interaction(state=st, data={
+        'id': '111', 'application_id': '222', 'type': 2, 'token': 't', 'version': 1,
+        'attachment_size_limit': 8388608, 'guild_id': GUILD, 'channel_id': ADMIN_CHANNEL,
+        'locale': 'fr', 'guild_locale': 'fr', 'guild': {'id': GUILD, 'locale': 'fr', 'features': []},
+        'app_permissions': '0', 'data': {'id': '333', 'name': 'whitelist', 'type': 1},
+        'member': {
+            'user': {'id': user_id, 'username': 'u', 'discriminator': '0', 'global_name': None, 'avatar': None},
+            'roles': ['9'], 'permissions': permissions, 'joined_at': '2026-01-01T00:00:00+00:00',
+            'deaf': False, 'mute': False, 'flags': 0,
+        },
+    })
+
+
+def test_manage_guild_comes_from_the_interaction_payload():
+    """Sans intent GUILDS, les rôles ne sont jamais en cache : guild_permissions est toujours vide.
+    Seules les permissions calculées par Discord dans le payload font foi."""
+    admin = B.context_from_interaction(_real_interaction('32'), 'whitelist add', {})
+    member = B.context_from_interaction(_real_interaction('2048'), 'whitelist add', {})  # SEND_MESSAGES seul
+    assert admin.is_manager is True
+    assert member.is_manager is False
+
+
+async def test_whitelist_remove_refuses_gitops_seed(store, settings):
+    store.watchlist_add('fortios', source='values')
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'fortios'}), store, settings)
+    assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_remove_reports_every_deleted_kind(store, settings):
+    store.watchlist_add('forti', kind='term', source='bot')
+    store.watchlist_add('forti', kind='prefix', source='bot')
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), store, settings)
+    assert reply.status == 'ok' and 'term' in reply.content and 'prefix' in reply.content
+    assert store.watchlist_all() == []
+
+
+async def test_whitelist_add_refused_when_whitelist_disabled(store, settings):
+    settings.whitelist_enabled = False
+    reply = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    assert reply.status == 'bad_request' and 'WHITELIST_ENABLED' in reply.content
+    assert store.watchlist_all() == []
+
+
+@pytest.mark.parametrize('command', ['whitelist add', 'whitelist remove'])
+async def test_whitelist_writes_without_table(store, settings, command):
+    store._db.execute('DROP TABLE tech_whitelist')
+    store._db.commit()
+    reply = await handle(ctx(command=command, options={'pattern': 'fortios'}), store, settings)
+    assert reply.status == 'bad_request' and 'non activée' in reply.content
+
+
+async def test_whitelist_add_drops_short_aliases_before_storing(store, settings):
+    await handle(ctx(command='whitelist add', options={'pattern': 'kubernetes', 'aliases': 'k8s,k'}), store, settings)
+    assert store.watchlist_all()[0]['aliases'] == ['k8s']
+
+
+async def test_public_flag_is_audited(store, settings, monkeypatch):
+    calls = []
+    await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
+    opts = json.loads(store._db.execute('SELECT options FROM bot_commands').fetchone()[0])
+    assert opts == {'id': 'CVE-2026-1', 'public': 'True'}
+
+
+async def test_whitelist_remove_refuses_a_pattern_listed_in_the_seed(store, settings):
+    """Ajouté par le bot AVANT d'entrer dans WHITELIST_SEED : la ligne garde source='bot', mais le seed
+    la recréerait au cycle suivant — le retrait doit être refusé quand même."""
+    store.watchlist_add('FortiOS', source='bot')
+    settings.whitelist_seed = ['Kubernetes', 'fortios']
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'FORTIOS'}), store, settings)
+    assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
+    assert len(store.watchlist_all()) == 1
+
+
+async def test_whitelist_remove_keeps_seed_term_but_removes_bot_prefix(store, settings):
+    """Le seed ne recrée que des `term` : un `prefix` ajouté par le bot reste retirable."""
+    store.watchlist_add('forti', kind='term', source='values')
+    store.watchlist_add('forti', kind='prefix', source='bot')
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), store, settings)
+    assert reply.status == 'ok' and 'prefix' in reply.content and 'WHITELIST_SEED' in reply.content
+    assert [(r['kind'], r['source']) for r in store.watchlist_all()] == [('term', 'values')]
+
+
+async def test_stats_distinguishes_empty_from_missing_whitelist(store, settings):
+    reply = await handle(ctx(), store, settings)
+    assert 'Whitelist techno : 0 entrée(s)' in reply.content
