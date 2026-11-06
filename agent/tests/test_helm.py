@@ -61,3 +61,63 @@ def test_helm_template_if_available():
     assert spec['automountServiceAccountToken'] is False
     env_names = {e['name'] for e in c['env']}
     assert {'MISTRAL_API_KEY', 'DISCORD_WEBHOOK_URL', 'POLL_INTERVAL_S'} <= env_names
+
+
+# --- PR-B : bot Discord (gateway sortante, aucun Ingress ni port public) ---
+
+
+def test_values_have_bot_block_disabled_by_default():
+    values = yaml.safe_load((CHART / 'values.yaml').read_text())
+    assert values['bot'] == {'enabled': False, 'guildId': '', 'adminChannelIds': ''}
+    assert values['secret']['keys']['discordBotToken'] == 'DISCORD_BOT_TOKEN'
+
+
+def test_no_ingress_template():
+    assert not (CHART / 'templates' / 'ingress.yaml').exists()
+    assert not (CHART / 'templates' / 'httproute.yaml').exists()
+
+
+def _render(*args: str) -> list[dict]:
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    out = subprocess.run(
+        ['helm', 'template', str(CHART), *args], capture_output=True, text=True, check=True
+    ).stdout
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
+def test_bot_disabled_by_default_renders_no_bot_env():
+    docs = _render()
+    dep = next(d for d in docs if d['kind'] == 'Deployment')
+    env = {e['name']: e for e in dep['spec']['template']['spec']['containers'][0]['env']}
+    assert 'DISCORD_BOT_TOKEN' not in env  # absent = comportement actuel bit-à-bit
+    assert 'Ingress' not in {d['kind'] for d in docs}
+    assert not any(d['kind'] == 'Service' and 'bot' in str(d.get('metadata', {}).get('name', '')) for d in docs)
+
+
+def test_bot_enabled_renders_optional_token_env():
+    docs = _render('--set', 'bot.enabled=true', '--set', 'bot.guildId=123456789',
+                   '--set', 'bot.adminChannelIds=111\\,222')
+    dep = next(d for d in docs if d['kind'] == 'Deployment')
+    container = dep['spec']['template']['spec']['containers'][0]
+    env = {e['name']: e for e in container['env']}
+    token = env['DISCORD_BOT_TOKEN']['valueFrom']['secretKeyRef']
+    assert token['key'] == 'DISCORD_BOT_TOKEN'
+    assert token['optional'] is True  # un Secret sans la clé ne bloque pas le démarrage
+    assert env['DISCORD_GUILD_ID']['value'] == '123456789'
+    assert env['DISCORD_ADMIN_CHANNEL_IDS']['value'] == '111,222'
+    assert 'Ingress' not in {d['kind'] for d in docs}
+    assert [p['containerPort'] for p in container['ports']] == [8080]  # aucun port bot
+
+
+def test_secret_template_carries_bot_token_key():
+    docs = _render('--set', 'secret.create=true', '--set', 'secret.mistralApiKey=k',
+                   '--set', 'secret.discordBotToken=tok')
+    secret = next(d for d in docs if d['kind'] == 'Secret')
+    assert secret['stringData']['DISCORD_BOT_TOKEN'] == 'tok'
+    assert secret['stringData']['MISTRAL_API_KEY'] == 'k'

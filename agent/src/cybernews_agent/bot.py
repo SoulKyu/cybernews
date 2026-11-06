@@ -1,0 +1,417 @@
+"""Bot Discord — slash commands MVP (gateway, `intents=0`, guild-scoped).
+
+Le handler est pur : `handle(CmdContext, Store, Settings) -> CmdReply`, aucun socket, donc
+testable directement. Le client discord.py ne fait que traduire une interaction en CmdContext
+et renvoyer la réponse en éphémère.
+
+Choix : gateway (WSS) et non endpoint HTTP d'interactions → pas d'Ingress, pas de port public,
+pas de vérification Ed25519. Les commandes sont enregistrées sur UNE guilde (sync instantané).
+"""
+
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+import discord
+from discord import app_commands
+
+from .config import Settings, load_feeds
+from .report import md_escape
+from .store import Store
+
+log = logging.getLogger('cybernews.bot')
+
+MUTATING = frozenset({'feed pause', 'feed resume'})  # exigent canal admin + MANAGE_GUILD
+MAX_PAUSE_S = 30 * 86400
+_DURATION_RE = re.compile(r'^(\d{1,3})\s*([mhd])$', re.IGNORECASE)
+_CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,}$')
+
+
+@dataclass(frozen=True)
+class CmdContext:
+    """Tout ce que le handler a besoin de savoir d'une interaction — rien de discord.py."""
+    command: str
+    options: dict[str, str] = field(default_factory=dict)
+    interaction_id: str = ''
+    guild_id: str | None = None
+    channel_id: str | None = None
+    user_id: str = ''
+    user_roles: tuple[str, ...] = ()
+    is_manager: bool = False  # interaction.user.guild_permissions.manage_guild, vérifié par Discord
+
+
+@dataclass(frozen=True)
+class CmdReply:
+    content: str
+    ephemeral: bool = True
+    status: str = 'ok'  # ok | denied | rate_limited | duplicate | bad_request | error | unknown
+
+
+class RateLimiter:
+    """Cooldown par utilisateur + plafond global par minute, en mémoire (1 replica, PVC RWO)."""
+
+    def __init__(self, cooldown_s: float, per_minute: int) -> None:
+        self.cooldown_s = cooldown_s
+        self.per_minute = per_minute
+        self._last: dict[str, float] = {}
+        self._global: list[float] = []
+
+    def allow(self, user_id: str, now: float) -> bool:
+        self._global = [t for t in self._global if now - t < 60]
+        if len(self._global) >= self.per_minute:
+            return False
+        last = self._last.get(user_id)
+        if last is not None and now - last < self.cooldown_s:
+            return False
+        if len(self._last) > 1000:  # borne mémoire : on oublie les utilisateurs inactifs
+            self._last = {u: t for u, t in self._last.items() if now - t < 3600}
+        self._last[user_id] = now
+        self._global.append(now)
+        return True
+
+
+_limiter: RateLimiter | None = None
+
+
+def _get_limiter(settings: Settings) -> RateLimiter:
+    global _limiter
+    if (
+        _limiter is None
+        or _limiter.cooldown_s != settings.bot_command_cooldown_s
+        or _limiter.per_minute != settings.bot_max_commands_per_min
+    ):
+        _limiter = RateLimiter(settings.bot_command_cooldown_s, settings.bot_max_commands_per_min)
+    return _limiter
+
+
+def reset_rate_limit() -> None:
+    """Tests : repartir d'un limiteur vierge."""
+    global _limiter
+    _limiter = None
+
+
+async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
+    """Point d'entrée unique. Guards dans l'ordre : guilde → canal admin → MANAGE_GUILD →
+    rate-limit → idempotence → commande. Toute interaction est auditée dans bot_commands."""
+
+    def deny(content: str, status: str = 'denied', error: str | None = None) -> CmdReply:
+        reply = CmdReply(content, status=status)
+        _record(store, ctx, reply, error)
+        return reply
+
+    # 1. DM ou autre guilde : on ignore (aucune réponse visible) mais on audite
+    if ctx.guild_id is None or str(ctx.guild_id) != str(settings.discord_guild_id):
+        return deny('', error='dm or foreign guild')
+    # 2. allowlist de salons admin — vide = écritures désactivées
+    if ctx.command in MUTATING:
+        if not settings.discord_admin_channel_ids:
+            return deny('Écritures désactivées : `DISCORD_ADMIN_CHANNEL_IDS` est vide.')
+        if str(ctx.channel_id) not in settings.discord_admin_channel_ids:
+            return deny('Canal non autorisé pour cette commande.')
+        # 3. MANAGE_GUILD, vérifié par Discord côté serveur (jamais un filtre client)
+        if not ctx.is_manager:
+            return deny('Permission `Gérer le serveur` requise.')
+    # 4. idempotence : Discord rejoue une interaction non acquittée — on la reconnaît AVANT le
+    #    rate-limit pour qu'un retry ne consomme pas le quota ni ne ré-exécute la commande
+    if store.bot_command_seen(ctx.interaction_id):
+        return CmdReply('Commande déjà traitée.', status='duplicate')
+    # 5. rate-limit (mémoire)
+    if not _get_limiter(settings).allow(ctx.user_id, time.monotonic()):
+        return deny('Trop de commandes — réessaie dans quelques secondes.', status='rate_limited')
+
+    try:
+        reply = await _dispatch(ctx, store, settings)
+    except Exception as e:
+        log.exception('bot command %s failed', ctx.command)
+        reply = CmdReply('Erreur interne — voir les logs du pod.', status='error')
+        _record(store, ctx, reply, f'{type(e).__name__}: {e}')
+        return reply
+    _record(store, ctx, reply)
+    return reply
+
+
+def _record(store: Store, ctx: CmdContext, reply: CmdReply, error: str | None = None) -> None:
+    from . import metrics as M
+
+    M.BOT_COMMANDS.labels(ctx.command, reply.status).inc()
+    store.bot_command_record(
+        ctx.interaction_id, ctx.command, ctx.options,
+        guild_id=ctx.guild_id, channel_id=ctx.channel_id, user_id=ctx.user_id,
+        status=reply.status, error=error,
+    )
+
+
+async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
+    match ctx.command:
+        case 'stats':
+            return _stats(store, settings)
+        case 'cve':
+            return _cve(store, ctx.options.get('id', ''))
+        case 'feed list':
+            return _feed_list(store, settings)
+        case 'feed pause':
+            return _feed_pause(store, settings, ctx.options.get('name', ''), ctx.options.get('duration', ''))
+        case 'feed resume':
+            return _feed_resume(store, settings, ctx.options.get('name', ''))
+        case 'watch list':
+            return _watch_list(store)
+    return CmdReply('Commande inconnue.', status='unknown')
+
+
+# --- commandes -------------------------------------------------------------
+
+
+def _stats(store: Store, settings: Settings) -> CmdReply:
+    """Runs 24 h, tokens, santé des feeds, whitelist, taille de la base. Jamais de secret ni d'URL."""
+    runs = store.runs_summary(datetime.now().astimezone() - timedelta(hours=24))
+    lines = [
+        '**Veille CTI — 24 h**',
+        f'Runs : {runs["ok"]} ok · {runs["err"]} erreur(s)',
+        f'Tokens LLM : {runs["tokens"]}',
+        f'Base : {store.db_size_bytes() / 1024:.0f} Kio',
+    ]
+    states = store.feed_states()
+    if states:
+        lines.append('**Feeds**')
+        lines += [f'· `{md_escape(name)}` — {_health(st)}' for name, st in sorted(states.items())]
+    count = store.whitelist_count()
+    lines.append('Whitelist techno : non activée' if not count else f'Whitelist techno : {count} entrée(s)')
+    return CmdReply('\n'.join(lines))
+
+
+def _health(st: dict) -> str:
+    now = datetime.now().astimezone()
+
+    def future(key: str) -> datetime | None:
+        try:
+            when = datetime.fromisoformat(st[key]) if st.get(key) else None
+        except ValueError:
+            return None
+        return when if when and when > now else None
+
+    if paused := future('paused_until'):
+        return f'⏸ en pause jusqu\'à {paused:%Y-%m-%d %H:%M}'
+    if backoff := future('disabled_until'):
+        return f'⏳ backoff jusqu\'à {backoff:%Y-%m-%d %H:%M}'
+    if st.get('consecutive_failures'):
+        return f'⚠️ {st["consecutive_failures"]} échec(s) consécutif(s)'
+    last = st.get('last_success')
+    if not last:
+        return 'jamais vu'
+    try:
+        age = now - datetime.fromisoformat(last)
+    except ValueError:
+        return 'état illisible'
+    return f'ok (dernier fetch il y a {age.total_seconds() / 3600:.1f} h)'
+
+
+def _cve(store: Store, raw: str) -> CmdReply:
+    cve = raw.strip().upper()
+    if not _CVE_RE.match(cve):
+        return CmdReply('Identifiant attendu : `CVE-AAAA-NNNN`.', status='bad_request')
+    d = store.cve_detail(cve)
+    now = datetime.now().astimezone()
+
+    def age(iso: str | None) -> str:
+        if not iso:
+            return 'âge inconnu'
+        try:
+            delta = now - datetime.fromisoformat(iso)
+        except ValueError:
+            return 'âge inconnu'
+        return f'il y a {delta.total_seconds() / 3600:.1f} h'
+
+    lines = [f'**{md_escape(cve)}**']
+    kev = d['kev']
+    if kev:
+        added = md_escape(str(kev.get('dateAdded', '?')))
+        ransom = ' · rançongiciel connu' if str(kev.get('knownRansomwareCampaignUse', '')).lower() == 'known' else ''
+        lines.append(f'KEV : oui, ajoutée le {added}{ransom} (cache {age(d["kev_fetched_at"])})')
+    else:
+        lines.append(f'KEV : non listée (cache {age(d["kev_fetched_at"]) if d["kev_fetched_at"] else "vide"})')
+    if d['epss'] is not None:
+        lines.append(f'EPSS : {d["epss"]:.1%} (cache {age(d["epss_fetched_at"])})')
+    else:
+        lines.append('EPSS : pas de score en cache')
+    if d['reports']:
+        lines.append('**Rapports**')
+        lines += [
+            f'· {r["date"]} · `{md_escape(r["feed"])}` · {md_escape(str(r["severity"]))}'
+            + (' · ⚠️ ITW' if r['exploited_in_wild'] else '')
+            for r in d['reports']
+        ]
+    else:
+        lines.append('Aucun rapport passé ne la référence.')
+    return CmdReply('\n'.join(lines))
+
+
+def _feed_names(settings: Settings) -> list[str]:
+    try:
+        return [f.name for f in load_feeds(settings.feeds_config)]
+    except Exception:
+        log.exception('feeds.yaml illisible')
+        return []
+
+
+def _feed_list(store: Store, settings: Settings) -> CmdReply:
+    feeds = load_feeds(settings.feeds_config) if settings.feeds_config.exists() else []
+    if not feeds:
+        return CmdReply('Aucun flux configuré (feeds.yaml).', status='bad_request')
+    lines = ['**Flux**']
+    for f in feeds:
+        st = store.feed_state(f.name)
+        state = _health(st) if st else 'jamais vu'
+        lines.append(f'· `{md_escape(f.name)}` ({md_escape(f.category)}) — {state}')
+    return CmdReply('\n'.join(lines))
+
+
+def _feed_pause(store: Store, settings: Settings, name: str, duration: str) -> CmdReply:
+    name = name.strip()
+    if name not in _feed_names(settings):
+        return CmdReply(f'Flux inconnu : `{md_escape(name)}`.', status='bad_request')
+    m = _DURATION_RE.match(duration.strip())
+    if not m:
+        return CmdReply('Durée requise, ex. `30m`, `2h`, `1d`.', status='bad_request')
+    seconds = min(int(m.group(1)) * {'m': 60, 'h': 3600, 'd': 86400}[m.group(2).lower()], MAX_PAUSE_S)
+    until = datetime.now().astimezone() + timedelta(seconds=seconds)
+    store.feed_pause(name, until.isoformat())
+    return CmdReply(f'⏸ `{md_escape(name)}` en pause jusqu\'à {until:%Y-%m-%d %H:%M}.')
+
+
+def _feed_resume(store: Store, settings: Settings, name: str) -> CmdReply:
+    name = name.strip()
+    if name not in _feed_names(settings):
+        return CmdReply(f'Flux inconnu : `{md_escape(name)}`.', status='bad_request')
+    store.feed_resume(name)
+    return CmdReply(f'▶️ `{md_escape(name)}` repris (le backoff automatique reste indépendant).')
+
+
+def _watch_list(store: Store) -> CmdReply:
+    rows = store.whitelist_rows()
+    if rows is None:
+        return CmdReply('Whitelist techno non activée (schéma sans `tech_whitelist`).')
+    if not rows:
+        return CmdReply('Whitelist techno vide.')
+    lines = [f'**Whitelist techno** ({len(rows)})']
+    lines += [f'· `{md_escape(r["pattern"])}` ({md_escape(str(r["kind"]))}, {r["hits"] or 0} hit(s))' for r in rows[:30]]
+    if len(rows) > 30:
+        lines.append(f'… et {len(rows) - 30} autre(s)')
+    return CmdReply('\n'.join(lines))
+
+
+# --- client discord.py -----------------------------------------------------
+
+
+class Bot(discord.Client):
+    """Client gateway : intents=0 (aucun intent requis pour les slash commands)."""
+
+    def __init__(self, settings: Settings, store: Store) -> None:
+        super().__init__(intents=discord.Intents.none())
+        self.settings = settings
+        self.store = store
+        self.tree = app_commands.CommandTree(self)
+        self.guild = discord.Object(id=int(settings.discord_guild_id))
+        self._synced = False
+        _register(self.tree)
+
+    async def on_ready(self) -> None:
+        from . import metrics as M
+
+        M.BOT_CONNECTED.set(1)
+        log.info('bot connecté : %s (guilde %s)', self.user, self.settings.discord_guild_id)
+        if not self._synced:  # sync guild-scoped uniquement — jamais global
+            await self.tree.sync(guild=self.guild)
+            self._synced = True
+            log.info('commandes enregistrées sur la guilde %s', self.settings.discord_guild_id)
+
+
+def _register(tree: app_commands.CommandTree) -> None:
+    @tree.command(name='stats', description='Runs, tokens, santé des flux (24 h)')
+    async def stats(interaction: discord.Interaction) -> None:
+        await _serve(interaction, 'stats')
+
+    @tree.command(name='cve', description='Détail KEV/EPSS/rapports d\'une CVE')
+    @app_commands.describe(id='Identifiant CVE, ex. CVE-2026-1234')
+    async def cve(interaction: discord.Interaction, id: str) -> None:
+        await _serve(interaction, 'cve', {'id': id})
+
+    # Discord ne sait pas restreindre une sous-commande : le MANAGE_GUILD (32) est porté par le groupe
+    # (les mutations restent aussi vérifiées côté handler).
+    group = app_commands.Group(
+        name='feed', description='État, pause et reprise des flux',
+        default_permissions=discord.Permissions(manage_guild=True),
+    )
+
+    @group.command(name='list', description='Liste les flux et leur état')
+    async def feed_list(interaction: discord.Interaction) -> None:
+        await _serve(interaction, 'feed list')
+
+    @group.command(name='pause', description='Suspend un flux (durée requise)')
+    @app_commands.describe(name='Nom du flux', duration='Durée : 30m, 2h, 1d')
+    async def feed_pause(interaction: discord.Interaction, name: str, duration: str) -> None:
+        await _serve(interaction, 'feed pause', {'name': name, 'duration': duration})
+
+    @group.command(name='resume', description='Reprend un flux en pause')
+    @app_commands.describe(name='Nom du flux')
+    async def feed_resume(interaction: discord.Interaction, name: str) -> None:
+        await _serve(interaction, 'feed resume', {'name': name})
+
+    tree.add_command(group)
+
+    watch = app_commands.Group(name='watch', description='Whitelist techno (lecture seule)')
+
+    @watch.command(name='list', description='Affiche la whitelist techno')
+    async def watch_list(interaction: discord.Interaction) -> None:
+        await _serve(interaction, 'watch list')
+
+    tree.add_command(watch)
+
+
+def context_from_interaction(interaction: discord.Interaction, command: str, options: dict) -> CmdContext:
+    user = interaction.user
+    perms = getattr(user, 'guild_permissions', None)
+    return CmdContext(
+        command=command,
+        options={k: str(v) for k, v in options.items()},
+        interaction_id=str(interaction.id),
+        guild_id=str(interaction.guild_id) if interaction.guild_id else None,
+        channel_id=str(interaction.channel_id) if interaction.channel_id else None,
+        user_id=str(user.id),
+        user_roles=tuple(str(r.id) for r in getattr(user, 'roles', ()) or ()),
+        is_manager=bool(getattr(perms, 'manage_guild', False)),
+    )
+
+
+async def _serve(interaction: discord.Interaction, command: str, options: dict | None = None) -> None:
+    settings: Settings = interaction.client.settings
+    store: Store = interaction.client.store
+    reply = await handle(context_from_interaction(interaction, command, options or {}), store, settings)
+    if not reply.content:  # DM / autre guilde : silence total
+        return
+    await interaction.response.send_message(
+        reply.content, ephemeral=reply.ephemeral, allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+async def run_bot(settings: Settings, store: Store | None = None, *, unregister: bool = False) -> None:
+    """Démarre le bot (bloquant). `unregister=True` : PUT la liste vide sur la guilde puis sort."""
+    from . import metrics as M
+
+    own_store = store is None
+    store = store or Store(settings.db_path)
+    client = Bot(settings, store)
+    try:
+        if unregister:
+            await client.login(settings.discord_bot_token)
+            client.tree.clear_commands(guild=client.guild)
+            await client.tree.sync(guild=client.guild)
+            log.info('commandes supprimées de la guilde %s', settings.discord_guild_id)
+        else:
+            await client.start(settings.discord_bot_token)
+    finally:
+        M.BOT_CONNECTED.set(0)
+        await client.close()
+        if own_store:
+            store.close()

@@ -72,6 +72,20 @@ spec:
               value: {{ .Values.metrics.port | quote }}
             - name: DISCORD_FORMAT
               value: {{ .Values.discordFormat | quote }}
+            {{- if .Values.bot.enabled }}
+            # Bot Discord : gateway sortante uniquement (pas d'Ingress, pas de port).
+            # optional: true → un Secret sans la clé ne bloque pas le démarrage (bot simplement inactif).
+            - name: DISCORD_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.discordBotToken }}
+                  optional: true
+            - name: DISCORD_GUILD_ID
+              value: {{ .Values.bot.guildId | quote }}
+            - name: DISCORD_ADMIN_CHANNEL_IDS
+              value: {{ .Values.bot.adminChannelIds | quote }}
+            {{- end }}
             - name: ANALYST_MODEL
               value: {{ .Values.analystModel | quote }}
             - name: REVIEWER_MODELS

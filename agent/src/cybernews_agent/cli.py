@@ -20,6 +20,7 @@ def _configure_logging() -> None:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
     # httpx INFO logs full request URLs — the Discord webhook URL contains the secret token
     logging.getLogger('httpx').setLevel(logging.WARNING)
+    logging.getLogger('discord').setLevel(logging.WARNING)  # le bot est bavard en INFO (payloads)
 
 
 @app.command()
@@ -139,13 +140,29 @@ def canary() -> None:
 
     async def _send() -> bool:
         async with httpx.AsyncClient() as client:
-            return await notify_canary(settings.discord_webhook_url, client=client)
+            return bool(await notify_canary(settings.discord_webhook_url, client=client))
 
     ok = asyncio.run(_send())
     if not ok:
         typer.echo('❌ canary NON délivré (webhook invalide ou injoignable) — vérifiez DISCORD_WEBHOOK_URL', err=True)
         raise typer.Exit(code=1)
     typer.echo('canary envoyé sur le webhook Discord ✅')
+
+
+@app.command()
+def bot(
+    unregister: bool = typer.Option(False, '--unregister', help='Supprime les commandes de la guilde puis sort'),
+) -> None:
+    """Lance le bot Discord seul (debug / enregistrement des commandes slash)."""
+    _configure_logging()
+    settings = load_settings()
+    if not settings.bot_enabled:
+        typer.echo('DISCORD_BOT_TOKEN et DISCORD_GUILD_ID (numérique) requis', err=True)
+        raise typer.Exit(code=2)
+    from .bot import run_bot
+
+    asyncio.run(run_bot(settings, unregister=unregister))
+    typer.echo('commandes de la guilde supprimées ✅' if unregister else 'bot arrêté')
 
 
 def main() -> None:

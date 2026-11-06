@@ -1,0 +1,344 @@
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from cybernews_agent import bot as B
+from cybernews_agent.bot import CmdContext, handle, reset_rate_limit
+from cybernews_agent.config import Settings
+from cybernews_agent.store import Store
+
+FEEDS = Path(__file__).parents[1] / 'feeds.yaml'
+GUILD, ADMIN_CHANNEL = '42', '100'
+
+
+@pytest.fixture(autouse=True)
+def _fresh_limiter():
+    reset_rate_limit()
+    yield
+    reset_rate_limit()
+
+
+@pytest.fixture
+def store(tmp_path):
+    st = Store(tmp_path / 'state.db')
+    yield st
+    st.close()
+
+
+@pytest.fixture
+def settings():
+    return Settings(
+        discord_bot_token='super-secret-token',
+        discord_guild_id=GUILD,
+        discord_admin_channel_ids=ADMIN_CHANNEL,
+        discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+        feeds_config=FEEDS,
+    )
+
+
+def ctx(**kw) -> CmdContext:
+    base = dict(
+        command='stats', options={}, interaction_id='i-1', guild_id=GUILD,
+        channel_id=ADMIN_CHANNEL, user_id='u-1', is_manager=True,
+    )
+    base.update(kw)
+    return CmdContext(**base)
+
+
+async def test_dm_is_ignored_but_audited(store, settings):
+    reply = await handle(ctx(guild_id=None, command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings)
+    assert reply.content == '' and reply.status == 'denied'
+    assert store.bot_command_seen('i-1')
+    assert store.feed_state('cert-fr') is None  # aucune écriture
+
+
+async def test_foreign_guild_denied(store, settings):
+    reply = await handle(ctx(guild_id='999'), store, settings)
+    assert reply.content == '' and reply.status == 'denied'
+
+
+async def test_mutation_from_non_admin_channel_denied(store, settings):
+    reply = await handle(
+        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, channel_id='555'), store, settings
+    )
+    assert reply.status == 'denied'
+    assert store.feed_state('cert-fr') is None
+
+
+async def test_mutation_without_manage_guild_denied(store, settings):
+    reply = await handle(
+        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, is_manager=False), store, settings
+    )
+    assert reply.status == 'denied'
+    assert store.feed_state('cert-fr') is None
+
+
+async def test_empty_admin_allowlist_disables_writes(store, settings):
+    settings.discord_admin_channel_ids = []
+    reply = await handle(
+        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings
+    )
+    assert reply.status == 'denied' and 'désactivées' in reply.content
+    assert store.feed_state('cert-fr') is None
+
+
+async def test_read_only_command_needs_no_admin_channel(store, settings):
+    settings.discord_admin_channel_ids = []
+    reply = await handle(ctx(command='stats', channel_id='555'), store, settings)
+    assert reply.status == 'ok'
+
+
+async def test_duplicate_interaction_id_is_idempotent(store, settings):
+    first = await handle(ctx(interaction_id='dup'), store, settings)
+    second = await handle(ctx(interaction_id='dup'), store, settings)
+    assert first.status == 'ok'
+    assert second.status == 'duplicate'
+    rows = store._db.execute('SELECT COUNT(*) FROM bot_commands').fetchone()[0]
+    assert rows == 1
+
+
+async def test_stats_shows_runs_and_no_secrets(store, settings):
+    store.record_run(datetime.now(UTC), ok=True, error=None, tokens=1200)
+    store.record_run(datetime.now(UTC), ok=False, error='boom', tokens=300)
+    reply = await handle(ctx(command='stats'), store, settings)
+    assert '1 ok' in reply.content and '1 erreur' in reply.content
+    assert '1500' in reply.content
+    assert 'super-secret-token' not in reply.content
+    assert 'webhooks' not in reply.content  # jamais d'URL de webhook
+    assert 'Whitelist techno : non activée' in reply.content
+
+
+async def test_stats_reports_feed_health(store, settings):
+    store.feed_state_update('cert-fr', last_success=datetime.now(UTC).isoformat(), consecutive_failures=0)
+    reply = await handle(ctx(command='stats'), store, settings)
+    assert 'cert-fr' in reply.content and 'ok (dernier fetch' in reply.content
+
+
+async def test_cve_known(store, settings):
+    store.kev_set({'CVE-2026-1234': {'dateAdded': '2026-11-01', 'knownRansomwareCampaignUse': 'Known'}})
+    store.epss_set('CVE-2026-1234', 0.42)
+    report_id = store.save_report('cert-fr', '2026-11-05', Path('a.md'), Path('a.json'), reviews=[])
+    store.save_report_items(report_id, [
+        {'kind': 'vuln', 'key': 'cve:CVE-2026-1234', 'title': 'CVE-2026-1234', 'severity': 'critical',
+         'exploited_in_wild': True},
+    ])
+    reply = await handle(ctx(command='cve', options={'id': 'cve-2026-1234'}), store, settings)
+    assert reply.status == 'ok'
+    assert 'CVE-2026-1234' in reply.content
+    assert 'KEV : oui' in reply.content and 'rançongiciel' in reply.content
+    assert 'EPSS : 42.0%' in reply.content
+    assert 'cert-fr' in reply.content and 'ITW' in reply.content
+    assert 'il y a' in reply.content  # âge des données affiché
+
+
+async def test_cve_unknown(store, settings):
+    reply = await handle(ctx(command='cve', options={'id': 'CVE-2020-0001'}), store, settings)
+    assert 'KEV : non listée' in reply.content
+    assert 'Aucun rapport passé' in reply.content
+
+
+async def test_cve_rejects_garbage(store, settings):
+    reply = await handle(ctx(command='cve', options={'id': 'rm -rf /**'}), store, settings)
+    assert reply.status == 'bad_request'
+
+
+async def test_feed_list(store, settings):
+    store.feed_pause('cert-fr', (datetime.now(UTC) + timedelta(hours=2)).isoformat())
+    reply = await handle(ctx(command='feed list'), store, settings)
+    assert 'cert-fr' in reply.content and 'en pause' in reply.content
+    assert 'hackernews' in reply.content
+
+
+async def test_feed_pause_then_resume(store, settings):
+    paused = await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '2h'}), store, settings)
+    assert paused.status == 'ok'
+    assert store.feed_state('cert-fr')['paused_until'] is not None
+    assert store.feed_state('cert-fr')['disabled_until'] is None  # distinct du backoff
+
+    resumed = await handle(
+        ctx(command='feed resume', options={'name': 'cert-fr'}, interaction_id='i-2', user_id='u-2'), store, settings
+    )
+    assert resumed.status == 'ok'
+    assert store.feed_state('cert-fr')['paused_until'] is None  # sentinelle contournée par feed_resume
+
+
+async def test_feed_pause_requires_duration(store, settings):
+    reply = await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': ''}), store, settings)
+    assert reply.status == 'bad_request'
+    assert store.feed_state('cert-fr') is None
+
+
+async def test_feed_pause_unknown_feed_is_escaped(store, settings):
+    reply = await handle(
+        ctx(command='feed pause', options={'name': 'evil**name**', 'duration': '1h'}), store, settings
+    )
+    assert reply.status == 'bad_request'
+    assert '\\*\\*name\\*\\*' in reply.content  # md_escape sur l'entrée utilisateur
+
+
+async def test_rate_limit_cooldown(store, settings):
+    first = await handle(ctx(interaction_id='r1'), store, settings)
+    second = await handle(ctx(interaction_id='r2'), store, settings)
+    assert first.status == 'ok'
+    assert second.status == 'rate_limited'
+
+
+async def test_rate_limit_global_per_minute(store, settings):
+    settings.bot_command_cooldown_s = 0
+    settings.bot_max_commands_per_min = 3
+    statuses = [
+        (await handle(ctx(interaction_id=f'g{i}', user_id=f'u{i}'), store, settings)).status for i in range(5)
+    ]
+    assert statuses == ['ok', 'ok', 'ok', 'rate_limited', 'rate_limited']
+
+
+async def test_watch_list_without_table(store, settings):
+    store._db.execute('DROP TABLE IF EXISTS tech_whitelist')  # simule un schéma sans la table
+    store._db.commit()
+    reply = await handle(ctx(command='watch list'), store, settings)
+    assert 'non activée' in reply.content
+
+
+async def test_watch_list_reads_whitelist_when_present(store, settings):
+    store._db.execute(
+        'CREATE TABLE IF NOT EXISTS tech_whitelist (id INTEGER PRIMARY KEY, pattern TEXT, norm TEXT, kind TEXT, hits INTEGER)'
+    )
+    store._db.execute("INSERT INTO tech_whitelist (pattern, norm, kind, hits, added_by, added_at) VALUES ('kubernetes', 'kubernetes', 'term', 3, 'u', '2026-11-06')")
+    store._db.commit()
+    reply = await handle(ctx(command='watch list'), store, settings)
+    assert 'kubernetes' in reply.content and '3 hit' in reply.content
+
+
+async def test_unknown_command(store, settings):
+    reply = await handle(ctx(command='nope'), store, settings)
+    assert reply.status == 'unknown'
+
+
+async def test_audit_row_has_options_and_status(store, settings):
+    await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings)
+    row = store._db.execute(
+        'SELECT command, options, guild_id, channel_id, user_id, status FROM bot_commands'
+    ).fetchone()
+    assert row[0] == 'feed pause'
+    assert json.loads(row[1]) == {'name': 'cert-fr', 'duration': '1h'}
+    assert (row[2], row[3], row[4], row[5]) == (GUILD, ADMIN_CHANNEL, 'u-1', 'ok')
+
+
+async def test_handler_never_raises_on_broken_store(store, settings, monkeypatch):
+    def boom(*_a, **_kw):
+        raise RuntimeError('db gone')
+
+    monkeypatch.setattr(store, 'runs_summary', boom)
+    reply = await handle(ctx(), store, settings)
+    assert reply.status == 'error'
+    assert 'db gone' not in reply.content  # pas de détail interne dans la réponse
+
+
+# --- client discord.py (aucun socket) ---
+
+
+async def test_commands_registered_with_manage_guild_on_mutations(store, settings):
+    client = B.Bot(settings, store)
+    payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
+    assert set(payload) == {'stats', 'cve', 'feed', 'watch'}
+    assert payload['feed']['default_member_permissions'] == 32  # MANAGE_GUILD
+    assert payload['stats']['default_member_permissions'] is None
+    subs = {o['name'] for o in payload['feed']['options']}
+    assert subs == {'list', 'pause', 'resume'}
+
+
+async def test_on_ready_syncs_guild_scoped_only(store, settings, monkeypatch):
+    client = B.Bot(settings, store)
+    calls = []
+
+    async def fake_sync(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(client.tree, 'sync', fake_sync)
+    await client.on_ready()
+    await client.on_ready()  # reconnect : pas de re-sync inutile
+    assert len(calls) == 1
+    assert calls[0] == {'guild': client.guild}
+    assert client.guild.id == int(GUILD)
+
+
+async def test_unregister_pushes_empty_guild_list(store, settings, monkeypatch):
+    recorded = {}
+
+    class RecordingBot(B.Bot):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            recorded['client'] = self
+
+        async def login(self, token):
+            recorded['token'] = token
+
+        async def close(self):
+            pass
+
+    async def fake_sync(**kwargs):
+        recorded['sync'] = kwargs
+        recorded['payload'] = [
+            c.to_dict(recorded['client'].tree) for c in recorded['client'].tree.get_commands(guild=recorded['client'].guild)
+        ]
+        return []
+
+    monkeypatch.setattr(B, 'Bot', RecordingBot)
+    original_init = RecordingBot.__init__
+
+    def patched_init(self, *a, **kw):
+        original_init(self, *a, **kw)
+        self.tree.sync = fake_sync
+
+    monkeypatch.setattr(RecordingBot, '__init__', patched_init)
+    await B.run_bot(settings, store, unregister=True)
+    assert recorded['token'] == settings.discord_bot_token
+    assert recorded['sync'] == {'guild': recorded['client'].guild}
+    assert recorded['payload'] == []
+
+
+# --- superviseur (une panne gateway ne doit jamais tuer la veille) ---
+
+
+async def test_supervisor_restarts_after_crash(monkeypatch, settings):
+    import asyncio
+
+    from cybernews_agent import watcher
+
+    calls = []
+
+    async def boom(*_a, **_kw):
+        calls.append(1)
+        raise RuntimeError('gateway down')
+
+    monkeypatch.setattr(B, 'run_bot', boom)
+    monkeypatch.setattr(watcher, 'BOT_RESTART_MIN_S', 0.0)
+    task = asyncio.create_task(watcher.bot_supervisor(settings))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(calls) >= 2  # redémarré, jamais propagé
+
+
+async def test_watch_with_max_cycles_does_not_start_the_bot(monkeypatch, settings, tmp_path):
+    from cybernews_agent import watcher
+
+    started = []
+
+    async def fake_supervisor(_s):
+        started.append(1)
+
+    async def fake_run_once(*_a, **_kw):
+        return []
+
+    monkeypatch.setattr(watcher, 'bot_supervisor', fake_supervisor)
+    monkeypatch.setattr(watcher, 'run_once', fake_run_once)  # aucun appel réseau
+    settings.metrics_enabled = False
+    settings.data_dir = tmp_path
+    settings.reports_dir = tmp_path / 'reports'
+    await watcher.watch(settings, max_cycles=1)  # mode test : pas de bot éternel
+    assert started == []

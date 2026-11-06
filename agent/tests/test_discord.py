@@ -735,3 +735,44 @@ def test_text_format_watchlist_header_and_cve_prefix():
     r2 = make_vuln_report()
     m2 = build_text_messages(r2)[0]
     assert 'sur votre périmètre' not in m2 and '🎯CVE' not in m2
+
+
+async def test_post_with_retry_captures_message_id():
+    from cybernews_agent.discord import _post_with_retry
+
+    with respx.mock:
+        respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(200, json={'id': '123'}))
+        async with httpx.AsyncClient() as client:
+            res = await _post_with_retry(WEBHOOK, client=client, payload={'content': 'x'})
+    assert res.ok is True and res.message_id == '123'
+    assert bool(res) is True  # compat booléenne : le pipeline fait all(results) / and ok
+
+
+async def test_post_with_retry_204_has_no_message_id():
+    from cybernews_agent.discord import _post_with_retry
+
+    with respx.mock:
+        respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(204))
+        async with httpx.AsyncClient() as client:
+            res = await _post_with_retry(WEBHOOK, client=client, payload={'content': 'x'})
+    assert res.ok is True and res.message_id is None
+
+
+async def test_post_with_retry_failure_is_falsy():
+    from cybernews_agent.discord import _post_with_retry
+
+    with respx.mock:
+        respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(400))
+        async with httpx.AsyncClient() as client:
+            res = await _post_with_retry(WEBHOOK, client=client, payload={'content': 'x'})
+    assert res.ok is False and res.message_id is None and bool(res) is False
+
+
+async def test_notify_reports_returns_truthy_results_and_keeps_all_semantics():
+    with respx.mock:
+        respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(200, json={'id': '9'}))
+        async with httpx.AsyncClient() as client:
+            results = await notify_reports(WEBHOOK, [make_report('a'), make_report('b')], client=client, fmt='embed')
+    assert len(results) == 2
+    assert all(results)  # __bool__ → pipeline inchangé
+    assert [r.message_id for r in results] == ['9', '9']

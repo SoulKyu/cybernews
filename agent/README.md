@@ -32,10 +32,11 @@ agent/
 │   ├── report.py             # FeedReport + render_markdown
 │   ├── agent.py              # Agent analyste (tools RSS, output_type=FeedReport)
 │   ├── review.py             # reviewers GLM 5.3 + Deepseek + boucle de correction
-│   ├── discord.py            # webhook Discord
+│   ├── discord.py            # webhook Discord (livraison) + DeliveryResult (message_id)
+│   ├── bot.py                # bot gateway : slash commands, guards, audit
 │   ├── pipeline.py           # run_once / process_feed
 │   ├── watcher.py            # boucle de poll
-│   └── cli.py                # cybernews-agent run|watch
+│   └── cli.py                # cybernews-agent run|watch|canary|bot
 └── tests/
 ```
 
@@ -53,6 +54,8 @@ cybernews-agent run --feed cert-fr       # un seul flux
 cybernews-agent watch                    # boucle (mode pod K8s)
 cybernews-agent watch --max-cycles 1     # test
 cybernews-agent canary                   # message de test sur le webhook Discord (valide la config)
+cybernews-agent bot                      # bot Discord seul (debug / enregistrement des commandes)
+cybernews-agent bot --unregister         # supprime les commandes de la guilde (rollback)
 ```
 
 Rapports : `reports/<flux>/<YYYY-MM-DD>-<HHMMSS>.md` + `.json` (inclut les avis des reviewers et le coût en tokens).
@@ -91,6 +94,56 @@ helm upgrade --install cybernews agent/helm/cybernews-agent \
 ```
 
 Le Deployment tourne `cybernews-agent watch` : poll des flux toutes les 600s, rapport + Discord uniquement quand un flux a publié du nouveau. État (`state.db`) et rapports sur le PVC `/data`.
+
+## Bot Discord (slash commands)
+
+Bot **gateway** (`discord.py`, `intents=0`) dans le **même pod** que le watcher : aucune commande
+n'est exposée sur Internet (pas d'Ingress, pas de port, pas d'endpoint d'interactions, pas de
+vérification Ed25519). Une panne de la gateway ne tue jamais la veille RSS : le superviseur
+redémarre le bot avec un backoff exponentiel, et la liveness reste portée par `/healthz`
+(heartbeat du poll loop).
+
+Commandes (toutes éphémères, `allowed_mentions` désactivé, entrées échappées) :
+
+| Commande | Rôle | Droits |
+|---|---|---|
+| `/stats` | runs 24 h, tokens, santé des flux, whitelist, taille de la base | tous |
+| `/cve <id>` | KEV + EPSS + rapports passés, avec l'âge des données | tous |
+| `/feed list` | flux de `feeds.yaml` + état (ok / backoff / pause) | tous |
+| `/feed pause <name> <duration>` | pause humaine (`paused_until`, distincte du backoff auto) | MANAGE_GUILD + salon admin |
+| `/feed resume <name>` | lève la pause | MANAGE_GUILD + salon admin |
+| `/watch list` | whitelist techno (lecture seule ; « non activée » si la table n'existe pas) | tous |
+
+### Mise en place
+
+1. **Créer l'application** : <https://discord.com/developers/applications> → *New Application* →
+   onglet *Bot* → *Reset Token* → copier le token (c'est `DISCORD_BOT_TOKEN`, **séparé** du webhook).
+2. **Guild id** : Discord → *Paramètres du serveur* → *Widget*/*Avancé* → activer le mode développeur,
+   clic droit sur le serveur → *Copier l'identifiant du serveur* (`DISCORD_GUILD_ID`).
+   Les commandes sont enregistrées **guild-scoped** (sync instantané), jamais en global.
+3. **Inviter le bot** : `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands&permissions=0`
+   — `permissions=0` : le bot n'a besoin d'aucune permission Discord, il ne répond qu'en éphémère.
+4. **Config** : `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `DISCORD_ADMIN_CHANNEL_IDS` (CSV des salons
+   autorisés pour les mutations ; **vide = écritures désactivées**).
+5. **Enregistrer / vérifier** : `cybernews-agent bot` (les commandes sont synchronisées à la connexion) ;
+   rollback : `cybernews-agent bot --unregister` (PUT d'une liste vide sur la guilde).
+
+Helm : `--set bot.enabled=true --set bot.guildId=<id> --set 'bot.adminChannelIds=<id1>\,<id2>'` et la clé
+`DISCORD_BOT_TOKEN` dans le Secret (`secretKeyRef optional: true` → sans la clé, le pod démarre et le bot
+reste simplement inactif : rollback bit-à-bit).
+
+**Intents** : aucun intent n'est requis pour les slash commands (`Intents.none()`). `message_content`
+est privilégié et ne sera demandé qu'au P2 (Q&A en thread) — à demander au portail en amont si ce
+chantier est planifié. Le `message_id` des alertes est déjà capturé (`?wait=true`).
+
+**Sécurité** : garde d'ordre guilde → salon admin → MANAGE_GUILD (vérifié côté Discord, jamais un
+filtre client) → rate-limit (3 s/utilisateur, 20/min global, en mémoire) → idempotence
+(`bot_commands.interaction_id UNIQUE`, purge > 90 j). Chaque interaction est auditée dans
+`bot_commands` (jamais de token ni d'URL). Aucune commande n'accepte d'URL ni de regex utilisateur.
+
+Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,status}`,
+`cybernews_gateway_disconnects_total`. Egress requis (future NetworkPolicy) :
+`gateway.discord.gg:443` + `discord.com:443`.
 
 ## Notes
 

@@ -82,6 +82,13 @@ async def process_feed(
     après livraison Discord réussie — sinon un crash/webhook en panne + 304 = perte de rapport.
     """
     state = store.feed_state(feed.name)
+    if state and state.get('paused_until'):  # pause humaine (/feed pause), distincte du backoff auto
+        try:
+            if datetime.fromisoformat(state['paused_until']) > datetime.now().astimezone():
+                log.info('feed %s: paused until %s', feed.name, state['paused_until'])
+                return None
+        except ValueError:
+            pass
     if state and state.get('disabled_until'):
         try:
             if datetime.fromisoformat(state['disabled_until']) > datetime.now().astimezone():

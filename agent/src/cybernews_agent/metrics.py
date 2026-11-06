@@ -18,6 +18,10 @@ DISCORD_FAILURES = Counter('cybernews_discord_delivery_failures_total', 'Échecs
 WHITELIST_HITS = Counter('cybernews_whitelist_hits_total', 'Vulnérabilités matchant la whitelist', ['tech'])
 WHITELIST_STRICT_EMPTY = Counter('cybernews_whitelist_strict_empty_total', 'Flux sans rapport faute de match whitelist (mode strict)', ['feed'])
 HEARTBEAT = Gauge('cybernews_watcher_heartbeat_timestamp', 'Dernier cycle terminé (unix)')
+# Bot Discord (PR-B) — la liveness reste portée par HEARTBEAT seul : une panne gateway ne la touche pas
+BOT_CONNECTED = Gauge('cybernews_bot_connected', 'Bot Discord connecté à la gateway (1/0)')
+BOT_COMMANDS = Counter('cybernews_bot_commands_total', 'Commandes slash traitées', ['command', 'status'])
+GATEWAY_DISCONNECTS = Counter('cybernews_gateway_disconnects_total', 'Déconnexions/crashs de la gateway Discord')
 
 _servers: dict[int, ThreadingHTTPServer] = {}
 _servers_lock = threading.Lock()
