@@ -401,7 +401,7 @@ def test_vulns_rendered_as_code_block_table():
 def test_links_field_has_clickable_masked_links():
     e = build_report_embed(make_report())
     links = next(f for f in e['fields'] if 'Liens' in f['name'])
-    assert '[CVE-2026-1 détaillée](https://example.com/a)' in links['value']
+    assert '- CVE-2026-1 détaillée · [example.com](https://example.com/a)' in links['value']  # libellé = domaine
 
 
 def test_code_block_chunking_under_1024():
