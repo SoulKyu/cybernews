@@ -415,12 +415,17 @@ def _arch_current(store: Store, settings: Settings) -> Architecture | None:
 
 
 def _resolve_layer(store: Store, text: str) -> str | None:
-    """Identifiant de couche depuis son id ou son libellé (casse et ponctuation ignorées)."""
-    want = normalize(text)
-    for layer in store.arch_layers():
-        if text.strip().lower() == layer['id'] or normalize(layer['id']) == want or normalize(layer['label']) == want:
+    """Identifiant de couche : id exact, puis libellé exact, puis libellé normalisé s'il est sans ambiguïté."""
+    layers = store.arch_layers()
+    key = text.strip().lower()
+    for layer in layers:
+        if key == layer['id']:
             return layer['id']
-    return None
+    for layer in layers:
+        if key == layer['label'].strip().lower():
+            return layer['id']
+    loose = [layer['id'] for layer in layers if normalize(layer['label']) == normalize(text) and normalize(text)]
+    return loose[0] if len(loose) == 1 else None
 
 
 def _layer_ids(store: Store) -> str:
@@ -585,6 +590,9 @@ def _arch_edit(store: Store, o: dict) -> CmdReply:
             return CmdReply(f'`{md_escape(new_name)}` existe déjà dans la carte.', status='bad_request')
         case 'no_layer':
             return CmdReply('Couche inconnue.', status='bad_request')
+        case 'too_many_aliases':
+            return CmdReply(f'{MAX_ALIASES} alias max par composant : retire-en avec `remove_aliases`.',
+                            status='bad_request')
     return CmdReply('\n'.join([f'✏️ modifié : `{md_escape(new_name or name)}`', *(f'⚠️ {md_escape(w)}' for w in warnings)]))
 
 

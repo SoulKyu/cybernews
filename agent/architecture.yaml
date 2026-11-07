@@ -12,10 +12,10 @@ layers:
     components:
       - {name: HAProxy}
       - {name: NGINX, aliases: [nginx plus]}
-      - {name: Envoy, aliases: [envoy proxy]}
+      - {name: Envoy Proxy}
       - {name: Traefik}
       - {name: Keepalived}
-      - {name: Squid, aliases: [squid proxy]}
+      - {name: Squid Proxy, aliases: [squid cache]}
       - {name: ModSecurity}
       - {name: Suricata}
       - {name: WireGuard}
@@ -36,7 +36,7 @@ layers:
       - {name: Ivanti Connect Secure, aliases: [ivanti, pulse secure]}
       - {name: F5 BIG-IP, aliases: [big-ip, bigip]}
       - {name: SonicWall}
-      - {name: Check Point, aliases: [checkpoint]}
+      - {name: Check Point Gateway, aliases: [check point quantum, checkpoint gateway, check point security gateway]}
 
   - id: app-front
     label: Première couche applicative
@@ -45,11 +45,11 @@ layers:
     components:
       - {name: ingress-nginx, aliases: [ingress nginx]}
       - {name: Istio, aliases: [istio gateway]}
-      - {name: Kong Gateway, aliases: [kong]}
+      - {name: Kong Gateway, aliases: [kong api gateway]}
       - {name: Apache APISIX, aliases: [apisix]}
       - {name: Apache HTTP Server, aliases: [apache httpd, httpd]}
-      - {name: Caddy}
-      - {name: Varnish}
+      - {name: Caddy Server, aliases: [caddy web server]}
+      - {name: Varnish Cache}
       - {name: oauth2-proxy, aliases: [oauth2 proxy]}
       - {name: Apache Tomcat, aliases: [tomcat]}
       - {name: WordPress}
@@ -68,22 +68,22 @@ layers:
       - {name: etcd}
       - {name: containerd}
       - {name: runc}
-      - {name: CRI-O, aliases: [cri-o]}
-      - {name: Docker Engine, aliases: [docker, moby]}
+      - {name: CRI-O Runtime, aliases: [cri-o runtime, crio runtime]}
+      - {name: Docker Engine, aliases: [docker daemon, docker desktop, dockerd, moby engine]}
       - {name: Podman}
-      - {name: Helm}
+      - {name: Helm Chart, aliases: [helm cli, kubernetes helm]}
       - {name: Argo CD, aliases: [argocd, argo cd]}
       - {name: Flux CD, aliases: [fluxcd]}
       - {name: Cilium}
-      - {name: Calico}
+      - {name: Calico CNI, aliases: [project calico, tigera calico]}
       - {name: CoreDNS}
-      - {name: Longhorn}
+      - {name: Longhorn Storage, aliases: [rancher longhorn, longhorn manager]}
       - {name: Rook Ceph, aliases: [rook-ceph]}
       - {name: cert-manager, aliases: [cert manager]}
       - {name: Linkerd}
       - {name: Kyverno}
       - {name: OPA Gatekeeper, aliases: [gatekeeper, open policy agent]}
-      - {name: Rancher}
+      - {name: SUSE Rancher, aliases: [rancher manager, rancher server]}
       - {name: OpenShift, aliases: [okd]}
       - {name: Knative}
       - {name: MetalLB}
@@ -95,10 +95,10 @@ layers:
     components:
       - {name: Spring Framework, aliases: [spring boot, spring4shell, spring cloud]}
       - {name: Node.js, aliases: [nodejs]}
-      - {name: Apache Kafka, aliases: [kafka]}
+      - {name: Apache Kafka, aliases: [kafka connect, kafka broker]}
       - {name: RabbitMQ}
       - {name: Apache ActiveMQ, aliases: [activemq]}
-      - {name: NATS, aliases: [nats server]}
+      - {name: NATS Server}
       - {name: Apache Airflow, aliases: [airflow]}
       - {name: Apache Spark}
       - {name: Confluence, aliases: [atlassian confluence]}
@@ -109,7 +109,7 @@ layers:
       - {name: JBoss, aliases: [wildfly]}
       - {name: Elasticsearch, aliases: [opensearch, kibana, logstash]}
       - {name: Django}
-      - {name: Ruby on Rails, aliases: [rails, actionpack]}
+      - {name: Ruby on Rails, aliases: [actionpack, rails framework]}
 
   - id: data
     label: Bases de données & stockage de données
@@ -142,9 +142,9 @@ layers:
       - {name: Xen, aliases: [xenserver, xcp-ng]}
       - {name: OpenStack, aliases: [openstack nova, openstack keystone, openstack neutron]}
       - {name: oVirt}
-      - {name: Hyper-V, aliases: [hyper v]}
+      - {name: Microsoft Hyper-V, aliases: [windows hyper-v, hyper-v server, hyper-v vulnerability]}
       - {name: VirtualBox}
-      - {name: Firecracker}
+      - {name: AWS Firecracker, aliases: [firecracker microvm]}
       - {name: LXD, aliases: [incus, lxc]}
 
   - id: os-hardware
@@ -162,7 +162,7 @@ layers:
       - {name: NFS, aliases: [nfsd]}
       - {name: Windows Server}
       - {name: iDRAC, aliases: [dell idrac]}
-      - {name: iLO, aliases: [hpe ilo]}
+      - {name: HPE iLO, aliases: [hpe integrated lights-out, integrated lights out]}
       - {name: IPMI, aliases: [supermicro bmc]}
       - {name: UEFI firmware, aliases: [uefi, bios firmware]}
 
@@ -208,7 +208,7 @@ layers:
     components:
       - {name: ISC BIND, aliases: [bind9]}
       - {name: PowerDNS}
-      - {name: Unbound}
+      - {name: Unbound DNS, aliases: [nlnet unbound, unbound resolver]}
       - {name: dnsmasq}
       - {name: Knot DNS, aliases: [knot resolver]}
       - {name: chrony}
@@ -221,12 +221,12 @@ layers:
     transversal: true
     depends_on: [identity, core-libs, os-hardware]
     components:
-      - {name: Jenkins}
+      - {name: Jenkins CI, aliases: [jenkins core, jenkins plugin, jenkins server]}
       - {name: GitLab}
       - {name: Gitea}
       - {name: GitHub Actions, aliases: [github runner]}
       - {name: TeamCity, aliases: [jetbrains teamcity]}
-      - {name: Harbor}
+      - {name: Harbor Registry, aliases: [goharbor]}
       - {name: Sonatype Nexus, aliases: [nexus repository]}
       - {name: JFrog Artifactory, aliases: [artifactory]}
       - {name: Tekton}
@@ -239,7 +239,7 @@ layers:
     exposure: internal
     depends_on: [identity, platform, os-hardware]
     components:
-      - {name: Prometheus}
+      - {name: Prometheus Server, aliases: [prometheus exporter, prometheus monitoring]}
       - {name: Alertmanager}
       - {name: Grafana Loki}
       - {name: Splunk}

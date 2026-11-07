@@ -10,6 +10,7 @@ from pydantic_ai.models import Model
 from . import metrics as M
 from .config import FeedConfig, Settings
 from .discord import notify_reports
+from .enrich import epss_scores
 from .feeds import FeedItem
 from .pipeline import _anchor_messages, build_models, finalize_report, load_architecture, load_watch_rules
 from .report import Change
@@ -52,8 +53,13 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
     arch = load_architecture(settings, store)
     rules = load_watch_rules(settings, store, arch)
     run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': rules, 'arch': arch}
+    epss_map: dict[str, float] = {}
+    if settings.enrichment_enabled:
+        cves = sorted({c for s in top for c in s.cves})
+        if cves:
+            epss_map = await epss_scores(client, cves, settings, store)
     report, md_path, _tokens = await finalize_report(
-        feed, top, rest, settings, store, client, models, epss_map={}, run_ctx=run_ctx, rules=rules,
+        feed, top, rest, settings, store, client, models, epss_map=epss_map, run_ctx=run_ctx, rules=rules,
         alert_kind='digest', extra_changes=updates,
     )
     delivered = True

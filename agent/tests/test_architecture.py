@@ -310,3 +310,111 @@ def test_load_architecture_unreadable_seed_keeps_current_map(tmp_path):
     arch = load_architecture(s, st)
     assert arch is not None and 'edge' in arch.layers                       # la carte du magasin reste utilisable
     assert load_architecture(s.model_copy(update={'architecture_enabled': False}), st) is None
+
+
+# --- passe de revue : faux positifs, renommage de graine, graine invalide, whitelist, EPSS ---------------------
+
+NOT_TECH = [
+    'Hong Kong police arrest hackers', 'special envoy visits', 'Pearl Harbor anniversary', 'safe harbor agreement',
+    'at the helm of the company', 'Squid Game season', 'hyper-converged infrastructure',
+    'Check Point Research reports a new campaign', 'ILO report on labour', 'Jenkins said in a statement',
+    'Prometheus ransomware gang', 'a rancher in Texas', 'guard rails for AI', 'Moby Dick novel',
+    'Firecracker festival', 'Longhorn cattle show', 'Calico cat', 'Kafka the author', 'Flux of phishing mails',
+    'Texas Longhorns win', 'The unbound hero', 'caddy at the golf course', 'Varnish for wood', 'nats and bees',
+    'The vault of the bank',
+]
+TECH = {
+    'Microsoft Hyper-V vulnerability allows escape': 'Microsoft Hyper-V', 'Critical Jenkins plugin flaw': 'Jenkins CI',
+    'Kong Gateway RCE': 'Kong Gateway', 'Envoy Proxy request smuggling': 'Envoy Proxy',
+    'Helm chart path traversal': 'Helm Chart', 'HPE iLO authentication bypass': 'HPE iLO',
+    'Check Point Quantum gateway zero-day': 'Check Point Gateway', 'Docker Desktop privilege escalation': 'Docker Engine',
+    'Apache Kafka Connect RCE': 'Apache Kafka', 'FortiGate SSL-VPN exploited': 'FortiOS',
+    'SUSE Rancher Manager flaw': 'SUSE Rancher', 'Longhorn Storage manager flaw': 'Longhorn Storage',
+}
+
+
+def _reference_architecture() -> Architecture:
+    import yaml
+
+    data = validate_seed(yaml.safe_load(SEED_FILE.read_text()))
+    return Architecture(
+        [{k: layer[k] for k in ('id', 'label', 'exposure', 'transversal')} for layer in data['layers']],
+        {layer['id']: layer['depends_on'] for layer in data['layers']},
+        [{'name': c['name'], 'aliases': c['aliases'], 'layer': layer['id']}
+         for layer in data['layers'] for c in layer['components']], data['sla'])
+
+
+def test_reference_seed_does_not_tag_ordinary_text_and_still_finds_real_products():
+    from cybernews_agent.watchlist import match_text
+
+    rules = _reference_architecture().rules
+    assert [(t, match_text(t, rules)) for t in NOT_TECH if match_text(t, rules)] == []
+    assert [(t, e) for t, e in TECH.items() if e not in match_text(t, rules)] == []
+
+
+def test_renaming_a_seed_component_does_not_resurrect_it_on_reseed(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_component_edit('HAProxy', new_name='HAProxy CE') == 'ok'
+    st.arch_seed(validate_seed(seed()))                                              # cycle suivant
+    assert 'HAProxy' not in names(st) and 'HAProxy CE' in names(st)
+    assert st.arch_component_edit('HAProxy CE', new_name='HAProxy') == 'ok'          # on peut revenir au nom d'origine
+    st.arch_seed(validate_seed(seed()))
+    assert names(st).count('HAProxy') == 1 and 'HAProxy CE' not in names(st)
+
+
+def test_case_only_rename_updates_display_name(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_component_edit('haproxy', new_name='HAProxy Community') == 'ok'
+    assert st.arch_component_edit('haproxy community', new_name='haproxy COMMUNITY') == 'ok'
+    assert 'haproxy COMMUNITY' in names(st)
+
+
+def test_alias_union_is_capped_so_the_export_stays_valid(tmp_path):
+    st = store_with_seed(tmp_path)
+    first = [f'{w} alias' for w in ('alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel')]
+    assert st.arch_component_edit('HAProxy', add_aliases=first) == 'ok'
+    assert st.arch_component_edit('HAProxy', add_aliases=['another one', 'and more', 'overflow']) == 'too_many_aliases'
+    assert next(c for c in st.arch_components() if c['name'] == 'HAProxy')['aliases'] == first   # inchangé
+
+
+def test_load_architecture_survives_invalid_yaml_and_wrongly_typed_fields(tmp_path):
+    from test_pipeline import make_settings, write_feeds
+
+    from cybernews_agent.pipeline import load_architecture
+
+    st = store_with_seed(tmp_path)
+    s = make_settings(tmp_path, write_feeds(tmp_path, {'a': 'https://x.test/a'}))
+    for text in ('a: [unclosed', 'layers:\n  - id: x\n    depends_on: 5\n', 'layers:\n  - id: x\n    components:\n      - {name: Foo, aliases: 5}\n'):
+        bad = tmp_path / 'bad.yaml'
+        bad.write_text(text)
+        arch = load_architecture(s.model_copy(update={'architecture_enabled': True, 'architecture_config': bad}), st)
+        assert arch is not None and 'edge' in arch.layers                             # la carte du magasin reste utilisable
+
+
+def test_whitelist_entry_does_not_hide_the_map_component_or_its_aliases(tmp_path):
+    from cybernews_agent.pipeline import load_watch_rules
+    from cybernews_agent.watchlist import match_text
+    from test_pipeline import make_settings, write_feeds
+
+    st = Store(tmp_path / 'state.db')
+    st.arch_seed(validate_seed(seed()))
+    st.arch_component_edit('NGINX', add_aliases=['nginx plus'])
+    st.watchlist_add('nginx', source='bot')                                          # saisi en minuscules par l'utilisateur
+    arch = Architecture(st.arch_layers(), st.arch_deps(), st.arch_components())
+    s = make_settings(tmp_path, write_feeds(tmp_path, {'a': 'https://x.test/a'}))
+    rules = load_watch_rules(s, st, arch)
+    tags = match_text('Critical NGINX Plus flaw', rules)
+    assert tags == ['nginx']                                                         # un seul tag, celui de la whitelist
+    comps = arch.components_for(tags)
+    assert [c.name for c in comps] == ['NGINX'] and arch.dominant_layer(comps).id == 'edge'
+
+
+def test_epss_for_priority_comes_from_the_catalogue_not_the_model():
+    from types import SimpleNamespace
+
+    from cybernews_agent.pipeline import _trusted_epss
+
+    v = SimpleNamespace(identifier='CVE-2026-1111', epss=0.9)                        # valeur inventée par le modèle
+    assert _trusted_epss(v, {}, enrichment_enabled=True) is None
+    assert _trusted_epss(v, {'CVE-2026-1111': 0.05}, enrichment_enabled=True) == 0.05
+    assert _trusted_epss(v, {}, enrichment_enabled=False) == 0.9                     # sans catalogue, on ne peut rien vérifier

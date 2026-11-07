@@ -88,7 +88,7 @@ def load_architecture(settings: Settings, store: Store) -> Architecture | None:
             seed = load_seed(settings.architecture_config)
             store.arch_seed(seed)
             sla = seed['sla'] or None
-        except (OSError, ValueError):
+        except Exception:  # YAML invalide, TypeError d'un champ mal typé… : jamais bloquer les rapports pour ça
             log.exception('architecture: graine illisible, carte courante conservée')
     layers = store.arch_layers()
     if not layers:
@@ -110,9 +110,23 @@ def load_watch_rules(settings: Settings, store: Store, arch: Architecture | None
         for w in wwarnings:
             log.warning('watchlist: %s', w)
     if arch is not None:
-        have = {r.norm for r in rules}
-        rules = rules + [r for r in arch.rules if r.norm not in have]
+        by_norm = {r.norm: r for r in rules}
+        for r in arch.rules:
+            mine = by_norm.get(r.norm)
+            if mine is None:
+                rules.append(r)
+            elif not set(r.aliases) <= set(mine.aliases):  # la whitelist garde son tag, la carte lui prête ses alias
+                mine.aliases = sorted({*mine.aliases, *r.aliases})
+                mine._re = None
     return rules
+
+
+def _trusted_epss(v, epss_map: dict[str, float], enrichment_enabled: bool) -> float | None:
+    """EPSS utilisable pour la priorité : celui du catalogue si l'enrichissement est actif, jamais celui du modèle."""
+    if not enrichment_enabled:
+        return v.epss
+    scores = [epss_map[c.upper()] for c in extract_cves(v.identifier) if c.upper() in epss_map]
+    return max(scores) if scores else None
 
 
 async def finalize_report(
@@ -176,7 +190,8 @@ async def finalize_report(
         v.layer = v.priority = v.fix_within = ''
         layer = arch.dominant_layer(arch.components_for(v.watch_tags)) if arch is not None else None
         if layer is not None:
-            a = arch.assess(layer, kev=v.kev_listed, exploited=v.exploited_in_wild, cvss=v.cvss, epss=v.epss)
+            a = arch.assess(layer, kev=v.kev_listed, exploited=v.exploited_in_wild, cvss=v.cvss,
+                            epss=_trusted_epss(v, epss_map, settings.enrichment_enabled))
             v.layer, v.priority, v.fix_within = layer.label, a.priority, a.fix_within
     if matched_ids:
         store.watchlist_bump(matched_ids)

@@ -169,3 +169,30 @@ async def test_mutations_are_audited(store, settings):
     await run(store, settings, 'arch add', layer='data', name='Apache Druid')
     rows = store._db.execute("SELECT command, status FROM bot_commands WHERE command = 'arch add'").fetchall()
     assert rows == [('arch add', 'ok')]
+
+
+async def test_layer_lookup_is_exact_before_fuzzy_so_numbered_layers_do_not_collide(store, settings):
+    await run(store, settings, 'arch list')
+    assert (await run(store, settings, 'arch layer', layer='tier-1', action='create', value='Zone 1')).status == 'ok'
+    assert (await run(store, settings, 'arch layer', layer='tier-2', action='create', value='Zone 2')).status == 'ok'
+    assert (await run(store, settings, 'arch add', layer='tier-2', name='Foo Server')).status == 'ok'
+    assert next(c for c in store.arch_components() if c['name'] == 'Foo Server')['layer'] == 'tier-2'
+    assert (await run(store, settings, 'arch layer', layer='Zone 2', action='exposure', value='internet')).status == 'ok'
+    layers = {layer['id']: layer['exposure'] for layer in store.arch_layers()}
+    assert layers['tier-2'] == 'internet' and layers['tier-1'] == 'internal'         # la bonne couche est modifiée
+
+
+async def test_edit_refuses_more_than_ten_aliases(store, settings):
+    await run(store, settings, 'arch list')
+    ok = await run(store, settings, 'arch edit', component='HAProxy', add_aliases=','.join(f'{w} alias' for w in ('alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel')))
+    assert ok.status == 'ok'
+    over = await run(store, settings, 'arch edit', component='HAProxy', add_aliases='one more, and more, overflow')
+    assert over.status == 'bad_request' and 'alias max' in over.content
+
+
+async def test_rename_of_seed_component_survives_the_next_command(store, settings):
+    await run(store, settings, 'arch list')
+    assert (await run(store, settings, 'arch edit', component='HAProxy', new_name='HAProxy CE')).status == 'ok'
+    await run(store, settings, 'arch list')                                          # re-graine à chaque commande
+    names = [c['name'] for c in store.arch_components()]
+    assert 'HAProxy CE' in names and 'HAProxy' not in names

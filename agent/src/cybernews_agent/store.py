@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
-from .architecture import has_cycle
+from .architecture import MAX_ALIASES, has_cycle
 from .report import ReviewVerdict
 from .subjects import NO_CVE_TTL_DAYS, Subject
 from .watchlist import normalize
@@ -762,17 +762,26 @@ class Store:
 
     def arch_component_edit(self, name: str, *, new_name: str | None = None, layer: str | None = None,
                             add_aliases: Iterable[str] = (), remove_aliases: Iterable[str] = ()) -> str:
-        """'ok' | 'missing' | 'no_layer' | 'exists' (le nouveau nom est déjà pris)."""
+        """'ok' | 'missing' | 'no_layer' | 'exists' (nom déjà pris) | 'too_many_aliases'."""
         row = self._arch_row(name)
         if row is None or row[6]:
             return 'missing'
         if layer is not None and not self._arch_layer_exists(layer):
             return 'no_layer'
         shown, norm = row[1], row[2]
-        if new_name is not None and normalize(new_name) != norm:
-            if self._arch_row(new_name) is not None:
-                return 'exists'
-            shown, norm = new_name, normalize(new_name)
+        tombstone = None
+        if new_name is not None:
+            if normalize(new_name) == norm:
+                shown = new_name  # changement de casse ou de ponctuation seul
+            else:
+                other = self._arch_row(new_name)
+                if other is not None and not other[6]:
+                    return 'exists'
+                if other is not None:  # ancien nom d'un composant de graine renommé : on le libère
+                    self._db.execute('DELETE FROM arch_components WHERE id = ?', (other[0],))
+                shown, norm = new_name, normalize(new_name)
+                if row[5] == 'seed':
+                    tombstone = (row[1], row[2], row[3])
         drop = {normalize(a) for a in remove_aliases}
         aliases = [a for a in json.loads(row[4]) if normalize(a) not in drop]
         have = {normalize(a) for a in aliases}
@@ -780,8 +789,17 @@ class Store:
             if normalize(a) not in have:
                 aliases.append(a)
                 have.add(normalize(a))
+        if len(aliases) > MAX_ALIASES:
+            self._db.rollback()
+            return 'too_many_aliases'
         self._db.execute('UPDATE arch_components SET name = ?, norm = ?, layer = ?, aliases = ? WHERE id = ?',
                          (shown, norm, layer or row[3], json.dumps(aliases), row[0]))
+        if tombstone is not None:
+            # la graine recréerait l'ancien nom à chaque cycle : une ligne désactivée l'en empêche
+            self._db.execute(
+                "INSERT OR IGNORE INTO arch_components (name, norm, layer, aliases, source, disabled, added_at)"
+                " VALUES (?, ?, ?, '[]', 'seed', 1, ?)",
+                (tombstone[0], tombstone[1], tombstone[2], datetime.now().astimezone().isoformat()))
         self._db.commit()
         return 'ok'
 

@@ -186,7 +186,7 @@ class Architecture:
             Component(c['name'], c['layer'], list(c.get('aliases') or []), c.get('source', 'seed'))
             for c in components if c['layer'] in self.layers
         ][:max_components]
-        self._by_pattern = {c.name: c for c in self.components}
+        self._by_norm = {normalize(c.name): c for c in self.components}
         self.rules: list[CompiledRule]
         self.rules, self.warnings = compile_rules(
             [{'pattern': c.name, 'kind': 'term', 'aliases': c.aliases, 'id': None} for c in self.components],
@@ -194,7 +194,8 @@ class Architecture:
         )
 
     def components_for(self, tags: list[str]) -> list[Component]:
-        return [self._by_pattern[t] for t in tags if t in self._by_pattern]
+        # par nom normalisé : un tag venu de la whitelist (« nginx ») retrouve le composant « NGINX » de la carte
+        return [self._by_norm[n] for t in tags if (n := normalize(t)) in self._by_norm]
 
     def dominant_layer(self, components: list[Component]) -> Layer | None:
         """Plusieurs couches touchées : la plus exposée, puis transversale, puis au plus grand rayon d'impact."""
