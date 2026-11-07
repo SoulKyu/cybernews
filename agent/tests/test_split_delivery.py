@@ -87,7 +87,7 @@ async def test_split_failed_delivery_does_not_mark_alerted(tmp_path, monkeypatch
         update={'discord_webhook_url': 'https://discord.test/api/webhooks/1/x'})
     await run_once(settings, models=fake_models())
     st = Store(settings.db_path)
-    sid = st.subject_resolve(['CVE-2026-1111'], 'title:x', 'T', 'k0e0p0')
+    sid = st.subject_resolve(['CVE-2026-1111'], 'title:x', 'T', (0, 0, 0))
     st.close()
     assert sid.alerted_at is None                                     # sera ré-alerté au cycle suivant
 
@@ -99,3 +99,40 @@ async def test_legacy_mode_unchanged_no_queue(tmp_path):
     reports = await run_once(settings, models=fake_models())
     assert len(reports) == 1 and reports[0][0].alert_kind == ''
     assert queue_rows(settings) == []
+
+
+@respx.mock
+async def test_split_zero_day_citing_an_already_alerted_cve_still_alerts(tmp_path):
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(CRIT)))
+    settings = split_settings(tmp_path, {'a': A_URL})
+    assert len(await run_once(settings, models=fake_models())) == 1
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
+        ('New zero-day CVE-2026-9999 actively exploited, bypasses CVE-2026-1111 fix', 'https://x.test/zd',
+         'exploited in the wild'))))
+    reports = await run_once(settings, models=fake_models())
+    assert len(reports) == 1 and reports[0][0].alert_kind in ('alert', 'escalade')   # la nouvelle CVE n'est pas avalée
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
+        ('Recap mentions CVE-2026-1111 exploited in the wild again', 'https://x.test/recap', 'exploited in the wild'))))
+    assert await run_once(settings, models=fake_models()) == []                       # que de l'ancien : silence
+
+
+@respx.mock
+async def test_split_recap_with_many_cves_does_not_merge_subjects(tmp_path):
+    cves = ' '.join(f'CVE-2026-{7000 + i}' for i in range(8))
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
+        (f'Patch Tuesday recap {cves}', 'https://x.test/recap', 'bugs'),
+        ('CVE-2026-7000 minor flaw in Qux', 'https://x.test/qux', 'bug'))))
+    settings = split_settings(tmp_path, {'a': A_URL})
+    await run_once(settings, models=fake_models())
+    assert len({r['subject_id'] for r in queue_rows(settings)}) == 2                  # le récap ne soude pas CVE-7000
+
+
+@respx.mock
+async def test_split_alert_overflow_goes_to_digest_queue(tmp_path):
+    items = [(f'CVE-2026-{6000 + i} actively exploited in the wild in Gate{i}', f'https://x.test/g{i}', 'exploited')
+             for i in range(5)]
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(*items)))
+    settings = split_settings(tmp_path, {'a': A_URL}).model_copy(update={'max_items_per_feed': 2})
+    reports = await run_once(settings, models=fake_models())
+    assert len(reports) == 1
+    assert len(queue_rows(settings)) == 3                                             # 2 alertés, 3 reportés au digest

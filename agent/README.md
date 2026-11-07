@@ -195,6 +195,7 @@ Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,st
 - **Dédup par sujet** : une CVE (ou, sans CVE, un titre normalisé) = un sujet, quel que soit le flux. Une mise à jour n'est republiée que si elle est matérielle (passage en KEV, palier d'EPSS `ESCALATION_EPSS_DELTA`, correctif annoncé).
 - `WHITELIST_MODE` n'est pas un filtre en `split` : le périmètre sert au tag 🎯 et à l'ordre du digest.
 - Réglages : `DIGEST_HOUR`, `DIGEST_TZ`, `ESCALATION_EPSS_DELTA`, `DIGEST_MAX_ITEMS` (éléments analysés en détail dans le digest, le reste en lignes). Métriques : `cybernews_alerts_total{kind}`, `cybernews_digest_last_success_timestamp`, `cybernews_digest_items`.
+- Limites connues : une escalade n'est déclenchée que par un **article** (une CVE ajoutée à la KEV sans aucun flux qui en parle n'est pas détectée) ; au-delà de `DIGEST_MAX_ITEMS` + 100 sujets, le surplus du digest attend le lendemain ; un article citant plus de 5 CVE (récapitulatif) forme son propre sujet ; les sujets sans CVE sont dédupliqués sur 7 jours.
 - Retour arrière : `DELIVERY_MODE=legacy` (les tables du schéma v6 restent, inertes).
 
 ## Notes

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .report import ReviewVerdict
-from .subjects import Subject
+from .subjects import NO_CVE_TTL_DAYS, Subject
 from .watchlist import normalize
 
 _SCHEMA = """
@@ -123,14 +123,17 @@ CREATE TABLE IF NOT EXISTS subjects (
     key TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
     first_seen TEXT NOT NULL,
-    last_change TEXT NOT NULL,
-    state_hash TEXT NOT NULL DEFAULT '',
+    last_seen TEXT NOT NULL,
+    kev INTEGER NOT NULL DEFAULT 0,
+    epss_bucket INTEGER NOT NULL DEFAULT 0,
+    patch INTEGER NOT NULL DEFAULT 0,
     alerted_at TEXT,
     digested_at TEXT
 );
 CREATE TABLE IF NOT EXISTS subject_cves (
     cve TEXT PRIMARY KEY,
-    subject_id INTEGER NOT NULL
+    subject_id INTEGER NOT NULL,
+    alerted_at TEXT
 );
 CREATE TABLE IF NOT EXISTS digest_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -538,63 +541,96 @@ class Store:
 
     # --- v6 : sujets + file du digest ---
 
-    def _subject(self, sid: int, *, is_new: bool = False, state_changed: bool = False) -> Subject:
+    def _subject(self, sid: int, *, is_new: bool = False, state_changed: bool = False,
+                 fresh_cve: bool = False) -> Subject:
         r = self._db.execute(
-            'SELECT id, key, title, state_hash, alerted_at, digested_at FROM subjects WHERE id = ?', (sid,)
+            'SELECT id, key, title, alerted_at, digested_at FROM subjects WHERE id = ?', (sid,)
         ).fetchone()
-        return Subject(*r, is_new=is_new, state_changed=state_changed)
+        return Subject(*r, is_new=is_new, state_changed=state_changed, fresh_cve=fresh_cve)
 
-    def subject_resolve(self, cves: list[str], key_fallback: str, title: str, state_hash: str) -> Subject:
-        """Rattache un élément à un sujet : par CVE (fusion transitive) sinon par clé de repli."""
-        now = datetime.now().astimezone().isoformat()
+    def _subject_id(self, cves: list[str], key_fallback: str) -> int | None:
+        if cves:
+            marks = ','.join('?' * len(cves))
+            row = self._db.execute(f'SELECT MIN(subject_id) FROM subject_cves WHERE cve IN ({marks})', cves).fetchone()
+        else:
+            row = self._db.execute('SELECT id FROM subjects WHERE key = ?', (key_fallback,)).fetchone()
+        return row[0] if row and row[0] is not None else None
+
+    def subject_resolve(self, cves: list[str], key_fallback: str, title: str,
+                        state: tuple[int, int, int]) -> Subject:
+        """Rattache un élément à un sujet : par CVE (fusion transitive) sinon par clé de repli.
+
+        `state` = (KEV, palier d'EPSS, correctif). L'état d'un sujet est collant (OU / max) et `state_changed`
+        n'est vrai que s'il AUGMENTE : une panne EPSS ou un article sans mot « patch » ne crée pas de mise à jour.
+        """
+        now_dt = datetime.now().astimezone()
+        now = now_dt.isoformat()
         cves = sorted({c.upper() for c in cves})
         if cves:
             marks = ','.join('?' * len(cves))
             ids = sorted({r[0] for r in self._db.execute(
                 f'SELECT subject_id FROM subject_cves WHERE cve IN ({marks})', cves)})
         else:
-            row = self._db.execute('SELECT id FROM subjects WHERE key = ?', (key_fallback,)).fetchone()
+            cutoff = (now_dt - timedelta(days=NO_CVE_TTL_DAYS)).isoformat()
+            row = self._db.execute('SELECT id, last_seen FROM subjects WHERE key = ?', (key_fallback,)).fetchone()
+            if row and row[1] < cutoff:  # titre revu après des jours : nouveau sujet (l'ancien garde son historique)
+                self._db.execute('UPDATE subjects SET key = key || ? WHERE id = ?', (f'#{row[0]}', row[0]))
+                row = None
             ids = [row[0]] if row else []
         if not ids:
             cur = self._db.execute(
-                'INSERT INTO subjects (key, title, first_seen, last_change, state_hash) VALUES (?, ?, ?, ?, ?)',
-                (cves[0] if cves else key_fallback, title, now, now, state_hash),
+                'INSERT INTO subjects (key, title, first_seen, last_seen, kev, epss_bucket, patch)'
+                ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (cves[0] if cves else key_fallback, title, now, now, *state),
             )
             sid = cur.lastrowid
             self._db.executemany('INSERT OR IGNORE INTO subject_cves (cve, subject_id) VALUES (?, ?)',
                                  [(c, sid) for c in cves])
             self._db.commit()
-            return self._subject(sid, is_new=True)
+            return self._subject(sid, is_new=True, fresh_cve=bool(cves))
         sid = ids[0]
         for other in ids[1:]:  # fusion : l'historique de publication le plus ancien est conservé
             o = self._subject(other)
             cur_s = self._subject(sid)
             alerted = min(filter(None, [cur_s.alerted_at, o.alerted_at]), default=None)
             digested = min(filter(None, [cur_s.digested_at, o.digested_at]), default=None)
-            self._db.execute('UPDATE subjects SET alerted_at = ?, digested_at = ? WHERE id = ?',
-                             (alerted, digested, sid))
+            self._db.execute('UPDATE subjects SET alerted_at = ?, digested_at = ?, kev = MAX(kev, ?),'
+                             ' epss_bucket = MAX(epss_bucket, ?), patch = MAX(patch, ?) WHERE id = ?',
+                             (alerted, digested, *self._db.execute(
+                                 'SELECT kev, epss_bucket, patch FROM subjects WHERE id = ?', (other,)).fetchone(), sid))
             self._db.execute('UPDATE subject_cves SET subject_id = ? WHERE subject_id = ?', (sid, other))
             self._db.execute('UPDATE OR IGNORE digest_queue SET subject_id = ? WHERE subject_id = ?', (sid, other))
             self._db.execute('DELETE FROM digest_queue WHERE subject_id = ?', (other,))  # doublons restants
             self._db.execute('DELETE FROM subjects WHERE id = ?', (other,))
         self._db.executemany('INSERT OR IGNORE INTO subject_cves (cve, subject_id) VALUES (?, ?)',
                              [(c, sid) for c in cves])
-        prev = self._db.execute('SELECT state_hash FROM subjects WHERE id = ?', (sid,)).fetchone()[0]
-        changed = prev != state_hash
-        if changed:
-            self._db.execute('UPDATE subjects SET state_hash = ?, last_change = ? WHERE id = ?',
-                             (state_hash, now, sid))
+        old = self._db.execute('SELECT kev, epss_bucket, patch FROM subjects WHERE id = ?', (sid,)).fetchone()
+        new = tuple(max(a, b) for a, b in zip(old, state))
+        changed = any(n > o for n, o in zip(new, old))
+        self._db.execute('UPDATE subjects SET kev = ?, epss_bucket = ?, patch = ?, last_seen = ? WHERE id = ?',
+                         (*new, now, sid))
+        fresh = bool(cves) and self._db.execute(
+            f'SELECT 1 FROM subject_cves WHERE alerted_at IS NULL AND cve IN ({",".join("?" * len(cves))})', cves
+        ).fetchone() is not None
         self._db.commit()
-        return self._subject(sid, state_changed=changed)
+        return self._subject(sid, state_changed=changed, fresh_cve=fresh)
 
-    def subject_mark_alerted(self, ids: Iterable[int]) -> None:
-        ids = list(ids)
-        if not ids:
+    def alert_mark(self, cves: list[str], key_fallback: str) -> None:
+        """Alerte livrée : marque ces CVE (ou la clé de repli) et leur sujet comme alertés.
+
+        Résolu par CVE/clé au moment de l'appel : un id de sujet absorbé par une fusion entre-temps ne compte pas.
+        """
+        cves = sorted({c.upper() for c in cves})
+        sid = self._subject_id(cves, key_fallback)
+        if sid is None:
             return
         now = datetime.now().astimezone().isoformat()
-        marks = ','.join('?' * len(ids))
-        self._db.execute(f'UPDATE subjects SET alerted_at = ? WHERE id IN ({marks})', [now, *ids])
-        self._db.execute(f'DELETE FROM digest_queue WHERE subject_id IN ({marks})', ids)  # pas de doublon au digest
+        self._db.execute('UPDATE subjects SET alerted_at = COALESCE(alerted_at, ?) WHERE id = ?', (now, sid))
+        if cves:
+            self._db.execute(
+                f'UPDATE subject_cves SET alerted_at = COALESCE(alerted_at, ?) WHERE cve IN ({",".join("?" * len(cves))})',
+                [now, *cves])
+        self._db.execute('DELETE FROM digest_queue WHERE subject_id = ?', (sid,))  # pas de doublon au digest
         self._db.commit()
 
     def subject_mark_digested(self, ids: Iterable[int]) -> None:

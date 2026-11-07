@@ -9,6 +9,10 @@ import unicodedata
 from dataclasses import dataclass
 
 PATCH_HINTS = ('patch', 'fixed in', 'security update', 'correctif', 'mise à jour de sécurité')
+# Un article qui cite plus de CVE que ça (récapitulatif type Patch Tuesday) ne fusionne pas des sujets sans rapport
+MAX_SUBJECT_CVES = 5
+# Sujet sans CVE : au-delà de ce délai sans revoir le titre, une nouvelle occurrence est un nouveau sujet
+NO_CVE_TTL_DAYS = 7
 
 
 @dataclass
@@ -16,11 +20,11 @@ class Subject:
     id: int
     key: str
     title: str
-    state_hash: str
     alerted_at: str | None
     digested_at: str | None
     is_new: bool = False
-    state_changed: bool = False
+    state_changed: bool = False  # l'état matériel (KEV, palier d'EPSS, correctif) a AUGMENTÉ
+    fresh_cve: bool = False  # l'élément cite une CVE jamais alertée
 
 
 def _norm(title: str) -> str:  # même normalisation que triage.normalize_title (dupliquée : cycle d'imports)
@@ -41,16 +45,16 @@ def has_patch_hint(text: str) -> bool:
     return any(h in low for h in PATCH_HINTS)
 
 
-def state_hash(*, kev: bool, epss: float, patch_hint: bool, epss_delta: float) -> str:
-    """Signature de l'état « matériel » d'un sujet : KEV, palier d'EPSS (pas de `epss_delta`), correctif."""
+def material_state(*, kev: bool, epss: float, patch_hint: bool, epss_delta: float) -> tuple[int, int, int]:
+    """État « matériel » d'un élément : (KEV, palier d'EPSS par pas de `epss_delta`, correctif annoncé)."""
     bucket = int(epss / epss_delta) if epss_delta > 0 else 0
-    return f'k{int(kev)}e{bucket}p{int(patch_hint)}'
+    return (int(kev), bucket, int(patch_hint))
 
 
 def decide(subject: Subject, critical: bool) -> str:
     """'alert' | 'escalade' | 'queue' | 'ignore' pour un élément rattaché à `subject`."""
     if critical:
-        if subject.alerted_at:
+        if subject.alerted_at and not subject.fresh_cve:  # un 0-day qui cite une vieille CVE alertée reste alertable
             return 'ignore'
         return 'escalade' if subject.digested_at else 'alert'
     if subject.is_new:

@@ -129,3 +129,58 @@ async def test_maybe_run_digest_empty_queue_still_marks_day(tmp_path):
     st = Store(settings.db_path)
     assert st.get_meta('last_digest_date') == '2026-11-07'   # pas de réessai inutile jusqu'à demain
     st.close()
+
+
+async def test_digest_failure_backs_off_instead_of_retrying_every_cycle(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from cybernews_agent import digest
+    from cybernews_agent.discord import DeliveryResult
+
+    calls = []
+
+    async def failing(*_a, **_k):
+        calls.append(1)
+        return [DeliveryResult(False)]
+
+    monkeypatch.setattr(digest, 'notify_reports', failing)
+    settings = (await seed_queue(tmp_path, [MINOR])).model_copy(
+        update={'discord_webhook_url': 'https://discord.test/api/webhooks/1/x'})
+    now = datetime(2026, 11, 7, 9, 0, tzinfo=PARIS)
+    assert await maybe_run_digest(settings, now=now, models=fake_models()) is False
+    assert await maybe_run_digest(settings, now=now + timedelta(minutes=10), models=fake_models()) is None  # en pause
+    assert len(calls) == 1                                                       # pas de nouvelle analyse
+    assert await maybe_run_digest(settings, now=now + timedelta(hours=2), models=fake_models()) is False
+    assert len(calls) == 2                                                       # réessayé après la pause
+
+
+async def test_digest_exception_also_backs_off(tmp_path, monkeypatch):
+    import pytest
+
+    from cybernews_agent import digest
+
+    async def boom(*_a, **_k):
+        raise RuntimeError('llm down')
+
+    monkeypatch.setattr(digest, 'run_digest', boom)
+    settings = await seed_queue(tmp_path, [MINOR])
+    now = datetime(2026, 11, 7, 9, 0, tzinfo=PARIS)
+    with pytest.raises(RuntimeError):
+        await maybe_run_digest(settings, now=now, models=fake_models())
+    st = Store(settings.db_path)
+    assert st.get_meta('digest_retry_after')
+    st.close()
+    assert await maybe_run_digest(settings, now=now, models=fake_models()) is None   # pas de boucle de ré-analyse
+
+
+async def test_digest_line_cap_keeps_the_surplus_queued(tmp_path, monkeypatch):
+    from cybernews_agent import digest
+
+    monkeypatch.setattr(digest, 'DIGEST_MAX_LINES', 10)
+    items = [(f'CVE-2026-{5000 + i} minor flaw {i}', f'https://x.test/{i}', 'bug') for i in range(40)]
+    settings = (await seed_queue(tmp_path, items)).model_copy(update={'digest_max_items': 5})
+    st = Store(settings.db_path)
+    async with httpx.AsyncClient() as client:
+        assert await run_digest(settings, st, client, fake_models()) is True
+    assert len({r['subject_id'] for r in st.queue_all()}) == 25                  # 15 publiés, 25 pour demain
+    st.close()

@@ -17,7 +17,7 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .subjects import Subject, decide, has_patch_hint, state_hash, title_key
+from .subjects import MAX_SUBJECT_CVES, Subject, decide, has_patch_hint, material_state, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
 from .watchlist import compile_rules, match_text
 import hashlib
@@ -200,21 +200,31 @@ async def _route_split(
 ) -> tuple[FeedReport, Path, int, list, str | None, str | None] | None:
     """Livraison scindée : alerte (analysée tout de suite) / file du digest / ignoré. Aucun LLM hors alerte."""
     alerts: list[tuple[ScoredItem, Subject, str]] = []
+    alert_keys: list[tuple[list[str], str]] = []  # (CVE, clé de repli) de chaque alerte : le marquage résout par CVE
     done_hashes: list[str] = []  # file ou ignoré : persisté en base, donc marqué vu tout de suite
-    for _key, s in scored:
+    for _key, s in sorted(scored, key=lambda ks: -ks[1].score):  # les plus pertinents d'abord (plafond d'alertes)
         it = s.item
-        top_epss = max((epss_map.get(c.upper(), 0.0) for c in s.cves), default=0.0)
-        sh = state_hash(kev=any(c.upper() in kev_set for c in s.cves), epss=top_epss,
-                        patch_hint=has_patch_hint(f'{it.title} {it.summary}'),
-                        epss_delta=settings.escalation_epss_delta)
         ih = item_hash(it)
-        subj = store.subject_resolve(s.cves, title_key(it.title, ih), it.title, sh)
+        # un récapitulatif qui cite beaucoup de CVE ne doit pas souder des sujets sans rapport
+        merge = len(s.cves) <= MAX_SUBJECT_CVES
+        sub_cves = s.cves if merge else []
+        key = title_key(it.title, ih) if merge else f'item:{ih}'
+        top_epss = max((epss_map.get(c.upper(), 0.0) for c in s.cves), default=0.0)
+        state = material_state(kev=any(c.upper() in kev_set for c in s.cves), epss=top_epss,
+                               patch_hint=has_patch_hint(f'{it.title} {it.summary}'),
+                               epss_delta=settings.escalation_epss_delta)
+        subj = store.subject_resolve(sub_cves, key, it.title, state)
         action = decide(subj, is_kev_or_itw(s, kev_set))
-        if action in ('alert', 'escalade') and subj.id in run_ctx['alerting']:
-            action = 'ignore'  # même sujet déjà en cours d'alerte dans ce run (autre flux ou autre élément)
+        tokens = {c.upper() for c in sub_cves} or {key}
         if action in ('alert', 'escalade'):
-            run_ctx['alerting'].add(subj.id)
+            if tokens <= run_ctx['alerting']:
+                action = 'ignore'  # même sujet déjà en cours d'alerte dans ce run (autre flux ou autre élément)
+            elif len(alerts) >= settings.max_items_per_feed:
+                action = 'queue'  # trop d'alertes d'un coup (flux neuf) : le surplus part au digest
+        if action in ('alert', 'escalade'):
+            run_ctx['alerting'] |= tokens
             alerts.append((s, subj, action))
+            alert_keys.append((sub_cves, key))
         else:
             if action == 'queue':
                 published = bool(subj.alerted_at or subj.digested_at)
@@ -231,7 +241,7 @@ async def _route_split(
         return None
     kind = 'escalade' if all(a == 'escalade' for _s, _sub, a in alerts) else 'alert'
     top = [s for s, _sub, _a in alerts]
-    run_ctx['alert_subjects'][feed.name] = [sub.id for _s, sub, _a in alerts]
+    run_ctx['alert_subjects'][feed.name] = alert_keys
     log.info('feed %s: %d alerte(s) (%s), %d en file', feed.name, len(alerts), kind, len(done_hashes))
     report, md_path, tokens = await finalize_report(
         feed, top, [], settings, store, client, models,
@@ -378,7 +388,7 @@ async def run_once(
     # (feed, items, etag, last_modified) en attente de livraison
     pending: list[tuple[str, list, str | None, str | None]] = []
     tokens = 0
-    alert_subjects: dict[str, list[int]] = {}
+    alert_subjects: dict[str, list[tuple[list[str], str]]] = {}
     try:
         if store is None:
             store = Store(settings.db_path)
@@ -451,7 +461,8 @@ async def run_once(
             for feed_name, items, etag, lm in pending:
                 if delivery.get(feed_name, True) or not settings.discord_enabled or dead_letter:
                     if delivery.get(feed_name, True) or not settings.discord_enabled:
-                        store.subject_mark_alerted(alert_subjects.get(feed_name, []))  # alerte livrée : sujet publié
+                        for a_cves, a_key in alert_subjects.get(feed_name, []):
+                            store.alert_mark(a_cves, a_key)  # alerte livrée : CVE et sujet publiés
                     store.mark_seen(feed_name, [item_hash(it) for it in items])
                     if delivery.get(feed_name, True) or not settings.discord_enabled:
                         # last_success reflète une LIVRAISON réussie (pas un dead-letter)

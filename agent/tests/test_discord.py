@@ -1065,3 +1065,21 @@ def test_header_reflects_alert_kind():
     alert = base.model_copy(update={'alert_kind': 'alert'})
     assert 'hors périmètre' in build_text_messages(alert)[0]  # aucune CVE taguée → mention explicite
     assert 'hors périmètre' not in build_text_messages(base)[0]
+
+
+def test_digest_renders_every_subject_across_messages():
+    from cybernews_agent.discord import CONTENT_MAX, _clen, build_text_messages
+    from cybernews_agent.report import FeedItemSummary
+
+    base = make_report().model_copy(update={'alert_kind': 'digest'})
+    rest = [FeedItemSummary(title=f'Sujet hors périmètre numéro {i}', link=f'https://x.test/{i}') for i in range(80)]
+    no_cve = FeedItemSummary(title='Campagne de phishing sans CVE', link='https://x.test/phish')
+    report = base.model_copy(update={'digest': rest, 'items': [no_cve]})
+    msgs = build_text_messages(report)
+    text = '\n'.join(msgs)
+    assert all(f'numéro {i}' in text for i in range(80))        # rien n'est écarté
+    assert 'Campagne de phishing sans CVE' in text              # élément sans CVE conservé malgré les CVE du rapport
+    assert 'Autres sujets (80)' in text
+    assert all(_clen(m) <= CONTENT_MAX for m in msgs) and len(msgs) > 1
+    legacy = build_text_messages(base.model_copy(update={'alert_kind': '', 'digest': rest}))
+    assert any(m.startswith('🧾 Digest : ') or '🧾 Digest : ' in m for m in legacy)   # legacy inchangé

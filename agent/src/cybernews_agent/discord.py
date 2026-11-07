@@ -8,7 +8,7 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from .report import FeedReport, Vulnerability, md_escape, safe_url
+from .report import FeedItemSummary, FeedReport, Vulnerability, md_escape, safe_url
 
 log = logging.getLogger('cybernews.discord')
 
@@ -354,6 +354,14 @@ def _cve_table(vulns: list, default_patch: str, widths: list[int]) -> str:
     return _md_table(_CVE_HEADERS, _cve_rows(vulns, default_patch), widths)
 
 
+_CVE_IN_TEXT = re.compile(r'CVE-\d{4}-\d{4,}', re.IGNORECASE)
+
+
+def _item_line(it: FeedItemSummary) -> str:
+    link = f'[{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
+    return f'• {md_escape(_cut_on_word(_clean_prose(it.title, 300), 100))}' + (f' {link}' if link else '')
+
+
 def build_text_messages(report: FeedReport) -> list[str]:
     """Format DS-C : texte plat dans `content`. Tableau monospace (avec PATCH) + une puce par CVE
     (produit — phrase coupée sur un mot ; 🔥/KEV seulement si avéré), puces cappées à 15, puis une ligne
@@ -419,8 +427,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
             bullets.append(line)
     else:  # pas de CVE : liste compacte des items
         for it in report.items[:10]:
-            link = f'[{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
-            bullets.append(f'• {md_escape(_cut_on_word(_clean_prose(it.title, 300), 100))}' + (f' {link}' if link else ''))
+            bullets.append(_item_line(it))
     if len(vulns) > 15:
         bullets.append(f'… et {len(vulns) - 15} autres CVE (voir tableau)')
     links: dict[str, str] = {}  # domaine → 1re URL sûre : chaque source une seule fois
@@ -434,7 +441,13 @@ def build_text_messages(report: FeedReport) -> list[str]:
         more = f' · +{len(links) - 3}' if len(links) > 3 else ''
         bullets.append(f'🔗 {label} : {shown}{more}')
     digest = []
-    if report.digest:
+    if report.alert_kind == 'digest':
+        # le digest quotidien n'écarte rien : éléments sans CVE puis une ligne par sujet restant, sur autant de messages que nécessaire
+        bullets += [_item_line(it) for it in report.items if not _CVE_IN_TEXT.search(f'{it.title} {it.summary}')]
+        if report.digest:
+            bullets.append(f'🧾 **Autres sujets ({len(report.digest)})**')
+            bullets += [_item_line(d) for d in report.digest]
+    elif report.digest:
         digest.append('🧾 Digest : ' + ', '.join(md_escape(_clean_prose(d.title, 60)) for d in report.digest[:5]))
 
     # assemblage en messages <= CONTENT_MAX unités, coupure sur les limites de blocs ;

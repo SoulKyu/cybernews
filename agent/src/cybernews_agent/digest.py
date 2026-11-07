@@ -1,7 +1,7 @@
 """Digest quotidien : analyse la file une fois par jour et la poste en un seul rapport."""
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -18,6 +18,8 @@ from .triage import ScoredItem
 
 log = logging.getLogger('cybernews.digest')
 DIGEST_FEED = 'quotidien'
+DIGEST_MAX_LINES = 100  # sujets listés en une ligne après les `digest_max_items` analysés ; le surplus reste en file
+DIGEST_RETRY_AFTER = timedelta(hours=1)  # pause après un échec : pas de ré-analyse LLM à chaque cycle de 10 min
 
 
 def _scored(row: dict) -> ScoredItem:
@@ -39,12 +41,13 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
         s = _scored(r)
         if r['subject_id'] not in best or s.score > best[r['subject_id']][1].score:
             best[r['subject_id']] = (r, s)
-    # le périmètre d'abord, puis le score
+    # le périmètre d'abord, puis le score ; seuls les sujets réellement rendus sont publiés, le reste attend demain
     ordered = sorted(best.values(), key=lambda rs: (not rs[1].watch_tags, -rs[1].score))
-    top = [s for _r, s in ordered[: settings.digest_max_items]]
-    rest = [s for _r, s in ordered[settings.digest_max_items:]]
+    included = ordered[: settings.digest_max_items + DIGEST_MAX_LINES]
+    top = [s for _r, s in included[: settings.digest_max_items]]
+    rest = [s for _r, s in included[settings.digest_max_items:]]
     updates = [Change(kind='updated', title=r['item']['title'], cve=(r['item']['cves'] or [None])[0])
-               for r, _s in ordered if r['item'].get('kind') == 'update']
+               for r, _s in included if r['item'].get('kind') == 'update']
     feed = FeedConfig(name=DIGEST_FEED, url='', category='digest')
     rules = load_watch_rules(settings, store)
     run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': rules}
@@ -63,11 +66,12 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
         M.DISCORD_FAILURES.inc()
         log.warning('digest: livraison Discord en échec, file conservée')
         return False
-    store.subject_mark_digested(list(best))
-    store.queue_clear([r['id'] for r in rows])
+    published = {r['subject_id'] for r, _s in included}
+    store.subject_mark_digested(published)
+    store.queue_clear([r['id'] for r in rows if r['subject_id'] in published])
     M.DIGEST_LAST_SUCCESS.set(datetime.now().timestamp())
-    M.DIGEST_ITEMS.set(len(best))
-    log.info('digest: %d sujet(s) publié(s)', len(best))
+    M.DIGEST_ITEMS.set(len(published))
+    log.info('digest: %d sujet(s) publié(s), %d reporté(s)', len(published), len(best) - len(published))
     return True
 
 
@@ -88,9 +92,20 @@ async def maybe_run_digest(settings: Settings, *, now: datetime | None = None,
     try:
         if not digest_due(now, settings.digest_hour, store.get_meta('last_digest_date')):
             return None
+        retry_after = store.get_meta('digest_retry_after')
+        if retry_after and now < datetime.fromisoformat(retry_after):
+            return None  # échec récent : on ne ré-analyse pas toutes les 10 minutes
         client = client or httpx.AsyncClient()
-        result = await run_digest(settings, store, client, models if models is not None else build_models(settings))
-        if result is not False:  # None (file vide) ou True : la journée est faite
+        try:
+            result = await run_digest(settings, store, client,
+                                      models if models is not None else build_models(settings))
+        except Exception:
+            store.set_meta('digest_retry_after', (now + DIGEST_RETRY_AFTER).isoformat())
+            raise
+        if result is False:
+            store.set_meta('digest_retry_after', (now + DIGEST_RETRY_AFTER).isoformat())
+        else:  # None (file vide) ou True : la journée est faite
+            store.set_meta('digest_retry_after', '')
             store.set_meta('last_digest_date', now.date().isoformat())
         return result
     finally:
