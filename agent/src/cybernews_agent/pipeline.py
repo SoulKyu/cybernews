@@ -26,6 +26,13 @@ import hashlib
 log = logging.getLogger('cybernews.pipeline')
 
 
+def public_error(e: Exception) -> str:
+    """Résumé d'erreur publiable sur Discord : jamais d'URL interne, de chemin ni de détail (ils restent dans les logs)."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f'HTTP {e.response.status_code}'
+    return type(e).__name__
+
+
 def build_models(settings: Settings) -> dict[str, Model]:
     """Real models via Mistral Responses API. Analyst first, then reviewers in order."""
     analyst: Model = mistral_responses(settings.analyst_model, settings)
@@ -464,13 +471,13 @@ async def run_once(
                     pending.append((feed.name, items, etag, lm))
             except Exception as e:
                 log.exception('feed %s failed', feed.name)
-                errors.append(f'{feed.name}: {type(e).__name__}: {e}')
+                errors.append(f'{feed.name}: {public_error(e)}')
                 st = store.feed_state(feed.name) or {}
                 if st.get('consecutive_failures', 0) >= settings.feed_failure_alert_after:
                     errors.append(f'{feed.name}: flux en échec x{st["consecutive_failures"]} consécutifs (backoff actif)')
     except Exception as e:
         log.exception('run failed')
-        errors.append(f'pipeline: {type(e).__name__}: {e}')
+        errors.append(f'pipeline: {public_error(e)}')
     finally:
         # livraison par flux : on ne marque vu que ce qui a été livré
         delivery: dict[str, object] = {feed: True for feed, *_ in pending}  # bool ou DeliveryResult (truthy)

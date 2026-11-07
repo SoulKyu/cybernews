@@ -7,7 +7,7 @@ import httpx
 from .config import Settings
 from .digest import maybe_run_digest
 from .discord import notify_error
-from .pipeline import run_once
+from .pipeline import public_error, run_once
 
 log = logging.getLogger('cybernews.watcher')
 
@@ -63,7 +63,8 @@ async def _poll_loop(settings: Settings, *, max_cycles: int | None) -> None:
                 try:
                     async with httpx.AsyncClient() as client:
                         await notify_error(
-                            settings.discord_webhook_url, f'watch cycle {cycle}: {type(e).__name__}: {e}', client=client
+                            settings.discord_webhook_url,
+                            f'watch cycle {cycle}: {public_error(e)} (détail dans les logs du pod)', client=client,
                         )
                 except Exception:
                     log.exception('discord alert failed')

@@ -50,7 +50,9 @@ def url_host_public(url: str) -> bool:
 
 async def _get_capped(client: httpx.AsyncClient, url: str, *, params: dict | None = None, max_bytes: int) -> httpx.Response:
     """GET avec plafond de taille (évite OOM sur un payload géant/hijacké)."""
-    async with client.stream('GET', url, params=params, timeout=60, follow_redirects=True) as resp:
+    from .feeds import stream_public
+
+    async with stream_public(client, url, params=params, timeout=60) as resp:
         resp.raise_for_status()
         chunks: list[bytes] = []
         size = 0

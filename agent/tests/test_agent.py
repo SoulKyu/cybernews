@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 import httpx
 import respx
+from test_security import PUBLIC, fake_dns
 from pydantic_ai.models.test import TestModel
 
 from cybernews_agent.agent import (
@@ -113,8 +114,9 @@ async def test_host_allowed_rejects_numeric_ip_forms_and_loopback_dns():
 
 
 @respx.mock
-async def test_fetch_article_text_truncates_and_strips_html():
-    respx.get('https://example.com/a').mock(
+async def test_fetch_article_text_truncates_and_strips_html(monkeypatch):
+    fake_dns(monkeypatch, PUBLIC)
+    respx.get(f'https://{PUBLIC}/a').mock(
         return_value=httpx.Response(200, text='<html><body><p>' + 'A' * 9000 + '</p></body></html>')
     )
     settings = Settings(mistral_api_key='k')
@@ -133,8 +135,9 @@ async def test_fetch_article_text_refuses_non_allowlisted():
 
 
 @respx.mock
-async def test_fetch_article_text_redirect_not_followed():
-    respx.get('https://example.com/a').mock(return_value=httpx.Response(302, headers={'location': 'http://169.254.169.254/'}))
+async def test_fetch_article_text_redirect_not_followed(monkeypatch):
+    fake_dns(monkeypatch, PUBLIC)
+    respx.get(f'https://{PUBLIC}/a').mock(return_value=httpx.Response(302, headers={'location': 'http://169.254.169.254/'}))
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
         out = await fetch_article_text('https://example.com/a', settings, client, ALLOWED)
@@ -142,8 +145,9 @@ async def test_fetch_article_text_redirect_not_followed():
 
 
 @respx.mock
-async def test_fetch_article_text_http_error():
-    respx.get('https://example.com/500').mock(return_value=httpx.Response(500))
+async def test_fetch_article_text_http_error(monkeypatch):
+    fake_dns(monkeypatch, PUBLIC)
+    respx.get(f'https://{PUBLIC}/500').mock(return_value=httpx.Response(500))
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
         out = await fetch_article_text('https://example.com/500', settings, client, ALLOWED)

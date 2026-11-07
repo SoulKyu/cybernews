@@ -1,6 +1,11 @@
+import asyncio
 import calendar
 import hashlib
+import ipaddress
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 import feedparser
 import httpx
@@ -17,6 +22,103 @@ class FeedItem:
     published: str
     summary: str
     published_ts: float = 0.0  # epoch seconds, 0 when unparsed — sorts last
+
+
+MAX_REDIRECTS = 5
+_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})  # pas Response.is_redirect : vrai aussi pour un 304
+
+
+# préfixes qui embarquent une IPv4 que Python juge « globale » : NAT64 (64:ff9b::/96, /48 local) et IPv4-compatible
+_EMBEDDED_V4 = tuple(ipaddress.ip_network(n) for n in ('64:ff9b::/96', '64:ff9b:1::/48', '::/96'))
+_VALIDATORS = ('if-none-match', 'if-modified-since')  # conditionnels propres à l'hôte d'origine
+
+
+def ip_unsafe(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Tout ce qui n'est pas routable sur Internet : privé, loopback, CGNAT (100.64/10), métadonnées cloud…"""
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif any(ip in net for net in _EMBEDDED_V4):
+            return True
+    return not ip.is_global
+
+
+def url_host(url: str) -> str:
+    """Hôte d'une URL non fiable, '' si elle est malformée (urlparse lève sur « http://a]b/ »)."""
+    try:
+        return (urlparse(url).hostname or '').lower()
+    except ValueError:
+        return ''
+
+
+async def public_addresses(host: str) -> list[str]:
+    """Adresses du host si TOUTES sont publiques, sinon [] (une seule mauvaise réponse suffit à refuser)."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return [] if ip_unsafe(ip) else [str(ip)]
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+    except (OSError, UnicodeError):  # UnicodeError : label vide ou > 63 caractères (« http://../ »)
+        return []
+    addrs = list(dict.fromkeys(info[4][0] for info in infos))
+    return [] if not addrs or any(ip_unsafe(ipaddress.ip_address(a)) for a in addrs) else addrs
+
+
+def pinned(url: httpx.URL, address: str) -> dict:
+    """Requête vers l'adresse VALIDÉE (pas de 2e résolution DNS → pas de rebinding) ; Host et SNI gardent le
+    vrai nom : routage vhost et vérification du certificat inchangés."""
+    return {'url': url.copy_with(host=address), 'host': url.netloc.decode(), 'extensions': {'sni_hostname': url.host}}
+
+
+@asynccontextmanager
+async def stream_public(
+    client: httpx.AsyncClient, url: str, *, headers: dict | None = None, params: dict | None = None, **kwargs
+) -> AsyncIterator[httpx.Response]:
+    """client.stream('GET') qui suit les redirections vers des cibles publiques seulement, connexion épinglée.
+
+    L'URL de départ est de la config opérateur ; chaque redirection (contrôlée par le serveur distant) doit être
+    https si l'origine l'était, résoudre en adresses publiques, et la connexion se fait sur l'adresse validée.
+    """
+    target, addresses, headers = httpx.URL(url), [], dict(headers or {})
+    for _ in range(MAX_REDIRECTS + 1):
+        resp = await _send(client, target, addresses, headers, params, kwargs)
+        try:
+            if resp.status_code not in _REDIRECT_CODES or 'location' not in resp.headers:
+                yield resp
+                return
+            nxt = target.join(resp.headers['location'])
+            if nxt.scheme not in ('http', 'https') or (target.scheme == 'https' and nxt.scheme != 'https'):
+                raise httpx.HTTPError(f'redirect refused: {target.scheme} → {nxt.scheme} (https required)')
+            addresses = await public_addresses(nxt.host)
+            if not addresses:
+                raise httpx.HTTPError(f'redirect refused: {nxt.host} is not a public address')
+            if nxt.host != target.host:
+                headers = {k: v for k, v in headers.items() if k.lower() not in _VALIDATORS}
+            target, params = nxt, None  # params : déjà dans l'URL d'origine, pas ailleurs
+        finally:
+            await resp.aclose()
+    raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=resp.request)
+
+
+async def _send(client: httpx.AsyncClient, target: httpx.URL, addresses: list[str], headers: dict,
+                params: dict | None, kwargs: dict) -> httpx.Response:
+    """1er saut : URL opérateur telle quelle. Sauts suivants : chaque adresse validée, la suivante si injoignable."""
+    if not addresses:
+        request = client.build_request('GET', target, headers=headers, params=params, **kwargs)
+        return await client.send(request, stream=True, follow_redirects=False)
+    error: Exception | None = None
+    for address in addresses:
+        pin = pinned(target, address)
+        request = client.build_request('GET', pin['url'], headers={**headers, 'Host': pin['host']},
+                                       extensions=pin['extensions'], **kwargs)
+        try:
+            return await client.send(request, stream=True, follow_redirects=False)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            error = e
+    raise error
 
 
 def item_hash(item: FeedItem) -> str:
@@ -42,7 +144,7 @@ async def fetch_feed(
             headers['If-None-Match'] = state['etag']
         if state.get('last_modified'):
             headers['If-Modified-Since'] = state['last_modified']
-    async with client.stream('GET', url, timeout=timeout_s, follow_redirects=True, headers=headers) as resp:
+    async with stream_public(client, url, timeout=timeout_s, headers=headers) as resp:
         if resp.status_code == 304:
             return None
         resp.raise_for_status()
