@@ -1051,3 +1051,17 @@ def test_sources_beyond_three_are_counted():
     r = make_pwn_watch_report()
     r.sources = [f'https://s{i}.example/' for i in range(5)]
     assert build_text_messages(r)[0].endswith('[s2.example](https://s2.example/) · +2')
+
+
+def test_header_reflects_alert_kind():
+    from cybernews_agent.discord import build_text_messages
+
+    base = make_report()
+    assert build_text_messages(base)[0].startswith('🛡️ **Veille CTI — t**')  # legacy inchangé à l'octet près
+    for kind, marker in [('alert', '🚨 **ALERTE CTI — t**'), ('escalade', '⬆️ **ESCALADE CTI — t**'),
+                         ('digest', '📰 **Digest CTI — t**')]:
+        r = base.model_copy(update={'alert_kind': kind})
+        assert build_text_messages(r)[0].startswith(marker)
+    alert = base.model_copy(update={'alert_kind': 'alert'})
+    assert 'hors périmètre' in build_text_messages(alert)[0]  # aucune CVE taguée → mention explicite
+    assert 'hors périmètre' not in build_text_messages(base)[0]

@@ -368,10 +368,14 @@ def build_text_messages(report: FeedReport) -> list[str]:
             seen_ids.add(key)
             vulns.append(v)
 
-    header = f'🛡️ **Veille CTI — {md_escape(report.feed_name)}** · {report.period} · {len(vulns)} CVE'
+    emoji, label = {'alert': ('🚨', 'ALERTE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI'),
+                    'digest': ('📰', 'Digest CTI')}.get(report.alert_kind, ('🛡️', 'Veille CTI'))
+    header = f'{emoji} **{label} — {md_escape(report.feed_name)}** · {report.period} · {len(vulns)} CVE'
     n_watch = sum(1 for v in vulns if v.watch_tags)
     if n_watch:  # PR-A — compte de CVE taguées (pas de technos), masqué si 0
         header += f' · 🎯 {n_watch} sur votre périmètre'
+    elif report.alert_kind in ('alert', 'escalade') and vulns:
+        header += ' · hors périmètre'
     delta = ''
     if report.changes:
         counts: dict[str, int] = {}
