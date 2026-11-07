@@ -11,6 +11,8 @@ import httpx
 from .report import FeedItemSummary, FeedReport, Vulnerability, md_escape, safe_url
 
 log = logging.getLogger('cybernews.discord')
+# l'URL du webhook EST son secret et httpx la logue en INFO : on la tait dès l'import, quel que soit le point d'entrée
+logging.getLogger('httpx').setLevel(logging.WARNING)
 
 _SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'unknown': 0}
 _SEVERITY_COLOR = {
@@ -198,7 +200,7 @@ def build_report_embed(report: FeedReport) -> dict:
             fields += _chunk_field('📦 Produits affectés', [f'- {md_escape(p)}' for p in affected[:15]])
     # Liens importants en liens masqués cliquables, juste après le tableau
     link_lines = [
-        f'- [{md_escape(it.title[:80])}]({safe_url(it.link)})'
+        f'- {md_escape(it.title[:80])} · [{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})'
         if it.link.startswith(('http://', 'https://'))
         else f'- {md_escape(it.title[:80])}'
         for it in report.items[:10]
@@ -275,7 +277,10 @@ _URL_IN_TEXT_RE = re.compile(r'https?://\S+', re.IGNORECASE)
 
 def _short_url_label(url: str) -> str:
     """Label court pour un lien masqué : domaine, sans www."""
-    host = (urlparse(url).hostname or url)[:40]
+    try:
+        host = (urlparse(url).hostname or url)[:40]
+    except ValueError:  # URL malformée venue d'un flux : pas de libellé plutôt qu'un rapport perdu
+        return ''
     return host.removeprefix('www.')  # échappement au call site (évite le double escape)
 
 
@@ -375,6 +380,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
         if key not in seen_ids:
             seen_ids.add(key)
             vulns.append(v)
+    vulns.sort(key=lambda v: v.priority or 'P9')  # P1 d'abord ; sans carte tout est vide, l'ordre est inchangé
 
     emoji, label = {'alert': ('🚨', 'ALERTE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI'),
                     'digest': ('📰', 'Digest CTI')}.get(report.alert_kind, ('🛡️', 'Veille CTI'))
@@ -424,6 +430,8 @@ def build_text_messages(report: FeedReport) -> list[str]:
                 line += ' · 🔥 exploitée'
             elif v.kev_listed:
                 line += ' · KEV'
+            if v.priority:
+                line += f' · **{v.priority}** sous {md_escape(v.fix_within)} · {md_escape(v.layer)}'
             bullets.append(line)
     else:  # pas de CVE : liste compacte des items
         for it in report.items[:10]:
@@ -541,7 +549,7 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             resp = await client.post(url, json=payload, timeout=30)
         except httpx.HTTPError as e:
             attempt += 1
-            log.warning('discord webhook attempt %d failed: %s', attempt, e)
+            log.warning('discord webhook attempt %d failed: %s', attempt, type(e).__name__)  # str(e) peut contenir l'URL (= le secret)
             if attempt >= 3:
                 break
             await asyncio.sleep(2 ** (attempt - 1))

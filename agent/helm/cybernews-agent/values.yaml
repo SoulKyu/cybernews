@@ -121,3 +121,8 @@ resources:
     memory: 1Gi
 
 # replicas is fixed at 1 in the template: the RWO PVC forbids more than one watcher pod.
+
+# Carte d'architecture par couches (pré-filtrage et priorité orientés platform engineer). La graine
+# files/architecture.yaml complète la base ; la carte vivante est ensuite modifiée par le bot (/arch).
+architecture:
+  enabled: false

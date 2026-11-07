@@ -401,7 +401,7 @@ def test_vulns_rendered_as_code_block_table():
 def test_links_field_has_clickable_masked_links():
     e = build_report_embed(make_report())
     links = next(f for f in e['fields'] if 'Liens' in f['name'])
-    assert '[CVE-2026-1 détaillée](https://example.com/a)' in links['value']
+    assert '- CVE-2026-1 détaillée · [example.com](https://example.com/a)' in links['value']  # libellé = domaine
 
 
 def test_code_block_chunking_under_1024():
@@ -1083,3 +1083,17 @@ def test_digest_renders_every_subject_across_messages():
     assert all(_clen(m) <= CONTENT_MAX for m in msgs) and len(msgs) > 1
     legacy = build_text_messages(base.model_copy(update={'alert_kind': '', 'digest': rest}))
     assert any(m.startswith('🧾 Digest : ') or '🧾 Digest : ' in m for m in legacy)   # legacy inchangé
+
+
+def test_priority_shown_on_cve_line_and_sorted_first():
+    from cybernews_agent.discord import build_text_messages
+
+    base = make_report()
+    low = base.vulnerabilities[0].model_copy(update={'identifier': 'CVE-2026-0001'})
+    high = base.vulnerabilities[0].model_copy(update={
+        'identifier': 'CVE-2026-0002', 'priority': 'P1', 'fix_within': '24 h', 'layer': 'Réseau & front'})
+    text = '\n'.join(build_text_messages(base.model_copy(update={'vulnerabilities': [low, high]})))
+    assert '**P1** sous 24 h · Réseau & front' in text
+    assert text.index('CVE-2026-0002') < text.index('CVE-2026-0001')        # P1 avant le reste
+    plain = '\n'.join(build_text_messages(base))
+    assert 'sous' not in plain or '**P' not in plain                         # sans carte : ligne inchangée

@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     escalation_epss_delta: float = 0.2  # palier d'EPSS au-delà duquel une mise à jour est « matérielle »
     digest_max_items: int = 30  # éléments analysés en détail dans le digest ; le reste = lignes
 
+    # Carte d'architecture par couches : pré-filtrage et priorité orientés platform engineer (désactivée par défaut)
+    architecture_enabled: bool = False
+    architecture_config: Path | None = None  # graine YAML ; la carte vivante (SQLite) est modifiée par le bot (/arch)
+    architecture_max_components: int = 300
+
     # Bot Discord (slash commands, gateway intents=0) : token + guilde obligatoires pour l'activer
     discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse
     discord_guild_id: str = ''  # guilde unique : les commandes sont enregistrées guild-scoped

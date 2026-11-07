@@ -32,6 +32,7 @@ ENV PYTHONUNBUFFERED=1 \
 COPY --from=build /app/.venv /app/.venv
 COPY src /app/src
 COPY feeds.yaml /config/feeds.yaml
+COPY architecture.yaml /config/architecture.yaml
 # même commande qu'avant (kubectl exec … cybernews-agent whitelist list), sans installer le paquet
 # (son build ferait tourner un backend non verrouillé)
 RUN printf '#!/bin/sh\nexec python -m cybernews_agent.cli "$@"\n' > /usr/local/bin/cybernews-agent \

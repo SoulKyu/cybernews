@@ -1,16 +1,13 @@
-import asyncio
-import ipaddress
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import urlparse
 
 import httpx
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import Model
 
 from .config import FeedConfig, Settings
-from .feeds import FeedItem
+from .feeds import FeedItem, pinned, public_addresses, url_host
 from .report import FeedReport
 
 ARTICLE_MAX_CHARS = 8000
@@ -36,39 +33,43 @@ class AnalystDeps:
     allowed_hosts: frozenset[str] = frozenset()  # netlocs of the feed items' links — the only fetchable hosts
 
 
+_SCRIPT_OR_STYLE = re.compile(r'<(script|style)', re.IGNORECASE)
+
+
 def _strip_html(text: str) -> str:
-    text = re.sub(r'<script[\s\S]*?</script>|<style[\s\S]*?</style>', ' ', text, flags=re.I)
-    text = re.sub(r'<[^>]+>', ' ', text)
+    """Texte brut d'une page HTML, en temps linéaire : chaque caractère est parcouru une fois (page hostile)."""
+    lower = text.lower()
+    kept: list[str] = []
+    pos = 0
+    while m := _SCRIPT_OR_STYLE.search(text, pos):
+        kept.append(text[pos:m.start()])
+        end = lower.find('</' + m.group(1).lower(), m.end())
+        close = lower.find('>', end) if end >= 0 else -1
+        if close < 0:  # jamais fermé : tout le reste est du code
+            pos = len(text)
+            break
+        pos = close + 1
+    kept.append(text[pos:])
+    text = re.sub(r'<[^<>]*>', ' ', ' '.join(kept))  # [^<>] : une balise jamais fermée ne fait pas tout rescanner
     return re.sub(r'\s+', ' ', text).strip()
 
 
-def _ip_unsafe(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+async def resolve_allowed(url: str, allowed_hosts: frozenset[str]) -> list[str]:
+    """SSRF guard: public addresses of an allowlisted host, [] if refused.
+
+    The allowlist comes from untrusted feed links, so a hostname is accepted only if it is in the
+    allowlist AND every address it resolves to is public (also rejects http://2130706433/ == 127.0.0.1).
+    """
+    if not url.startswith(('http://', 'https://')):
+        return []
+    host = url_host(url)
+    if not host or host not in allowed_hosts:
+        return []
+    return await public_addresses(host)
 
 
 async def host_allowed(url: str, allowed_hosts: frozenset[str]) -> bool:
-    """SSRF guard: only hosts of the current feed items, and never unsafe resolved addresses.
-
-    The allowlist comes from untrusted feed links, so a hostname is accepted only if it is in
-    the allowlist AND every address it resolves to is public. This also rejects non-canonical
-    numeric IP forms (http://2130706433/ == 127.0.0.1) via getaddrinfo resolution.
-    """
-    if not url.startswith(('http://', 'https://')):
-        return False
-    host = (urlparse(url).hostname or '').lower()
-    if host not in allowed_hosts:
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        ip = None
-    if ip is not None:
-        return not _ip_unsafe(ip)
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
-    except OSError:
-        return False
-    return not any(_ip_unsafe(ipaddress.ip_address(info[4][0])) for info in infos)
+    return bool(await resolve_allowed(url, allowed_hosts))
 
 
 async def fetch_article_text(
@@ -78,24 +79,40 @@ async def fetch_article_text(
 
     Returns an error string on failure — never raises.
     """
-    if not await host_allowed(url, allowed_hosts):
+    addresses = await resolve_allowed(url, allowed_hosts)
+    if not addresses:
         return 'refused: url not in the feed items allowlist or resolves to a private address'
     try:
-        # no follow_redirects: a redirect could leave the allowlisted host
-        async with client.stream('GET', url, timeout=settings.fetch_timeout_s, follow_redirects=False) as resp:
-            if resp.status_code in (301, 302, 303, 307, 308):
-                return 'refused: redirects are not followed'
-            resp.raise_for_status()
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in resp.aiter_bytes(65536):
-                chunks.append(chunk)
-                size += len(chunk)
-                if size >= settings.fetch_max_bytes:
-                    break
-    except httpx.HTTPError as e:
-        return f'fetch error: {e}'
-    return _strip_html(b''.join(chunks).decode('utf-8', errors='replace'))[:ARTICLE_MAX_CHARS]
+        target = httpx.URL(url)
+    except httpx.InvalidURL:
+        return 'refused: malformed url'
+    error: Exception | None = None
+    for address in addresses:  # toutes validées : on essaie la suivante si l'une est injoignable (IPv6 sans route…)
+        pin = pinned(target, address)
+        try:
+            # pas de redirection : elle pourrait quitter l'hôte autorisé
+            async with client.stream(
+                'GET', pin['url'], timeout=settings.fetch_timeout_s, follow_redirects=False,
+                headers={'Host': pin['host']}, extensions=pin['extensions'],
+            ) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    return 'refused: redirects are not followed'
+                resp.raise_for_status()
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in resp.aiter_bytes(65536):
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= settings.fetch_max_bytes:
+                        break
+            return _strip_html(b''.join(chunks).decode('utf-8', errors='replace'))[:ARTICLE_MAX_CHARS]
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            error = e
+        except httpx.HTTPError as e:
+            return f'fetch error: {e}'
+        except Exception as e:  # lien de flux malformé (port hors plage…) : l'outil ne doit jamais lever
+            return f'fetch error: {type(e).__name__}'
+    return f'fetch error: {type(error).__name__} on every address'
 
 
 def format_items(items: list[FeedItem]) -> str:
@@ -109,7 +126,7 @@ def format_items(items: list[FeedItem]) -> str:
 
 
 def allowed_hosts_for(items: list[FeedItem]) -> frozenset[str]:
-    return frozenset((urlparse(it.link).hostname or '').lower() for it in items if it.link)
+    return frozenset(h for it in items if it.link and (h := url_host(it.link)))
 
 
 def build_analyst(model: Model) -> Agent[AnalystDeps, FeedReport]:

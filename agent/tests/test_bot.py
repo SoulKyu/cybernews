@@ -242,7 +242,7 @@ async def test_handler_never_raises_on_broken_store(store, settings, monkeypatch
 async def test_commands_registered(store, settings):
     client = B.Bot(settings, store)
     payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
-    assert set(payload) == {'stats', 'cve', 'feed', 'whitelist'}
+    assert set(payload) == {'stats', 'cve', 'feed', 'whitelist', 'arch'}
     assert payload['stats']['default_member_permissions'] is None
     subs = {o['name'] for o in payload['feed']['options']}
     assert subs == {'list', 'pause', 'resume'}
@@ -537,7 +537,7 @@ def test_commands_are_registered_on_the_guild(store, settings):
     """sync(guild=) n'envoie que les commandes de la guilde : sans copie, Discord reçoit une liste vide."""
     client = B.Bot(settings, store)
     names = {c.name for c in client.tree.get_commands(guild=client.guild)}
-    assert names == {'stats', 'cve', 'feed', 'whitelist'}
+    assert names == {'stats', 'cve', 'feed', 'whitelist', 'arch'}
 
 
 # --- PR C : /watch add|remove, option public:, /feed list ouvert ---

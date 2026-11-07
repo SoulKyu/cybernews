@@ -7,6 +7,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 
 from . import metrics as M
+from .architecture import Architecture, load_seed
 from .agent import AnalystDeps, allowed_hosts_for, analyze_feed
 from .config import FeedConfig, Settings, load_feeds
 from .discord import notify_error, notify_reports
@@ -23,6 +24,13 @@ from .watchlist import compile_rules, match_text
 import hashlib
 
 log = logging.getLogger('cybernews.pipeline')
+
+
+def public_error(e: Exception) -> str:
+    """Résumé d'erreur publiable sur Discord : jamais d'URL interne, de chemin ni de détail (ils restent dans les logs)."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f'HTTP {e.response.status_code}'
+    return type(e).__name__
 
 
 def build_models(settings: Settings) -> dict[str, Model]:
@@ -77,16 +85,55 @@ def _item_key(title: str, link: str, cves: list[str]) -> str:
     return 'title:' + hashlib.sha256(normalize_title(title or link).encode()).hexdigest()[:16]
 
 
-def load_watch_rules(settings: Settings, store: Store) -> list:
-    """Règles whitelist compilées (seed GitOps inclus), [] si désactivée. Appelé une fois par run."""
-    if not settings.whitelist_enabled:
-        return []
-    for p in settings.whitelist_seed:
-        store.watchlist_add(p, source='values')  # INSERT OR IGNORE : ne supprime jamais les entrées du bot
-    wrules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
-    for w in wwarnings:
-        log.warning('watchlist: %s', w)
-    return wrules
+def load_architecture(settings: Settings, store: Store) -> Architecture | None:
+    """Carte d'architecture courante (graine YAML complétée, puis lue du magasin) ; None si désactivée ou vide."""
+    if not settings.architecture_enabled:
+        return None
+    sla = None
+    if settings.architecture_config:
+        try:
+            seed = load_seed(settings.architecture_config)
+            store.arch_seed(seed)
+            sla = seed['sla'] or None
+        except Exception:  # YAML invalide, TypeError d'un champ mal typé… : jamais bloquer les rapports pour ça
+            log.exception('architecture: graine illisible, carte courante conservée')
+    layers = store.arch_layers()
+    if not layers:
+        return None
+    arch = Architecture(layers, store.arch_deps(), store.arch_components(), sla=sla,
+                        max_components=settings.architecture_max_components)
+    for w in arch.warnings:
+        log.warning('architecture: %s', w)
+    return arch
+
+
+def load_watch_rules(settings: Settings, store: Store, arch: Architecture | None = None) -> list:
+    """Règles de périmètre : whitelist (seed GitOps inclus) puis composants de la carte. Une fois par run."""
+    rules: list = []
+    if settings.whitelist_enabled:
+        for p in settings.whitelist_seed:
+            store.watchlist_add(p, source='values')  # INSERT OR IGNORE : ne supprime jamais les entrées du bot
+        rules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
+        for w in wwarnings:
+            log.warning('watchlist: %s', w)
+    if arch is not None:
+        by_norm = {r.norm: r for r in rules}
+        for r in arch.rules:
+            mine = by_norm.get(r.norm)
+            if mine is None:
+                rules.append(r)
+            elif not set(r.aliases) <= set(mine.aliases):  # la whitelist garde son tag, la carte lui prête ses alias
+                mine.aliases = sorted({*mine.aliases, *r.aliases})
+                mine._re = None
+    return rules
+
+
+def _trusted_epss(v, epss_map: dict[str, float], enrichment_enabled: bool) -> float | None:
+    """EPSS utilisable pour la priorité : celui du catalogue si l'enrichissement est actif, jamais celui du modèle."""
+    if not enrichment_enabled:
+        return v.epss
+    scores = [epss_map[c.upper()] for c in extract_cves(v.identifier) if c.upper() in epss_map]
+    return max(scores) if scores else None
 
 
 async def finalize_report(
@@ -144,6 +191,15 @@ async def finalize_report(
             if pattern_to_id.get(t) is not None:
                 matched_ids.add(pattern_to_id[t])
     report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
+    # Carte d'architecture : couche, priorité et délai recalculés après la revue (un champ halluciné ne survit pas)
+    arch: Architecture | None = run_ctx.get('arch')
+    for v in report.vulnerabilities:
+        v.layer = v.priority = v.fix_within = ''
+        layer = arch.dominant_layer(arch.components_for(v.watch_tags)) if arch is not None else None
+        if layer is not None:
+            a = arch.assess(layer, kev=v.kev_listed, exploited=v.exploited_in_wild, cvss=v.cvss,
+                            epss=_trusted_epss(v, epss_map, settings.enrichment_enabled))
+            v.layer, v.priority, v.fix_within = layer.label, a.priority, a.fix_within
     if matched_ids:
         store.watchlist_bump(matched_ids)
     for it in report.items:
@@ -401,8 +457,9 @@ async def run_once(
         if settings.enrichment_enabled:
             await ensure_kev_fresh(client, settings, store)
             kev_set = set(store.kev_all().keys())
-        run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': load_watch_rules(settings, store),
-                   'alerting': set(), 'alert_subjects': alert_subjects}
+        arch = load_architecture(settings, store)
+        run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': load_watch_rules(settings, store, arch),
+                   'alerting': set(), 'alert_subjects': alert_subjects, 'arch': arch}
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
                 result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,
@@ -414,13 +471,13 @@ async def run_once(
                     pending.append((feed.name, items, etag, lm))
             except Exception as e:
                 log.exception('feed %s failed', feed.name)
-                errors.append(f'{feed.name}: {type(e).__name__}: {e}')
+                errors.append(f'{feed.name}: {public_error(e)}')
                 st = store.feed_state(feed.name) or {}
                 if st.get('consecutive_failures', 0) >= settings.feed_failure_alert_after:
                     errors.append(f'{feed.name}: flux en échec x{st["consecutive_failures"]} consécutifs (backoff actif)')
     except Exception as e:
         log.exception('run failed')
-        errors.append(f'pipeline: {type(e).__name__}: {e}')
+        errors.append(f'pipeline: {public_error(e)}')
     finally:
         # livraison par flux : on ne marque vu que ce qui a été livré
         delivery: dict[str, object] = {feed: True for feed, *_ in pending}  # bool ou DeliveryResult (truthy)

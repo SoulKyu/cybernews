@@ -8,3 +8,7 @@ data:
   feeds.yaml: |
     feeds:
 {{ .Values.feeds | toYaml | indent 6 }}
+{{- if .Values.architecture.enabled }}
+  architecture.yaml: |
+{{ .Files.Get "files/architecture.yaml" | indent 4 }}
+{{- end }}
