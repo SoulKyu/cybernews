@@ -277,7 +277,10 @@ _URL_IN_TEXT_RE = re.compile(r'https?://\S+', re.IGNORECASE)
 
 def _short_url_label(url: str) -> str:
     """Label court pour un lien masqué : domaine, sans www."""
-    host = (urlparse(url).hostname or url)[:40]
+    try:
+        host = (urlparse(url).hostname or url)[:40]
+    except ValueError:  # URL malformée venue d'un flux : pas de libellé plutôt qu'un rapport perdu
+        return ''
     return host.removeprefix('www.')  # échappement au call site (évite le double escape)
 
 
@@ -543,7 +546,7 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             resp = await client.post(url, json=payload, timeout=30)
         except httpx.HTTPError as e:
             attempt += 1
-            log.warning('discord webhook attempt %d failed: %s', attempt, e)
+            log.warning('discord webhook attempt %d failed: %s', attempt, type(e).__name__)  # str(e) peut contenir l'URL (= le secret)
             if attempt >= 3:
                 break
             await asyncio.sleep(2 ** (attempt - 1))

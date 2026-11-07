@@ -87,7 +87,7 @@ async def test_feed_redirect_to_internal_address_is_refused(monkeypatch):
 async def test_feed_public_redirect_is_followed(monkeypatch):
     fake_dns(monkeypatch, PUBLIC)
     respx.get('https://feeds.example/old').mock(return_value=httpx.Response(301, headers={'location': '/new'}))
-    respx.get('https://feeds.example/new').mock(return_value=httpx.Response(200, content=b'<rss/>'))
+    respx.get(f'https://{PUBLIC}/new').mock(return_value=httpx.Response(200, content=b'<rss/>'))  # saut épinglé
     async with httpx.AsyncClient() as client:
         body, _etag, _lm = await F.fetch_feed('https://feeds.example/old', client=client, timeout_s=5, max_bytes=100)
     assert body == b'<rss/>'
@@ -108,7 +108,8 @@ async def test_enrichment_redirect_to_internal_address_is_refused(monkeypatch):
 @respx.mock
 async def test_feed_redirect_loop_is_bounded(monkeypatch):
     fake_dns(monkeypatch, PUBLIC)
-    respx.get('https://feeds.example/loop').mock(return_value=httpx.Response(302, headers={'location': '/loop'}))
+    for url in ('https://feeds.example/loop', f'https://{PUBLIC}/loop'):
+        respx.get(url).mock(return_value=httpx.Response(302, headers={'location': '/loop'}))
     async with httpx.AsyncClient() as client:
         with pytest.raises(httpx.TooManyRedirects):
             await F.fetch_feed('https://feeds.example/loop', client=client, timeout_s=5, max_bytes=100)
@@ -167,3 +168,90 @@ def test_qa_locks_do_not_accumulate():
         qa._lock(f'thread-{i}')
     gc.collect()
     assert len(qa._locks) == 0
+
+
+# --- review #12 ---
+
+
+@pytest.mark.parametrize('payload', [
+    '<script' * 60_000,                     # pas de <style : l'ancienne boucle rescannait tout pour lui
+    '<style' * 60_000,
+    '<script></script>' * 30_000,           # beaucoup de blocs fermés
+    ('<script>x</script>' + 'a' * 10) * 20_000,
+])
+def test_strip_html_is_linear_for_every_shape(payload):
+    t0 = time.perf_counter()
+    _strip_html(payload)
+    assert time.perf_counter() - t0 < 1
+
+
+@respx.mock
+async def test_feed_redirect_hop_is_pinned_to_the_validated_address(monkeypatch):
+    calls = fake_dns(monkeypatch, PUBLIC, '127.0.0.1')  # rebinding entre la vérification et la connexion
+    respx.get('https://feeds.example/rss').mock(
+        return_value=httpx.Response(302, headers={'location': 'https://cdn.example/rss.xml'}))
+    pinned = respx.get(f'https://{PUBLIC}/rss.xml').mock(return_value=httpx.Response(200, content=b'<rss/>'))
+    async with httpx.AsyncClient() as client:
+        body, _e, _l = await F.fetch_feed('https://feeds.example/rss', client=client, timeout_s=5, max_bytes=100,
+                                          state={'etag': '"abc"'})
+    assert body == b'<rss/>' and calls == ['cdn.example']
+    request = pinned.calls[0].request
+    assert request.headers['host'] == 'cdn.example' and request.extensions['sni_hostname'] == 'cdn.example'
+    assert 'if-none-match' not in request.headers  # validateurs du flux d'origine non envoyés à un autre hôte
+
+
+@respx.mock
+async def test_redirect_downgrade_to_http_is_refused(monkeypatch):
+    fake_dns(monkeypatch, PUBLIC)
+    respx.get('https://feeds.example/rss').mock(
+        return_value=httpx.Response(301, headers={'location': 'http://feeds.example/rss'}))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(httpx.HTTPError, match='https'):
+            await F.fetch_feed('https://feeds.example/rss', client=client, timeout_s=5, max_bytes=100)
+
+
+@respx.mock
+async def test_query_params_are_not_carried_to_the_redirect_target(monkeypatch):
+    from cybernews_agent.enrich import _get_capped
+
+    fake_dns(monkeypatch, PUBLIC)
+    respx.get('https://api.first.org/data/v1/epss').mock(
+        return_value=httpx.Response(302, headers={'location': 'https://mirror.example/epss?page=2'}))
+    target = respx.get(f'https://{PUBLIC}/epss').mock(return_value=httpx.Response(200, json={}))
+    async with httpx.AsyncClient() as client:
+        await _get_capped(client, 'https://api.first.org/data/v1/epss', params={'cve': 'CVE-2026-1'}, max_bytes=1000)
+    assert dict(target.calls[0].request.url.params) == {'page': '2'}
+
+
+@respx.mock
+async def test_fetch_falls_back_to_the_next_validated_address(monkeypatch):
+    async def getaddrinfo(self, host, *_a, **_kw):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2606:2800::1', 0, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, '', (PUBLIC, 0))]
+
+    monkeypatch.setattr('asyncio.base_events.BaseEventLoop.getaddrinfo', getaddrinfo)
+    respx.get('https://[2606:2800::1]/a').mock(side_effect=httpx.ConnectError('no route'))
+    respx.get(f'https://{PUBLIC}/a').mock(return_value=httpx.Response(200, text='ok'))
+    async with httpx.AsyncClient() as client:
+        out = await fetch_article_text('https://example.com/a', Settings(mistral_api_key='k'), client, ALLOWED)
+    assert out == 'ok'
+
+
+@pytest.mark.parametrize('ip', ['64:ff9b::a9fe:a9fe', '::127.0.0.1', '64:ff9b:1::a00:1'])
+async def test_nat64_and_ipv4_compatible_addresses_are_refused(monkeypatch, ip):
+    fake_dns(monkeypatch, ip)
+    async with httpx.AsyncClient() as client:
+        out = await fetch_article_text('https://example.com/a', Settings(mistral_api_key='k'), client, ALLOWED)
+    assert out.startswith('refused')
+
+
+async def test_malformed_feed_links_never_raise():
+    from cybernews_agent.agent import allowed_hosts_for
+    from cybernews_agent.discord import _short_url_label
+    from cybernews_agent.feeds import FeedItem
+
+    bad = 'http://a]b.example/x'
+    async with httpx.AsyncClient() as client:
+        assert (await fetch_article_text(bad, Settings(mistral_api_key='k'), client, frozenset({'a]b.example'}))).startswith('refused')
+    assert allowed_hosts_for([FeedItem(title='t', link=bad, guid='g', published='', summary='')]) == frozenset()
+    assert _short_url_label(bad) == ''

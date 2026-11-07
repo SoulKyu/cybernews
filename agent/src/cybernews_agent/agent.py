@@ -1,14 +1,13 @@
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from urllib.parse import urlparse
 
 import httpx
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import Model
 
 from .config import FeedConfig, Settings
-from .feeds import FeedItem, public_addresses
+from .feeds import FeedItem, pinned, public_addresses, url_host
 from .report import FeedReport
 
 ARTICLE_MAX_CHARS = 8000
@@ -34,20 +33,22 @@ class AnalystDeps:
     allowed_hosts: frozenset[str] = frozenset()  # netlocs of the feed items' links — the only fetchable hosts
 
 
+_SCRIPT_OR_STYLE = re.compile(r'<(script|style)', re.IGNORECASE)
+
+
 def _strip_html(text: str) -> str:
-    """Texte brut d'une page HTML, en temps linéaire (page hostile : pas de regex à retour arrière)."""
+    """Texte brut d'une page HTML, en temps linéaire : chaque caractère est parcouru une fois (page hostile)."""
     lower = text.lower()
     kept: list[str] = []
     pos = 0
-    while (start := min((i for i in (lower.find('<script', pos), lower.find('<style', pos)) if i >= 0), default=-1)) >= 0:
-        kept.append(text[pos:start])
-        tag = 'script' if lower.startswith('<script', start) else 'style'
-        end = lower.find(f'</{tag}', start)
-        if end < 0:  # jamais fermé : tout le reste est du code
+    while m := _SCRIPT_OR_STYLE.search(text, pos):
+        kept.append(text[pos:m.start()])
+        end = lower.find('</' + m.group(1).lower(), m.end())
+        close = lower.find('>', end) if end >= 0 else -1
+        if close < 0:  # jamais fermé : tout le reste est du code
             pos = len(text)
             break
-        close = lower.find('>', end)
-        pos = len(text) if close < 0 else close + 1
+        pos = close + 1
     kept.append(text[pos:])
     text = re.sub(r'<[^>]*>', ' ', ' '.join(kept))
     return re.sub(r'\s+', ' ', text).strip()
@@ -61,8 +62,8 @@ async def resolve_allowed(url: str, allowed_hosts: frozenset[str]) -> list[str]:
     """
     if not url.startswith(('http://', 'https://')):
         return []
-    host = (urlparse(url).hostname or '').lower()
-    if host not in allowed_hosts:
+    host = url_host(url)
+    if not host or host not in allowed_hosts:
         return []
     return await public_addresses(host)
 
@@ -81,28 +82,31 @@ async def fetch_article_text(
     addresses = await resolve_allowed(url, allowed_hosts)
     if not addresses:
         return 'refused: url not in the feed items allowlist or resolves to a private address'
-    target = httpx.URL(url)
-    try:
-        # connexion à l'adresse VALIDÉE (pas de 2e résolution DNS → pas de rebinding) ; Host et SNI gardent le
-        # vrai nom, donc vhost et vérification du certificat restent corrects. Pas de redirection : elle
-        # pourrait quitter l'hôte autorisé.
-        async with client.stream(
-            'GET', target.copy_with(host=addresses[0]), timeout=settings.fetch_timeout_s, follow_redirects=False,
-            headers={'Host': target.netloc.decode()}, extensions={'sni_hostname': target.host},
-        ) as resp:
-            if resp.status_code in (301, 302, 303, 307, 308):
-                return 'refused: redirects are not followed'
-            resp.raise_for_status()
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in resp.aiter_bytes(65536):
-                chunks.append(chunk)
-                size += len(chunk)
-                if size >= settings.fetch_max_bytes:
-                    break
-    except httpx.HTTPError as e:
-        return f'fetch error: {e}'
-    return _strip_html(b''.join(chunks).decode('utf-8', errors='replace'))[:ARTICLE_MAX_CHARS]
+    error: Exception | None = None
+    for address in addresses:  # toutes validées : on essaie la suivante si l'une est injoignable (IPv6 sans route…)
+        pin = pinned(httpx.URL(url), address)
+        try:
+            # pas de redirection : elle pourrait quitter l'hôte autorisé
+            async with client.stream(
+                'GET', pin['url'], timeout=settings.fetch_timeout_s, follow_redirects=False,
+                headers={'Host': pin['host']}, extensions=pin['extensions'],
+            ) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    return 'refused: redirects are not followed'
+                resp.raise_for_status()
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in resp.aiter_bytes(65536):
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= settings.fetch_max_bytes:
+                        break
+            return _strip_html(b''.join(chunks).decode('utf-8', errors='replace'))[:ARTICLE_MAX_CHARS]
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            error = e
+        except httpx.HTTPError as e:
+            return f'fetch error: {e}'
+    return f'fetch error: {error}'
 
 
 def format_items(items: list[FeedItem]) -> str:
@@ -116,7 +120,7 @@ def format_items(items: list[FeedItem]) -> str:
 
 
 def allowed_hosts_for(items: list[FeedItem]) -> frozenset[str]:
-    return frozenset((urlparse(it.link).hostname or '').lower() for it in items if it.link)
+    return frozenset(h for it in items if it.link and (h := url_host(it.link)))
 
 
 def build_analyst(model: Model) -> Agent[AnalystDeps, FeedReport]:
