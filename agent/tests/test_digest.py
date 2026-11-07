@@ -42,7 +42,7 @@ async def test_digest_publishes_once_and_clears_queue(tmp_path):
     async with httpx.AsyncClient() as client:
         assert await run_digest(settings, st, client, fake_models()) is True
         assert st.queue_all() == []
-        assert st.subject_resolve(['CVE-2026-2222'], 'title:x', 'T', 'k0e0p0').digested_at is not None
+        assert st.subject_resolve(['CVE-2026-2222'], 'title:x', 'T', (0, 0, 0)).digested_at is not None
         assert await run_digest(settings, st, client, fake_models()) is None   # deuxième passage : rien
     st.close()
 
