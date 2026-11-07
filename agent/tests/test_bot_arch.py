@@ -35,6 +35,7 @@ def settings():
         discord_bot_token='t', discord_guild_id=GUILD, discord_admin_channel_ids=ADMIN_CHANNEL,
         discord_webhook_url='https://discord.com/api/webhooks/1/abc', feeds_config=FEEDS,
         architecture_enabled=True, architecture_config=SEED,
+        bot_command_cooldown_s=0.0, bot_max_commands_per_min=1000,  # les tests enchaînent les commandes
     )
 
 
