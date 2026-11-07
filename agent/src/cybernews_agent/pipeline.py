@@ -17,6 +17,7 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
+from .subjects import Subject, decide, has_patch_hint, state_hash, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
 from .watchlist import compile_rules, match_text
 import hashlib
@@ -185,6 +186,61 @@ async def finalize_report(
     return report, md_path, tokens
 
 
+def _queue_payload(s: ScoredItem, kind: str) -> dict:
+    it = s.item
+    return {'title': it.title, 'link': it.link, 'guid': it.guid, 'published': it.published,
+            'summary': it.summary, 'published_ts': it.published_ts, 'score': s.score,
+            'cves': s.cves, 'watch_tags': s.watch_tags, 'kind': kind}
+
+
+async def _route_split(
+    feed: FeedConfig, settings: Settings, store: Store, client: httpx.AsyncClient, models: dict[str, Model],
+    scored: list[tuple[str, ScoredItem]], etag: str | None, last_modified: str | None, *,
+    kev_set: set[str], epss_map: dict[str, float], run_ctx: dict, rules: list,
+) -> tuple[FeedReport, Path, int, list, str | None, str | None] | None:
+    """Livraison scindée : alerte (analysée tout de suite) / file du digest / ignoré. Aucun LLM hors alerte."""
+    alerts: list[tuple[ScoredItem, Subject, str]] = []
+    done_hashes: list[str] = []  # file ou ignoré : persisté en base, donc marqué vu tout de suite
+    for _key, s in scored:
+        it = s.item
+        top_epss = max((epss_map.get(c.upper(), 0.0) for c in s.cves), default=0.0)
+        sh = state_hash(kev=any(c.upper() in kev_set for c in s.cves), epss=top_epss,
+                        patch_hint=has_patch_hint(f'{it.title} {it.summary}'),
+                        epss_delta=settings.escalation_epss_delta)
+        ih = item_hash(it)
+        subj = store.subject_resolve(s.cves, title_key(it.title, ih), it.title, sh)
+        action = decide(subj, is_kev_or_itw(s, kev_set))
+        if action in ('alert', 'escalade') and subj.id in run_ctx['alerting']:
+            action = 'ignore'  # même sujet déjà en cours d'alerte dans ce run (autre flux ou autre élément)
+        if action in ('alert', 'escalade'):
+            run_ctx['alerting'].add(subj.id)
+            alerts.append((s, subj, action))
+        else:
+            if action == 'queue':
+                published = bool(subj.alerted_at or subj.digested_at)
+                store.queue_add(subj.id, ih, feed.name, _queue_payload(s, 'update' if published else 'new'))
+            done_hashes.append(ih)
+    if done_hashes:
+        store.mark_seen(feed.name, done_hashes)
+    if not alerts:
+        now = datetime.now().astimezone()
+        store.feed_state_update(feed.name, etag=etag, last_modified=last_modified,
+                                last_success=now.isoformat(), consecutive_failures=0)
+        M.FEED_LAST_SUCCESS.labels(feed.name).set(now.timestamp())
+        M.FEED_FAILURES.labels(feed.name).set(0)
+        return None
+    kind = 'escalade' if all(a == 'escalade' for _s, _sub, a in alerts) else 'alert'
+    top = [s for s, _sub, _a in alerts]
+    run_ctx['alert_subjects'][feed.name] = [sub.id for _s, sub, _a in alerts]
+    log.info('feed %s: %d alerte(s) (%s), %d en file', feed.name, len(alerts), kind, len(done_hashes))
+    report, md_path, tokens = await finalize_report(
+        feed, top, [], settings, store, client, models,
+        epss_map=epss_map, run_ctx=run_ctx, rules=rules, alert_kind=kind,
+    )
+    M.ALERTS.labels(kind).inc()
+    return report, md_path, tokens, [s.item for s in top], etag, last_modified
+
+
 async def process_feed(
     feed: FeedConfig,
     settings: Settings,
@@ -263,6 +319,9 @@ async def process_feed(
         key = dedup_key(it, cves)
         run_ctx['corroboration'].setdefault(key, set()).add(feed.name)
         scored.append((key, s))
+    if settings.delivery_mode == 'split':
+        return await _route_split(feed, settings, store, client, models, scored, etag, last_modified,
+                                  kev_set=kev_set, epss_map=epss_map, run_ctx=run_ctx, rules=rules)
     # dédup cross-feeds dans ce run : seule la 1re occurrence est analysée
     # (les clés ne sont consommées qu'après la décision strict — voir plus bas)
     to_analyze = [s for key, s in scored if key not in run_ctx['seen']]
@@ -391,6 +450,8 @@ async def run_once(
             dead_letter = streak >= settings.discord_fail_mark_seen_after
             for feed_name, items, etag, lm in pending:
                 if delivery.get(feed_name, True) or not settings.discord_enabled or dead_letter:
+                    if delivery.get(feed_name, True) or not settings.discord_enabled:
+                        store.subject_mark_alerted(alert_subjects.get(feed_name, []))  # alerte livrée : sujet publié
                     store.mark_seen(feed_name, [item_hash(it) for it in items])
                     if delivery.get(feed_name, True) or not settings.discord_enabled:
                         # last_success reflète une LIVRAISON réussie (pas un dead-letter)

@@ -56,3 +56,17 @@ def test_whitelist_seed_from_env_csv(monkeypatch):
     monkeypatch.setenv('WHITELIST_SEED', 'kubernetes, forti ,k8s')
     s = Settings(mistral_api_key='k')
     assert s.whitelist_seed == ['kubernetes', 'forti', 'k8s']
+
+
+def test_delivery_defaults_and_validation():
+    import pytest
+    from pydantic import ValidationError
+
+    from cybernews_agent.config import Settings
+
+    s = Settings(mistral_api_key='k')
+    assert (s.delivery_mode, s.digest_hour, s.digest_tz) == ('legacy', 8, 'Europe/Paris')
+    assert (s.alert_criterion, s.escalation_epss_delta, s.digest_max_items) == ('exploited', 0.2, 30)
+    for bad in [{'delivery_mode': 'x'}, {'digest_hour': 24}, {'digest_tz': 'Nope/Zone'}, {'alert_criterion': 'cvss'}]:
+        with pytest.raises(ValidationError):
+            Settings(mistral_api_key='k', **bad)

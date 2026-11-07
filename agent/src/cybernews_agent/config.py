@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     whitelist_strict_exempt_kev: bool = True  # plancher non négociable : KEV/exploitée toujours livrée
     whitelist_seed: Annotated[list[str], NoDecode] = Field(default_factory=list)  # WHITELIST_SEED CSV ou liste yaml
 
+    # Livraison scindée : 'legacy' (rapport par flux et par cycle) | 'split' (alerte critique + digest quotidien)
+    delivery_mode: str = 'legacy'
+    digest_hour: int = 8  # heure locale (digest_tz) à partir de laquelle le digest du jour part
+    digest_tz: str = 'Europe/Paris'
+    alert_criterion: str = 'exploited'  # seul critère implémenté : KEV ou exploitation dans la nature
+    escalation_epss_delta: float = 0.2  # palier d'EPSS au-delà duquel une mise à jour est « matérielle »
+    digest_max_items: int = 30  # éléments analysés en détail dans le digest ; le reste = lignes
+
     # Bot Discord (slash commands, gateway intents=0) : token + guilde obligatoires pour l'activer
     discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse
     discord_guild_id: str = ''  # guilde unique : les commandes sont enregistrées guild-scoped
@@ -83,6 +91,38 @@ class Settings(BaseSettings):
     def _check_whitelist_mode(cls, v: str) -> str:
         if v not in ('boost', 'strict'):
             raise ValueError("whitelist_mode doit être 'boost' ou 'strict'")
+        return v
+
+    @field_validator('delivery_mode')
+    @classmethod
+    def _check_delivery_mode(cls, v: str) -> str:
+        if v not in ('legacy', 'split'):
+            raise ValueError("delivery_mode doit être 'legacy' ou 'split'")
+        return v
+
+    @field_validator('digest_hour')
+    @classmethod
+    def _check_digest_hour(cls, v: int) -> int:
+        if not 0 <= v <= 23:
+            raise ValueError('digest_hour doit être entre 0 et 23')
+        return v
+
+    @field_validator('digest_tz')
+    @classmethod
+    def _check_digest_tz(cls, v: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError) as e:
+            raise ValueError(f'digest_tz inconnu : {v!r}') from e
+        return v
+
+    @field_validator('alert_criterion')
+    @classmethod
+    def _check_alert_criterion(cls, v: str) -> str:
+        if v != 'exploited':
+            raise ValueError("alert_criterion doit être 'exploited'")
         return v
 
     @field_validator('discord_format')
