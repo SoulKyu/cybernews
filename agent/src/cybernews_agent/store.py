@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .report import ReviewVerdict
+from .subjects import Subject
 from .watchlist import normalize
 
 _SCHEMA = """
@@ -115,6 +116,33 @@ CREATE TABLE IF NOT EXISTS qa_usage (
 );
 """
 
+# v6 : livraison scindée — sujets dédupliqués (une ligne par CVE → sujet) et file du digest quotidien
+_SCHEMA_V6 = """
+CREATE TABLE IF NOT EXISTS subjects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_change TEXT NOT NULL,
+    state_hash TEXT NOT NULL DEFAULT '',
+    alerted_at TEXT,
+    digested_at TEXT
+);
+CREATE TABLE IF NOT EXISTS subject_cves (
+    cve TEXT PRIMARY KEY,
+    subject_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS digest_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject_id INTEGER NOT NULL,
+    item_hash TEXT NOT NULL,
+    feed TEXT NOT NULL,
+    item_json TEXT NOT NULL,
+    queued_at TEXT NOT NULL,
+    UNIQUE (subject_id, item_hash)
+);
+"""
+
 BOT_COMMANDS_RETENTION_DAYS = 90
 
 
@@ -140,12 +168,13 @@ class Store:
         # idempotent à chaque ouverture, gated par existence (IF NOT EXISTS / PRAGMA), pas par numéro de version
         self._db.executescript(_SCHEMA_V3)
         self._db.executescript(_SCHEMA_V5)
+        self._db.executescript(_SCHEMA_V6)
         fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
         if 'paused_until' not in fs_cols:
             self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
         self._db.commit()
-        if int(self.get_meta('schema_version') or 1) < 5:
-            self.set_meta('schema_version', '5')  # v3 whitelist · v4 bot · v5 Q&A en thread
+        if int(self.get_meta('schema_version') or 1) < 6:
+            self.set_meta('schema_version', '6')  # v3 whitelist · v4 bot · v5 Q&A en thread · v6 sujets + file du digest
 
     def is_seen(self, feed: str, item_hash: str) -> bool:
         row = self._db.execute(
@@ -506,6 +535,95 @@ class Store:
         self._db.execute('DELETE FROM discord_messages WHERE created_at < ?', (cutoff,))
         self._db.commit()
         return cur.rowcount
+
+    # --- v6 : sujets + file du digest ---
+
+    def _subject(self, sid: int, *, is_new: bool = False, state_changed: bool = False) -> Subject:
+        r = self._db.execute(
+            'SELECT id, key, title, state_hash, alerted_at, digested_at FROM subjects WHERE id = ?', (sid,)
+        ).fetchone()
+        return Subject(*r, is_new=is_new, state_changed=state_changed)
+
+    def subject_resolve(self, cves: list[str], key_fallback: str, title: str, state_hash: str) -> Subject:
+        """Rattache un élément à un sujet : par CVE (fusion transitive) sinon par clé de repli."""
+        now = datetime.now().astimezone().isoformat()
+        cves = sorted({c.upper() for c in cves})
+        if cves:
+            marks = ','.join('?' * len(cves))
+            ids = sorted({r[0] for r in self._db.execute(
+                f'SELECT subject_id FROM subject_cves WHERE cve IN ({marks})', cves)})
+        else:
+            row = self._db.execute('SELECT id FROM subjects WHERE key = ?', (key_fallback,)).fetchone()
+            ids = [row[0]] if row else []
+        if not ids:
+            cur = self._db.execute(
+                'INSERT INTO subjects (key, title, first_seen, last_change, state_hash) VALUES (?, ?, ?, ?, ?)',
+                (cves[0] if cves else key_fallback, title, now, now, state_hash),
+            )
+            sid = cur.lastrowid
+            self._db.executemany('INSERT OR IGNORE INTO subject_cves (cve, subject_id) VALUES (?, ?)',
+                                 [(c, sid) for c in cves])
+            self._db.commit()
+            return self._subject(sid, is_new=True)
+        sid = ids[0]
+        for other in ids[1:]:  # fusion : l'historique de publication le plus ancien est conservé
+            o = self._subject(other)
+            cur_s = self._subject(sid)
+            alerted = min(filter(None, [cur_s.alerted_at, o.alerted_at]), default=None)
+            digested = min(filter(None, [cur_s.digested_at, o.digested_at]), default=None)
+            self._db.execute('UPDATE subjects SET alerted_at = ?, digested_at = ? WHERE id = ?',
+                             (alerted, digested, sid))
+            self._db.execute('UPDATE subject_cves SET subject_id = ? WHERE subject_id = ?', (sid, other))
+            self._db.execute('UPDATE OR IGNORE digest_queue SET subject_id = ? WHERE subject_id = ?', (sid, other))
+            self._db.execute('DELETE FROM digest_queue WHERE subject_id = ?', (other,))  # doublons restants
+            self._db.execute('DELETE FROM subjects WHERE id = ?', (other,))
+        self._db.executemany('INSERT OR IGNORE INTO subject_cves (cve, subject_id) VALUES (?, ?)',
+                             [(c, sid) for c in cves])
+        prev = self._db.execute('SELECT state_hash FROM subjects WHERE id = ?', (sid,)).fetchone()[0]
+        changed = prev != state_hash
+        if changed:
+            self._db.execute('UPDATE subjects SET state_hash = ?, last_change = ? WHERE id = ?',
+                             (state_hash, now, sid))
+        self._db.commit()
+        return self._subject(sid, state_changed=changed)
+
+    def subject_mark_alerted(self, ids: Iterable[int]) -> None:
+        ids = list(ids)
+        if not ids:
+            return
+        now = datetime.now().astimezone().isoformat()
+        marks = ','.join('?' * len(ids))
+        self._db.execute(f'UPDATE subjects SET alerted_at = ? WHERE id IN ({marks})', [now, *ids])
+        self._db.execute(f'DELETE FROM digest_queue WHERE subject_id IN ({marks})', ids)  # pas de doublon au digest
+        self._db.commit()
+
+    def subject_mark_digested(self, ids: Iterable[int]) -> None:
+        ids = list(ids)
+        if not ids:
+            return
+        now = datetime.now().astimezone().isoformat()
+        marks = ','.join('?' * len(ids))
+        self._db.execute(f'UPDATE subjects SET digested_at = ? WHERE id IN ({marks})', [now, *ids])
+        self._db.commit()
+
+    def queue_add(self, subject_id: int, item_hash: str, feed: str, item: dict) -> None:
+        self._db.execute(
+            'INSERT OR IGNORE INTO digest_queue (subject_id, item_hash, feed, item_json, queued_at) VALUES (?, ?, ?, ?, ?)',
+            (subject_id, item_hash, feed, json.dumps(item), datetime.now().astimezone().isoformat()),
+        )
+        self._db.commit()
+
+    def queue_all(self) -> list[dict]:
+        rows = self._db.execute(
+            'SELECT id, subject_id, item_hash, feed, item_json, queued_at FROM digest_queue ORDER BY id').fetchall()
+        return [{'id': r[0], 'subject_id': r[1], 'item_hash': r[2], 'feed': r[3], 'item': json.loads(r[4]),
+                 'queued_at': r[5]} for r in rows]
+
+    def queue_clear(self, ids: Iterable[int]) -> None:
+        ids = list(ids)
+        if ids:
+            self._db.execute(f'DELETE FROM digest_queue WHERE id IN ({",".join("?" * len(ids))})', ids)
+            self._db.commit()
 
     def close(self) -> None:
         self._db.close()
