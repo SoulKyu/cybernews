@@ -142,3 +142,99 @@ def test_reference_seed_is_valid_and_complete():
     assert match_text('Critical Kubernetes kubelet flaw (CVE-2026-1)', arch.rules) == ['Kubernetes']
     assert match_text('FortiGate SSL-VPN actively exploited', arch.rules) == ['FortiOS']
     assert match_text('A new Flux of phishing mails', arch.rules) == []               # mot courant, pas Flux CD
+
+
+# --- magasin (schéma v7) ---------------------------------------------------------------------------------
+
+from cybernews_agent.store import Store  # noqa: E402
+
+
+def store_with_seed(tmp_path) -> Store:
+    st = Store(tmp_path / 'state.db')
+    st.arch_seed(validate_seed(seed()))
+    return st
+
+
+def names(st: Store, layer: str | None = None) -> list[str]:
+    return [c['name'] for c in st.arch_components() if layer in (None, c['layer'])]
+
+
+def test_seed_is_idempotent_and_loads_layers_and_deps(tmp_path):
+    st = store_with_seed(tmp_path)
+    st.arch_seed(validate_seed(seed()))
+    assert [layer['id'] for layer in st.arch_layers()] == ['edge', 'os']
+    assert st.arch_deps() == {'edge': ['os'], 'os': []}
+    assert names(st) == ['HAProxy', 'NGINX', 'Linux kernel']
+
+
+def test_removed_seed_component_stays_disabled_after_reseed_and_can_be_revived(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_component_remove('haproxy') == 'disabled'                         # casse ignorée
+    st.arch_seed(validate_seed(seed()))                                              # redémarrage
+    assert 'HAProxy' not in names(st)
+    assert st.arch_component_remove('HAProxy') == 'missing'
+    assert st.arch_component_add('HAProxy', 'edge', ['haproxy-ee'], 'discord:1') == 'revived'
+    revived = next(c for c in st.arch_components() if c['name'] == 'HAProxy')
+    assert revived['aliases'] == ['haproxy-ee'] and revived['layer'] == 'edge'
+    st.arch_seed(validate_seed(seed()))
+    assert names(st).count('HAProxy') == 1
+
+
+def test_bot_component_is_really_deleted_and_duplicates_are_normalized(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_component_add('Apache Kafka', 'os', ['kafka'], 'discord:1') == 'ok'
+    assert st.arch_component_add('apache  KAFKA!', 'edge', [], 'discord:1') == 'exists'    # même nom normalisé
+    assert st.arch_component_add('Redis', 'nope', [], 'discord:1') == 'no_layer'
+    assert st.arch_component_remove('Apache Kafka') == 'deleted'
+    assert 'Apache Kafka' not in names(st, 'os') and len(st.arch_components(include_disabled=True)) == 3
+
+
+def test_edit_renames_moves_and_merges_aliases(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_component_edit('NGINX', layer='os', add_aliases=['nginx plus', 'NGINX  plus'], new_name='nginx oss') == 'ok'
+    c = next(c for c in st.arch_components() if c['name'] == 'nginx oss')
+    assert c['layer'] == 'os' and c['aliases'] == ['nginx plus']                     # alias dédoublonné
+    assert st.arch_component_edit('nginx oss', remove_aliases=['Nginx Plus']) == 'ok'
+    assert next(c for c in st.arch_components() if c['name'] == 'nginx oss')['aliases'] == []
+    assert st.arch_component_edit('nginx oss', new_name='haproxy') == 'exists'
+    assert st.arch_component_edit('nginx oss', layer='nope') == 'no_layer'
+    assert st.arch_component_edit('inconnu') == 'missing'
+
+
+def test_dependency_cycle_is_refused_and_state_unchanged(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_dep_set('os', 'edge', True) == 'cycle'
+    assert st.arch_dep_set('edge', 'edge', True) == 'cycle'
+    assert st.arch_deps() == {'edge': ['os'], 'os': []}
+    assert st.arch_dep_set('edge', 'nope', True) == 'missing'
+    assert st.arch_dep_set('edge', 'os', False) == 'ok' and st.arch_deps()['edge'] == []
+    st.arch_seed(validate_seed(seed()))
+    assert st.arch_deps()['edge'] == []                                              # la re-graine ne réajoute pas
+
+
+def test_layer_edit_create_and_remove_rules(tmp_path):
+    st = store_with_seed(tmp_path)
+    assert st.arch_layer_set('os', exposure='internal', transversal=True) == 'ok'
+    layer = next(layer for layer in st.arch_layers() if layer['id'] == 'os')
+    assert layer['exposure'] == 'internal' and layer['transversal'] is True
+    assert st.arch_layer_set('nope', exposure='internal') == 'missing'
+    assert st.arch_layer_add('mesh', 'Service mesh', 'internal') == 'ok'
+    assert st.arch_layer_add('mesh', 'Autre', 'internal') == 'exists'
+    assert st.arch_component_add('Istio', 'mesh', [], 'discord:1') == 'ok'
+    assert st.arch_layer_remove('mesh') == 'populated'
+    assert st.arch_component_remove('Istio') == 'deleted'
+    assert st.arch_layer_remove('mesh') == 'ok'
+    assert st.arch_layer_remove('edge') == 'protected'                               # reviendrait à la re-graine
+    assert st.arch_layer_remove('nope') == 'missing'
+
+
+def test_architecture_built_from_store_matches_text(tmp_path):
+    from cybernews_agent.watchlist import match_text
+
+    st = store_with_seed(tmp_path)
+    st.arch_component_add('Apache Kafka', 'os', ['kafka'], 'discord:1')
+    arch = Architecture(st.arch_layers(), st.arch_deps(), st.arch_components())
+    assert match_text('Kafka broker flaw', arch.rules) == ['Apache Kafka']
+    st.arch_component_remove('Apache Kafka')
+    arch = Architecture(st.arch_layers(), st.arch_deps(), st.arch_components())
+    assert match_text('Kafka broker flaw', arch.rules) == []
