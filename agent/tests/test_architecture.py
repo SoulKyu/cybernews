@@ -238,3 +238,75 @@ def test_architecture_built_from_store_matches_text(tmp_path):
     st.arch_component_remove('Apache Kafka')
     arch = Architecture(st.arch_layers(), st.arch_deps(), st.arch_components())
     assert match_text('Kafka broker flaw', arch.rules) == []
+
+
+# --- pipeline : évaluation de bout en bout ------------------------------------------------------------------
+
+def _vuln(identifier: str, affected: str, **kw) -> dict:
+    v = {'identifier': identifier, 'severity': 'critical', 'cvss': 9.8, 'affected': [affected],
+         'exploited_in_wild': False, 'description': 'RCE à distance.', 'summary': 'Exécution de code.'}
+    v.update(kw)
+    return v
+
+
+def _models_with(vulns: list[dict]) -> dict:
+    from pydantic_ai.models.test import TestModel
+    from test_pipeline import fake_models, report_args
+
+    models = fake_models()
+    args = report_args()
+    args['vulnerabilities'] = vulns
+    models['analyst'] = TestModel(custom_output_args=args)
+    return models
+
+
+async def _run(tmp_path, *, enabled: bool, vulns: list[dict]):
+    import httpx
+    import respx
+    from test_pipeline import make_settings, write_feeds
+    from test_split_delivery import A_URL, rss
+
+    from cybernews_agent.pipeline import run_once
+
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'a': A_URL})).model_copy(
+        update={'architecture_enabled': enabled, 'architecture_config': SEED_FILE})
+    with respx.mock:
+        respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
+            ('Kubernetes kubelet flaw CVE-2026-4242', 'https://x.test/k8s', 'RCE'))))
+        reports = await run_once(settings, models=_models_with(vulns))
+    return reports[0][0]
+
+
+async def test_pipeline_assesses_vulnerabilities_touching_the_map(tmp_path):
+    report = await _run(tmp_path, enabled=True, vulns=[
+        _vuln('CVE-2026-4242', 'Kubernetes kubelet 1.29'),
+        _vuln('CVE-2026-4243', 'Acme Widget 2.0'),
+    ])
+    k8s, other = report.vulnerabilities
+    assert (k8s.priority, k8s.fix_within) == ('P2', '72 h')             # CVSS 9.8 (P3) + rayon d'impact de la plateforme
+    assert k8s.layer.startswith('Plateforme') and k8s.watch_tags == ['Kubernetes']
+    assert (other.priority, other.layer, other.fix_within) == ('', '', '')   # hors carte : aucune évaluation
+
+
+async def test_pipeline_ignores_model_hallucinated_priority(tmp_path):
+    report = await _run(tmp_path, enabled=True, vulns=[_vuln('CVE-2026-4243', 'Acme Widget', priority='P1', layer='x')])
+    assert report.vulnerabilities[0].priority == '' and report.vulnerabilities[0].layer == ''
+
+
+async def test_pipeline_without_architecture_leaves_reports_untouched(tmp_path):
+    report = await _run(tmp_path, enabled=False, vulns=[_vuln('CVE-2026-4242', 'Kubernetes kubelet 1.29', priority='P1')])
+    v = report.vulnerabilities[0]
+    assert (v.priority, v.layer, v.fix_within, v.watch_tags) == ('', '', '', [])
+
+
+def test_load_architecture_unreadable_seed_keeps_current_map(tmp_path):
+    from test_pipeline import make_settings, write_feeds
+
+    from cybernews_agent.pipeline import load_architecture
+
+    st = store_with_seed(tmp_path)
+    s = make_settings(tmp_path, write_feeds(tmp_path, {'a': 'https://x.test/a'})).model_copy(
+        update={'architecture_enabled': True, 'architecture_config': tmp_path / 'absent.yaml'})
+    arch = load_architecture(s, st)
+    assert arch is not None and 'edge' in arch.layers                       # la carte du magasin reste utilisable
+    assert load_architecture(s.model_copy(update={'architecture_enabled': False}), st) is None

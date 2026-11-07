@@ -375,6 +375,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
         if key not in seen_ids:
             seen_ids.add(key)
             vulns.append(v)
+    vulns.sort(key=lambda v: v.priority or 'P9')  # P1 d'abord ; sans carte tout est vide, l'ordre est inchangé
 
     emoji, label = {'alert': ('🚨', 'ALERTE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI'),
                     'digest': ('📰', 'Digest CTI')}.get(report.alert_kind, ('🛡️', 'Veille CTI'))
@@ -424,6 +425,8 @@ def build_text_messages(report: FeedReport) -> list[str]:
                 line += ' · 🔥 exploitée'
             elif v.kev_listed:
                 line += ' · KEV'
+            if v.priority:
+                line += f' · **{v.priority}** sous {md_escape(v.fix_within)} · {md_escape(v.layer)}'
             bullets.append(line)
     else:  # pas de CVE : liste compacte des items
         for it in report.items[:10]:
