@@ -1,0 +1,23 @@
+# Mises à jour de version : actions (SHA épinglés) et images de base (digests épinglés).
+# Les dépendances Python de l'image (agent/requirements.txt) passent par les alertes et correctifs de
+# sécurité Dependabot (réglage du dépôt), puis la CI vérifie que le lock reste cohérent avec pyproject.toml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore
+  - package-ecosystem: docker
+    directory: /agent
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore

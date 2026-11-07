@@ -95,6 +95,22 @@ helm upgrade --install cybernews agent/helm/cybernews-agent \
 
 Le Deployment tourne `cybernews-agent watch` : poll des flux toutes les 600s, rapport + Discord uniquement quand un flux a publié du nouveau. État (`state.db`) et rapports sur le PVC `/data`.
 
+## Supply chain et sécurité
+
+- **Dépendances de l'image** : `requirements.txt`, verrouillé avec hashes (`--require-hashes`), pydantic-ai-slim
+  depuis PyPI. Après toute modification de `pyproject.toml`, régénérer (commande dans l'en-tête du fichier) ;
+  la CI échoue si les versions ne correspondent plus. `uv.lock` reste le lock de dev (checkout local de pydantic-ai).
+- **Image** : multi-stage, bases épinglées par digest, sans pip ni uv à l'exécution, UID 1000.
+- **CI** : `security.yml` (chaque PR, sans filtre de chemins) lance `gitleaks` sur tout l'historique et `zizmor` sur
+  les workflows ; `image.yml` : actions épinglées par SHA, smoke test de l'image, Trivy bloquant sur les CVE CRITICAL/HIGH **corrigeables** avant tout push, provenance SLSA
+  et SBOM attachées à l'image dans ghcr. Dependabot met à jour actions et images de base chaque semaine.
+- **NetworkPolicy** (`networkPolicy.enabled`, désactivée par défaut) : sortie DNS + HTTP(S) vers Internet sauf
+  plages privées, CGNAT et métadonnées cloud ; entrée limitée au scrape du port metrics depuis `monitoring`.
+  Avec une passerelle LLM dans le cluster (`llmBaseUrl`), l'autoriser via `networkPolicy.extraEgress`.
+  Prérequis avant activation (CNI, DNS, sondes sous Calico) : voir les commentaires du bloc `networkPolicy` dans `values.yaml`.
+
+Vérifier la provenance d'une image : `docker buildx imagetools inspect ghcr.io/soulkyu/cybernews-agent:sha-<SHA> --format '{{ json .Provenance }}'`.
+
 ## Bot Discord (slash commands)
 
 Bot **gateway** (`discord.py`, `intents=0`) dans le **même pod** que le watcher : aucune commande

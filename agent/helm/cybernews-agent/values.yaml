@@ -88,6 +88,30 @@ persistence:
   size: 1Gi
   storageClass: ""
 
+# NetworkPolicy (désactivée par défaut). Avant de l'activer, vérifier :
+# - que le CNI applique les NetworkPolicy (Calico, Cilium… ; flannel seul ne le fait pas) ;
+# - le DNS : la règle autorise le DNS des pods (CoreDNS). Avec NodeLocal DNSCache ou un DNS en hostNetwork, l'IP
+#   du nœud est dans une plage privée exclue → ajouter son CIDR sur le port 53 via extraEgress ;
+# - le namespace qui scrape les métriques (metricsFrom). Pas de règle IPv6 : en dual-stack, la sortie se fait en IPv4.
+networkPolicy:
+  enabled: false
+  metricsFrom:  # qui peut scraper le port metrics
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  egressExceptCidrs:  # plages privées, CGNAT, link-local (métadonnées cloud) : jamais joignables
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 100.64.0.0/10
+    - 169.254.0.0/16
+  dnsTo:  # où se trouve le DNS du cluster (CoreDNS dans kube-system par défaut)
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+  extraIngress: []  # ex. sondes kubelet sous Calico : [{from: [{ipBlock: {cidr: <CIDR des nœuds>}}]}]
+  extraEgress: []  # ex. passerelle LLM dans le cluster (llmBaseUrl) : [{to: [{namespaceSelector: …}], ports: [{port: 4000}]}]
+
 resources:
   requests:
     cpu: 100m

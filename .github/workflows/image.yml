@@ -3,18 +3,31 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ["agent/**", ".github/workflows/image.yml"]
-permissions:
-  contents: read
+    paths: ["agent/**", ".github/**"]
+permissions: {}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Actions épinglées par SHA (tag en commentaire) : un tag peut être réécrit, un SHA non. Dependabot les tient à jour.
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.4"  # même uv que l'image : le résolveur du contrôle de lock ne dérive pas
       - run: uv sync --no-sources --group dev
         working-directory: agent
-      - uses: azure/setup-helm@v4  # avant pytest : sinon les tests de rendu Helm sont skippés
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310  # v5.0.1 — avant pytest : sinon les tests Helm sont skippés
+        with:
+          version: v4.3.1
       - name: pytest
         working-directory: agent
         run: |
@@ -29,30 +42,94 @@ jobs:
           helm lint agent/helm/cybernews-agent
           helm template agent/helm/cybernews-agent > /dev/null
           helm template agent/helm/cybernews-agent --set metrics.enabled=false > /dev/null  # probes désactivées proprement
+          helm template agent/helm/cybernews-agent --set networkPolicy.enabled=true > /dev/null
           # le garde-fou secret doit ÉCHOUER sans valeurs : si le template réussit, c'est un bug
           if helm template agent/helm/cybernews-agent --set secret.create=true > /dev/null 2>&1; then
             echo "::error::secret.create=true sans valeurs doit échouer (required)"
             exit 1
           fi
+      - name: requirements.txt à jour avec pyproject.toml
+        working-directory: agent
+        run: |
+          # seules les versions comptent : PyPI peut ajouter des wheels (donc des hashes) à une version existante
+          # copie = préférences : uv garde les versions déjà verrouillées, l'écart ne vient que de pyproject.toml
+          # une option (--index-url, --find-links…) redirigerait le build vers un autre index, hashes compris
+          if grep -vE '^\s*--hash=sha256:[0-9a-f]{64}' requirements.txt | grep -qE '^\s*-'; then
+            echo "::error::option interdite dans requirements.txt (seuls paquets et hashes sont admis)"
+            exit 1
+          fi
+          cp requirements.txt /tmp/requirements.check.txt
+          uv pip compile pyproject.toml --no-sources --generate-hashes --universal --python-version 3.14 \
+            --no-upgrade -o /tmp/requirements.check.txt -q
+          if ! diff <(grep -E '^[a-z0-9]' requirements.txt) <(grep -E '^[a-z0-9]' /tmp/requirements.check.txt); then
+            echo "::error::requirements.txt n'est plus à jour : régénérer avec la commande de son en-tête"
+            exit 1
+          fi
+
   image:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
+      packages: write  # push ghcr (push sur main uniquement)
+    env:
+      IMAGE: ghcr.io/soulkyu/cybernews-agent
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: build (local, pour le scan)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: agent
+          load: true
+          tags: cybernews-agent:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: pas d'exception Trivy cachée dans le dépôt
+        run: |
+          if find . -name .trivyignore -o -name 'trivy.yaml' | grep -q .; then
+            echo "::error::.trivyignore / trivy.yaml contourneraient le gate : exceptions à documenter dans le workflow"
+            exit 1
+          fi
+      - name: trivy — bloque sur CRITICAL/HIGH corrigeables
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: cybernews-agent:scan
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+      - name: smoke test — l'image démarre (rien d'autre ne l'exécute avant le déploiement)
+        run: |
+          docker run --rm --read-only cybernews-agent:scan --help > /dev/null
+          docker run --rm --read-only cybernews-agent:scan whitelist --help > /dev/null
+      - name: trivy — inventaire complet (non bloquant)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: cybernews-agent:scan
+          scanners: vuln
+          exit-code: "0"
+          format: table
+          skip-setup-trivy: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - name: push (image scannée, rebuild servi par le cache) + provenance SLSA + SBOM
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: agent
-          push: ${{ github.event_name == 'push' }}
+          push: true
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
           tags: |
-            ghcr.io/soulkyu/cybernews-agent:latest
-            ghcr.io/soulkyu/cybernews-agent:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ github.sha }}

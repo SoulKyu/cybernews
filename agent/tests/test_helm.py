@@ -197,6 +197,58 @@ def test_delivery_env_rendered_if_helm_available():
     assert env['DELIVERY_MODE'] == 'split' and env['DIGEST_HOUR'] == '8' and env['DIGEST_TZ'] == 'Europe/Paris'
 
 
+def test_network_policy_disabled_by_default():
+    assert 'NetworkPolicy' not in {d['kind'] for d in _render()}
+
+
+def test_network_policy_blocks_internal_egress_and_limits_metrics_ingress():
+    docs = _render('--set', 'networkPolicy.enabled=true')
+    np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
+    assert set(np['spec']['policyTypes']) == {'Ingress', 'Egress'}
+    assert np['spec']['podSelector']['matchLabels'] == {'app.kubernetes.io/name': 'cybernews-agent'}
+    dns, web = np['spec']['egress'][:2]
+    assert {p['port'] for p in dns['ports']} == {53}
+    internet = web['to'][0]['ipBlock']
+    assert internet['cidr'] == '0.0.0.0/0'
+    # SSRF : ni réseau privé, ni CGNAT, ni métadonnées cloud, même si le code applicatif était contourné
+    assert {'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16'} <= set(internet['except'])
+    assert {p['port'] for p in web['ports']} == {80, 443}
+    (ingress,) = np['spec']['ingress']
+    assert ingress['ports'] == [{'port': 8080, 'protocol': 'TCP'}]
+    assert ingress['from'][0]['namespaceSelector']['matchLabels'] == {'kubernetes.io/metadata.name': 'monitoring'}
+
+
+def test_network_policy_extra_egress_for_an_in_cluster_llm_gateway():
+    docs = _render('--set', 'networkPolicy.enabled=true',
+                   '--set', 'networkPolicy.extraEgress[0].to[0].namespaceSelector.matchLabels.name=ai-gateway',
+                   '--set', 'networkPolicy.extraEgress[0].ports[0].port=4000')
+    np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
+    assert np['spec']['egress'][2] == {'to': [{'namespaceSelector': {'matchLabels': {'name': 'ai-gateway'}}}],
+                                       'ports': [{'port': 4000}]}
+
+
+def test_network_policy_dns_only_to_kube_system_and_extra_ingress_for_probes():
+    docs = _render('--set', 'networkPolicy.enabled=true',
+                   '--set', 'networkPolicy.extraIngress[0].from[0].ipBlock.cidr=10.0.0.0/24')
+    np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
+    assert np['spec']['egress'][0]['to'] == [
+        {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'kube-system'}}}]
+    assert np['spec']['ingress'][-1] == {'from': [{'ipBlock': {'cidr': '10.0.0.0/24'}}]}
+
+
+def test_network_policy_refuses_an_empty_ssrf_exception_list():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    r = subprocess.run(['helm', 'template', str(CHART), '--set', 'networkPolicy.enabled=true',
+                        '--set-json', 'networkPolicy.egressExceptCidrs=[]'], capture_output=True, text=True)
+    assert r.returncode != 0 and 'egressExceptCidrs' in r.stderr
+
+
 def test_architecture_disabled_by_default_and_seed_copy_in_sync():
     values = yaml.safe_load((CHART / 'values.yaml').read_text())
     assert values['architecture']['enabled'] is False
