@@ -173,3 +173,25 @@ def test_bot_qa_renders_env_only_when_enabled():
     assert env['QA_ENABLED'] == 'true' and env['QA_MODEL'] == 'deepseek-v4-1-flash-1017'
     assert env['QA_MAX_TOKENS_PER_DAY'] == '500000' and env['QA_MAX_TURNS_PER_THREAD'] == '0'
     assert (env['QA_CONTEXT_TURNS'], env['QA_MAX_CONCURRENT'], env['QA_TIMEOUT_S']) == ('10', '3', '120')
+
+
+def test_delivery_values_default_to_legacy():
+    values = yaml.safe_load((CHART / 'values.yaml').read_text())
+    d = values['delivery']
+    assert d['mode'] == 'legacy'
+    assert (d['digestHour'], d['digestTz'], d['escalationEpssDelta'], d['digestMaxItems']) == (8, 'Europe/Paris', 0.2, 30)
+
+
+def test_delivery_env_rendered_if_helm_available():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    out = subprocess.run(['helm', 'template', str(CHART), '--set', 'delivery.mode=split'],
+                         capture_output=True, text=True, check=True).stdout
+    dep = next(d for d in yaml.safe_load_all(out) if d and d['kind'] == 'Deployment')
+    env = {e['name']: e.get('value') for e in dep['spec']['template']['spec']['containers'][0]['env']}
+    assert env['DELIVERY_MODE'] == 'split' and env['DIGEST_HOUR'] == '8' and env['DIGEST_TZ'] == 'Europe/Paris'

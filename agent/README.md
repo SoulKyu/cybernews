@@ -185,6 +185,18 @@ Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,st
 `cybernews_gateway_disconnects_total`. Egress requis (future NetworkPolicy) :
 `gateway.discord.gg:443` + `discord.com:443`.
 
+## Livraison scindée (alerte critique + digest quotidien)
+
+`DELIVERY_MODE=legacy` (défaut) : un rapport par flux et par cycle, comportement historique. `DELIVERY_MODE=split` :
+
+- **Alerte immédiate** uniquement pour un sujet exploité activement (CISA KEV ou « exploité dans la nature »), dans le périmètre ou non (en-tête `· 🎯 N sur votre périmètre` ou `· hors périmètre`). Un sujet n'est alerté qu'une fois.
+- **Escalade** : un sujet déjà publié au digest qui devient critique déclenche une seule alerte `ESCALADE`.
+- **Digest** : tout le reste (nouveautés non critiques, mises à jour matérielles, hors périmètre) est mis en file puis analysé **une fois par jour** à `DIGEST_HOUR` (heure locale `DIGEST_TZ`, défaut 08:00 Europe/Paris) et posté en un message. Aucun message si la file est vide. Un digest manqué (pod arrêté) part au premier cycle suivant.
+- **Dédup par sujet** : une CVE (ou, sans CVE, un titre normalisé) = un sujet, quel que soit le flux. Une mise à jour n'est republiée que si elle est matérielle (passage en KEV, palier d'EPSS `ESCALATION_EPSS_DELTA`, correctif annoncé).
+- `WHITELIST_MODE` n'est pas un filtre en `split` : le périmètre sert au tag 🎯 et à l'ordre du digest.
+- Réglages : `DIGEST_HOUR`, `DIGEST_TZ`, `ESCALATION_EPSS_DELTA`, `DIGEST_MAX_ITEMS` (éléments analysés en détail dans le digest, le reste en lignes). Métriques : `cybernews_alerts_total{kind}`, `cybernews_digest_last_success_timestamp`, `cybernews_digest_items`.
+- Retour arrière : `DELIVERY_MODE=legacy` (les tables du schéma v6 restent, inertes).
+
 ## Notes
 
 - Tous les appels LLM passent par la Responses API de Mistral via `OpenAIResponsesModel` + `OpenAIProvider(base_url='https://api.mistral.ai/v1')` (le `MistralModel` bundlé utilise chat completions).
