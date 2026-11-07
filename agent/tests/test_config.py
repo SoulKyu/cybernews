@@ -70,3 +70,10 @@ def test_delivery_defaults_and_validation():
     for bad in [{'delivery_mode': 'x'}, {'digest_hour': 24}, {'digest_tz': 'Nope/Zone'}, {'alert_criterion': 'cvss'}]:
         with pytest.raises(ValidationError):
             Settings(mistral_api_key='k', **bad)
+
+
+def test_architecture_defaults():
+    from cybernews_agent.config import Settings
+
+    s = Settings(mistral_api_key='k')
+    assert (s.architecture_enabled, s.architecture_config, s.architecture_max_components) == (False, None, 300)

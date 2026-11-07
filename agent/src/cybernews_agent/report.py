@@ -49,6 +49,10 @@ class Vulnerability(BaseModel):
         'does not name one. Never a sentence: remediation advice goes to the report mitigations.',
     )
     watch_tags: list[str] = Field(default_factory=list)  # PR-A: technos whitelist matchées (post-review)
+    # Carte d'architecture : renseignés par le système après la revue (jamais par le modèle)
+    layer: str = Field(default='', description='Laisser vide : renseigné par le système.')
+    priority: str = Field(default='', description='Laisser vide : renseigné par le système.')
+    fix_within: str = Field(default='', description='Laisser vide : renseigné par le système.')
 
 
 class AttackerPerspective(BaseModel):
