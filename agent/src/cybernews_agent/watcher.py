@@ -5,6 +5,7 @@ import time
 import httpx
 
 from .config import Settings
+from .digest import maybe_run_digest
 from .discord import notify_error
 from .pipeline import run_once
 
@@ -66,6 +67,11 @@ async def _poll_loop(settings: Settings, *, max_cycles: int | None) -> None:
                         )
                 except Exception:
                     log.exception('discord alert failed')
+        try:
+            await maybe_run_digest(settings)
+        except Exception:
+            log.exception('digest du jour en échec (retenté au cycle suivant)')
+            M.CYCLES.labels('exception').inc()
         M.heartbeat()
         if max_cycles is not None and cycle >= max_cycles:
             return

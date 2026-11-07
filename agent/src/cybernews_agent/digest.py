@@ -2,6 +2,7 @@
 
 import logging
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic_ai.models import Model
@@ -10,7 +11,7 @@ from . import metrics as M
 from .config import FeedConfig, Settings
 from .discord import notify_reports
 from .feeds import FeedItem
-from .pipeline import _anchor_messages, finalize_report, load_watch_rules
+from .pipeline import _anchor_messages, build_models, finalize_report, load_watch_rules
 from .report import Change
 from .store import Store
 from .triage import ScoredItem
@@ -68,3 +69,31 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
     M.DIGEST_ITEMS.set(len(best))
     log.info('digest: %d sujet(s) publié(s)', len(best))
     return True
+
+
+def digest_due(now: datetime, hour: int, last_date: str | None) -> bool:
+    """Vrai à partir de `hour` (heure locale de `now`) si aucun digest n'est encore parti ce jour-là."""
+    return now.hour >= hour and last_date != now.date().isoformat()
+
+
+async def maybe_run_digest(settings: Settings, *, now: datetime | None = None,
+                           models: dict[str, Model] | None = None,
+                           client: httpx.AsyncClient | None = None) -> bool | None:
+    """Appelé à chaque cycle. En `legacy` ou hors fenêtre : None. Échec de livraison : retenté au cycle suivant."""
+    if settings.delivery_mode != 'split':
+        return None
+    now = now or datetime.now(ZoneInfo(settings.digest_tz))
+    store = Store(settings.db_path)
+    own_client = client is None
+    try:
+        if not digest_due(now, settings.digest_hour, store.get_meta('last_digest_date')):
+            return None
+        client = client or httpx.AsyncClient()
+        result = await run_digest(settings, store, client, models if models is not None else build_models(settings))
+        if result is not False:  # None (file vide) ou True : la journée est faite
+            store.set_meta('last_digest_date', now.date().isoformat())
+        return result
+    finally:
+        if own_client and client is not None:
+            await client.aclose()
+        store.close()

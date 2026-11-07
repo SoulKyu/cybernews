@@ -1,9 +1,12 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import httpx
 import respx
 from test_pipeline import fake_models
 from test_split_delivery import A_URL, B_URL, MINOR, rss, split_settings
 
-from cybernews_agent.digest import run_digest
+from cybernews_agent.digest import digest_due, maybe_run_digest, run_digest
 from cybernews_agent.pipeline import run_once
 from cybernews_agent.store import Store
 
@@ -77,4 +80,48 @@ async def test_digest_failed_delivery_keeps_queue(tmp_path, monkeypatch):
     async with httpx.AsyncClient() as client:
         assert await run_digest(settings, st, client, fake_models()) is False
     assert len(st.queue_all()) == 1   # retenté au cycle suivant
+    st.close()
+
+
+PARIS = ZoneInfo('Europe/Paris')
+
+
+def test_digest_due_rules():
+    assert not digest_due(datetime(2026, 11, 7, 7, 59, tzinfo=PARIS), 8, None)        # trop tôt
+    assert digest_due(datetime(2026, 11, 7, 8, 0, tzinfo=PARIS), 8, None)             # à l'heure
+    assert digest_due(datetime(2026, 11, 7, 10, 30, tzinfo=PARIS), 8, '2026-11-06')   # pod arrêté à 08:00 : rattrapage
+    assert not digest_due(datetime(2026, 11, 7, 23, 0, tzinfo=PARIS), 8, '2026-11-07')  # déjà fait aujourd'hui
+
+
+async def test_maybe_run_digest_noop_in_legacy_mode(tmp_path):
+    from test_pipeline import make_settings, write_feeds
+
+    settings = make_settings(tmp_path, write_feeds(tmp_path, {'a': A_URL}))  # legacy
+    assert await maybe_run_digest(settings, now=datetime(2026, 11, 7, 9, tzinfo=PARIS), models=fake_models()) is None
+
+
+async def test_maybe_run_digest_runs_once_per_day(tmp_path):
+    settings = await seed_queue(tmp_path, [MINOR])
+    now = datetime(2026, 11, 7, 9, 0, tzinfo=PARIS)
+    assert await maybe_run_digest(settings, now=now, models=fake_models()) is True
+    st = Store(settings.db_path)
+    assert st.get_meta('last_digest_date') == '2026-11-07'
+    st.close()
+    assert await maybe_run_digest(settings, now=now, models=fake_models()) is None   # même jour : pas de second digest
+
+
+async def test_maybe_run_digest_before_hour_does_nothing(tmp_path):
+    settings = await seed_queue(tmp_path, [MINOR])
+    assert await maybe_run_digest(settings, now=datetime(2026, 11, 7, 7, 0, tzinfo=PARIS), models=fake_models()) is None
+    st = Store(settings.db_path)
+    assert len(st.queue_all()) == 1
+    st.close()
+
+
+async def test_maybe_run_digest_empty_queue_still_marks_day(tmp_path):
+    settings = split_settings(tmp_path, {'a': A_URL})
+    now = datetime(2026, 11, 7, 9, tzinfo=PARIS)
+    assert await maybe_run_digest(settings, now=now, models=fake_models()) is None
+    st = Store(settings.db_path)
+    assert st.get_meta('last_digest_date') == '2026-11-07'   # pas de réessai inutile jusqu'à demain
     st.close()
