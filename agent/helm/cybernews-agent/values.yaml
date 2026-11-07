@@ -88,6 +88,21 @@ persistence:
   size: 1Gi
   storageClass: ""
 
+# NetworkPolicy (désactivée par défaut : vérifier d'abord que le CNI les applique et le namespace de monitoring)
+networkPolicy:
+  enabled: false
+  metricsFrom:  # qui peut scraper le port metrics
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  egressExceptCidrs:  # plages privées, CGNAT, link-local (métadonnées cloud) : jamais joignables
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 100.64.0.0/10
+    - 169.254.0.0/16
+  extraEgress: []  # ex. passerelle LLM dans le cluster (llmBaseUrl) : [{to: [{namespaceSelector: …}], ports: [{port: 4000}]}]
+
 resources:
   requests:
     cpu: 100m

@@ -1,29 +1,43 @@
+# syntax=docker/dockerfile:1
 # Build context = this directory (agent/): docker build agent/
-# The image uses pydantic-ai-slim from PyPI (pinned) — the local ../pydantic-ai checkout
-# is a dev-only path dependency (tool.uv.sources), ignored here via --no-sources.
-FROM python:3.14-slim
+# Dépendances : requirements.txt, verrouillé avec hashes (pydantic-ai-slim depuis PyPI ; le checkout local
+# ../pydantic-ai n'est qu'une dépendance de dev). Régénérer : voir l'en-tête de requirements.txt.
+# Images de base épinglées par digest, tenues à jour par Dependabot.
+FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv
+
+FROM python:3.14-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71090949dd7cb1d AS build
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+COPY --from=uv /uv /usr/local/bin/uv
+COPY requirements.txt /tmp/requirements.txt
+# --require-hashes : un paquet altéré sur PyPI fait échouer le build ; --no-deps : rien hors du lock
+RUN uv venv /app/.venv \
+    && uv pip install --python /app/.venv/bin/python --require-hashes --no-deps -r /tmp/requirements.txt
+
+FROM python:3.14-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71090949dd7cb1d
+# pip (et ses dépendances vendorisées vulnérables) ne sert pas à l'exécution : retiré de l'image finale
+RUN rm -rf /usr/local/lib/python3.14/site-packages/pip* /usr/local/lib/python3.14/ensurepip \
+           /usr/local/bin/pip* \
+    && useradd --create-home --uid 1000 cybernews \
+    && mkdir -p /data /config \
+    && chown 1000:1000 /data
 
 ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app/src \
+    PATH="/app/.venv/bin:$PATH" \
     DATA_DIR=/data \
     REPORTS_DIR=/data/reports \
-    FEEDS_CONFIG=/config/feeds.yaml \
-    PATH="/app/.venv/bin:$PATH"
+    FEEDS_CONFIG=/config/feeds.yaml
 
-RUN pip install --no-cache-dir uv
-
-WORKDIR /app
-COPY pyproject.toml ./
-COPY src ./src
-# --no-sources: ignore the local path source, resolve pydantic-ai-slim[openai] from PyPI
-RUN uv sync --no-dev --no-sources
-
+COPY --from=build /app/.venv /app/.venv
+COPY src /app/src
 COPY feeds.yaml /config/feeds.yaml
+# même commande qu'avant (kubectl exec … cybernews-agent whitelist list), sans installer le paquet
+# (son build ferait tourner un backend non verrouillé)
+RUN printf '#!/bin/sh\nexec python -m cybernews_agent.cli "$@"\n' > /usr/local/bin/cybernews-agent \
+    && chmod 0755 /usr/local/bin/cybernews-agent
 
-RUN useradd -m -u 1000 cybernews \
-    && mkdir -p /data /config /tmp \
-    && chown -R 1000:1000 /data /tmp
 USER 1000
 WORKDIR /data
-
 ENTRYPOINT ["cybernews-agent"]
 CMD ["watch"]

@@ -195,3 +195,33 @@ def test_delivery_env_rendered_if_helm_available():
     dep = next(d for d in yaml.safe_load_all(out) if d and d['kind'] == 'Deployment')
     env = {e['name']: e.get('value') for e in dep['spec']['template']['spec']['containers'][0]['env']}
     assert env['DELIVERY_MODE'] == 'split' and env['DIGEST_HOUR'] == '8' and env['DIGEST_TZ'] == 'Europe/Paris'
+
+
+def test_network_policy_disabled_by_default():
+    assert 'NetworkPolicy' not in {d['kind'] for d in _render()}
+
+
+def test_network_policy_blocks_internal_egress_and_limits_metrics_ingress():
+    docs = _render('--set', 'networkPolicy.enabled=true')
+    np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
+    assert set(np['spec']['policyTypes']) == {'Ingress', 'Egress'}
+    assert np['spec']['podSelector']['matchLabels'] == {'app.kubernetes.io/name': 'cybernews-agent'}
+    dns, web = np['spec']['egress'][:2]
+    assert {p['port'] for p in dns['ports']} == {53}
+    internet = web['to'][0]['ipBlock']
+    assert internet['cidr'] == '0.0.0.0/0'
+    # SSRF : ni réseau privé, ni CGNAT, ni métadonnées cloud, même si le code applicatif était contourné
+    assert {'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16'} <= set(internet['except'])
+    assert {p['port'] for p in web['ports']} == {80, 443}
+    (ingress,) = np['spec']['ingress']
+    assert ingress['ports'] == [{'port': 8080, 'protocol': 'TCP'}]
+    assert ingress['from'][0]['namespaceSelector']['matchLabels'] == {'kubernetes.io/metadata.name': 'monitoring'}
+
+
+def test_network_policy_extra_egress_for_an_in_cluster_llm_gateway():
+    docs = _render('--set', 'networkPolicy.enabled=true',
+                   '--set', 'networkPolicy.extraEgress[0].to[0].namespaceSelector.matchLabels.name=ai-gateway',
+                   '--set', 'networkPolicy.extraEgress[0].ports[0].port=4000')
+    np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
+    assert np['spec']['egress'][2] == {'to': [{'namespaceSelector': {'matchLabels': {'name': 'ai-gateway'}}}],
+                                       'ports': [{'port': 4000}]}
