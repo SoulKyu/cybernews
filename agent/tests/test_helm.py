@@ -225,3 +225,25 @@ def test_network_policy_extra_egress_for_an_in_cluster_llm_gateway():
     np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
     assert np['spec']['egress'][2] == {'to': [{'namespaceSelector': {'matchLabels': {'name': 'ai-gateway'}}}],
                                        'ports': [{'port': 4000}]}
+
+
+def test_network_policy_dns_only_to_kube_system_and_extra_ingress_for_probes():
+    docs = _render('--set', 'networkPolicy.enabled=true',
+                   '--set', 'networkPolicy.extraIngress[0].from[0].ipBlock.cidr=10.0.0.0/24')
+    np = next(d for d in docs if d['kind'] == 'NetworkPolicy')
+    assert np['spec']['egress'][0]['to'] == [
+        {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'kube-system'}}}]
+    assert np['spec']['ingress'][-1] == {'from': [{'ipBlock': {'cidr': '10.0.0.0/24'}}]}
+
+
+def test_network_policy_refuses_an_empty_ssrf_exception_list():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    r = subprocess.run(['helm', 'template', str(CHART), '--set', 'networkPolicy.enabled=true',
+                        '--set-json', 'networkPolicy.egressExceptCidrs=[]'], capture_output=True, text=True)
+    assert r.returncode != 0 and 'egressExceptCidrs' in r.stderr

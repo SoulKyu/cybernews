@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Build context = this directory (agent/): docker build agent/
 # Dépendances : requirements.txt, verrouillé avec hashes (pydantic-ai-slim depuis PyPI ; le checkout local
 # ../pydantic-ai n'est qu'une dépendance de dev). Régénérer : voir l'en-tête de requirements.txt.
@@ -17,6 +16,7 @@ FROM python:3.14-slim@sha256:af8a5aa14780025dbfbcfbc81bd8a91ebd87711dd5b0f48ed71
 # pip (et ses dépendances vendorisées vulnérables) ne sert pas à l'exécution : retiré de l'image finale
 RUN rm -rf /usr/local/lib/python3.14/site-packages/pip* /usr/local/lib/python3.14/ensurepip \
            /usr/local/bin/pip* \
+    && ! python -c 'import pip' 2>/dev/null \
     && useradd --create-home --uid 1000 cybernews \
     && mkdir -p /data /config \
     && chown 1000:1000 /data

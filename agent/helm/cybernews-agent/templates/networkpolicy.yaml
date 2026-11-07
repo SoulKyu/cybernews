@@ -1,7 +1,10 @@
 {{- if .Values.networkPolicy.enabled }}
 # Sortie : DNS + HTTP(S) vers Internet uniquement (jamais le réseau du cluster ni les métadonnées cloud :
 # filet de sécurité si la garde SSRF applicative était contournée). Entrée : port metrics (scrape) seulement.
-# Les sondes kubelet ne sont pas soumises aux NetworkPolicy sur la plupart des CNI (Calico, Cilium).
+# Sondes kubelet : selon le CNI (Calico les filtre), autoriser le CIDR des nœuds via networkPolicy.extraIngress.
+{{- if not .Values.networkPolicy.egressExceptCidrs }}
+{{- fail "networkPolicy.egressExceptCidrs ne peut pas être vide : ce serait ouvrir le réseau interne (SSRF)" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,8 +17,7 @@ spec:
       app.kubernetes.io/name: {{ include "cybernews-agent.name" . }}
   policyTypes: [Ingress, Egress]
   egress:
-    - to:
-        - namespaceSelector: {}
+    - to: {{ .Values.networkPolicy.dnsTo | toYaml | nindent 8 }}
       ports:
         - { port: 53, protocol: UDP }
         - { port: 53, protocol: TCP }
@@ -29,11 +31,16 @@ spec:
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-  {{- if .Values.metrics.enabled }}
+  {{- if or .Values.metrics.enabled .Values.networkPolicy.extraIngress }}
   ingress:
+    {{- if .Values.metrics.enabled }}
     - from: {{ .Values.networkPolicy.metricsFrom | toYaml | nindent 8 }}
       ports:
         - { port: {{ .Values.metrics.port }}, protocol: TCP }
+    {{- end }}
+    {{- with .Values.networkPolicy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- else }}
   ingress: []  # rien n'écoute : toute entrée refusée
   {{- end }}

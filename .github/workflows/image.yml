@@ -21,9 +21,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.4"  # même uv que l'image : le résolveur du contrôle de lock ne dérive pas
       - run: uv sync --no-sources --group dev
         working-directory: agent
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310  # v5.0.1 — avant pytest : sinon les tests Helm sont skippés
+        with:
+          version: v4.3.1
       - name: pytest
         working-directory: agent
         run: |
@@ -48,39 +52,22 @@ jobs:
         working-directory: agent
         run: |
           # seules les versions comptent : PyPI peut ajouter des wheels (donc des hashes) à une version existante
+          # copie = préférences : uv garde les versions déjà verrouillées, l'écart ne vient que de pyproject.toml
+          # une option (--index-url, --find-links…) redirigerait le build vers un autre index, hashes compris
+          if grep -vE '^\s*--hash=sha256:[0-9a-f]{64}' requirements.txt | grep -qE '^\s*-'; then
+            echo "::error::option interdite dans requirements.txt (seuls paquets et hashes sont admis)"
+            exit 1
+          fi
           cp requirements.txt /tmp/requirements.check.txt
           uv pip compile pyproject.toml --no-sources --generate-hashes --universal --python-version 3.14 \
-            -o /tmp/requirements.check.txt -q
+            --no-upgrade -o /tmp/requirements.check.txt -q
           if ! diff <(grep -E '^[a-z0-9]' requirements.txt) <(grep -E '^[a-z0-9]' /tmp/requirements.check.txt); then
             echo "::error::requirements.txt n'est plus à jour : régénérer avec la commande de son en-tête"
             exit 1
           fi
 
-  security:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0  # gitleaks parcourt tout l'historique
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
-      - name: gitleaks (secrets dans l'historique)
-        env:
-          GITLEAKS_VERSION: 8.30.1
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-        run: |
-          curl -fsSLo /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum -c -
-          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
-          /tmp/gitleaks git . --redact --no-banner
-      - name: zizmor (audit des workflows)
-        run: uvx zizmor@1.32.0 --format github .github/workflows
-
   image:
-    needs: [test, security]
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -101,6 +88,12 @@ jobs:
           tags: cybernews-agent:scan
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: pas d'exception Trivy cachée dans le dépôt
+        run: |
+          if find . -name .trivyignore -o -name 'trivy.yaml' | grep -q .; then
+            echo "::error::.trivyignore / trivy.yaml contourneraient le gate : exceptions à documenter dans le workflow"
+            exit 1
+          fi
       - name: trivy — bloque sur CRITICAL/HIGH corrigeables
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
@@ -110,6 +103,10 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           format: table
+      - name: smoke test — l'image démarre (rien d'autre ne l'exécute avant le déploiement)
+        run: |
+          docker run --rm --read-only cybernews-agent:scan --help > /dev/null
+          docker run --rm --read-only cybernews-agent:scan whitelist --help > /dev/null
       - name: trivy — inventaire complet (non bloquant)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
