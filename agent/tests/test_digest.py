@@ -10,6 +10,10 @@ from cybernews_agent.digest import digest_due, maybe_run_digest, run_digest
 from cybernews_agent.pipeline import run_once
 from cybernews_agent.store import Store
 
+def digest_jsons(settings):
+    return [p for p in (settings.reports_dir / 'quotidien').glob('*.json') if not p.name.endswith('.stix.json')]
+
+
 MINOR_B = ('Bar flaw CVE-2026-2222 reported', 'https://y.test/minor', 'low impact bug')  # même CVE, autre flux
 
 
@@ -49,7 +53,7 @@ async def test_digest_groups_same_subject_across_feeds(tmp_path):
     assert len(st.queue_all()) == 2 and len({r['subject_id'] for r in st.queue_all()}) == 1
     async with httpx.AsyncClient() as client:
         assert await run_digest(settings, st, client, fake_models()) is True
-    reports = list((settings.reports_dir / 'quotidien').glob('*.json'))
+    reports = digest_jsons(settings)
     assert len(reports) == 1
     assert '"alert_kind": "digest"' in reports[0].read_text()
     st.close()
@@ -61,7 +65,7 @@ async def test_digest_caps_detailed_items(tmp_path):
     st = Store(settings.db_path)
     async with httpx.AsyncClient() as client:
         assert await run_digest(settings, st, client, fake_models()) is True
-    data = next((settings.reports_dir / 'quotidien').glob('*.json')).read_text()
+    data = digest_jsons(settings)[0].read_text()
     assert data.count('"link": "https://x.test/') >= 35  # le reste figure en lignes de digest
     st.close()
 
