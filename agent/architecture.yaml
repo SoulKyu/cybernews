@@ -1,0 +1,272 @@
+# Carte d'architecture de référence : infrastructure on-premise type, majoritairement open source.
+# Graine seulement : le bot (/arch) complète et corrige la carte vivante (SQLite) ; la graine ne remplace jamais
+# une modification. `depends_on` : la couche a besoin de ces couches (un incident sur elles l'atteint).
+# exposure : internet (face avant) | internal | restricted (jamais joignable directement).
+sla: {P1: "24 h", P2: "72 h", P3: "14 j", P4: "30 j"}
+
+layers:
+  - id: edge
+    label: Réseau & front
+    exposure: internet
+    depends_on: [os-hardware, dns-time, pki-secrets]
+    components:
+      - {name: HAProxy}
+      - {name: NGINX, aliases: [nginx plus]}
+      - {name: Envoy, aliases: [envoy proxy]}
+      - {name: Traefik}
+      - {name: Keepalived}
+      - {name: Squid, aliases: [squid proxy]}
+      - {name: ModSecurity}
+      - {name: Suricata}
+      - {name: WireGuard}
+      - {name: OpenVPN}
+      - {name: strongSwan}
+      - {name: Libreswan}
+      - {name: pfSense}
+      - {name: OPNsense}
+      - {name: VyOS}
+      - {name: FRRouting, aliases: [frr]}
+      - {name: Open vSwitch, aliases: [ovs]}
+      - {name: MikroTik RouterOS, aliases: [routeros, mikrotik]}
+      - {name: Cisco IOS XE, aliases: [ios xe, cisco ios]}
+      - {name: Juniper Junos, aliases: [junos]}
+      - {name: FortiOS, aliases: [fortigate, fortios, fortinet]}
+      - {name: PAN-OS, aliases: [palo alto networks, globalprotect]}
+      - {name: Citrix NetScaler, aliases: [netscaler, citrix adc, citrix gateway]}
+      - {name: Ivanti Connect Secure, aliases: [ivanti, pulse secure]}
+      - {name: F5 BIG-IP, aliases: [big-ip, bigip]}
+      - {name: SonicWall}
+      - {name: Check Point, aliases: [checkpoint]}
+
+  - id: app-front
+    label: Première couche applicative
+    exposure: internet
+    depends_on: [platform, identity, pki-secrets, dns-time, core-libs]
+    components:
+      - {name: ingress-nginx, aliases: [ingress nginx]}
+      - {name: Istio, aliases: [istio gateway]}
+      - {name: Kong Gateway, aliases: [kong]}
+      - {name: Apache APISIX, aliases: [apisix]}
+      - {name: Apache HTTP Server, aliases: [apache httpd, httpd]}
+      - {name: Caddy}
+      - {name: Varnish}
+      - {name: oauth2-proxy, aliases: [oauth2 proxy]}
+      - {name: Apache Tomcat, aliases: [tomcat]}
+      - {name: WordPress}
+      - {name: Nextcloud}
+      - {name: Grafana}
+      - {name: Roundcube}
+      - {name: Zimbra}
+      - {name: Microsoft Exchange, aliases: [exchange server]}
+
+  - id: platform
+    label: Plateforme Kubernetes & conteneurs
+    exposure: internal
+    depends_on: [compute, os-hardware, pki-secrets, dns-time, identity, supply-chain, core-libs]
+    components:
+      - {name: Kubernetes, aliases: [k8s, kube-apiserver, kubelet, kubectl, k3s, rke2]}
+      - {name: etcd}
+      - {name: containerd}
+      - {name: runc}
+      - {name: CRI-O, aliases: [cri-o]}
+      - {name: Docker Engine, aliases: [docker, moby]}
+      - {name: Podman}
+      - {name: Helm}
+      - {name: Argo CD, aliases: [argocd, argo cd]}
+      - {name: Flux CD, aliases: [fluxcd]}
+      - {name: Cilium}
+      - {name: Calico}
+      - {name: CoreDNS}
+      - {name: Longhorn}
+      - {name: Rook Ceph, aliases: [rook-ceph]}
+      - {name: cert-manager, aliases: [cert manager]}
+      - {name: Linkerd}
+      - {name: Kyverno}
+      - {name: OPA Gatekeeper, aliases: [gatekeeper, open policy agent]}
+      - {name: Rancher}
+      - {name: OpenShift, aliases: [okd]}
+      - {name: Knative}
+      - {name: MetalLB}
+
+  - id: app-internal
+    label: Applicatif interne
+    exposure: internal
+    depends_on: [platform, data, identity, pki-secrets, core-libs, supply-chain]
+    components:
+      - {name: Spring Framework, aliases: [spring boot, spring4shell, spring cloud]}
+      - {name: Node.js, aliases: [nodejs]}
+      - {name: Apache Kafka, aliases: [kafka]}
+      - {name: RabbitMQ}
+      - {name: Apache ActiveMQ, aliases: [activemq]}
+      - {name: NATS, aliases: [nats server]}
+      - {name: Apache Airflow, aliases: [airflow]}
+      - {name: Apache Spark}
+      - {name: Confluence, aliases: [atlassian confluence]}
+      - {name: Jira, aliases: [atlassian jira]}
+      - {name: Apache Struts, aliases: [struts]}
+      - {name: Apache Solr, aliases: [solr]}
+      - {name: WebLogic, aliases: [oracle weblogic]}
+      - {name: JBoss, aliases: [wildfly]}
+      - {name: Elasticsearch, aliases: [opensearch, kibana, logstash]}
+      - {name: Django}
+      - {name: Ruby on Rails, aliases: [rails, actionpack]}
+
+  - id: data
+    label: Bases de données & stockage de données
+    exposure: restricted
+    depends_on: [compute, os-hardware, identity, pki-secrets]
+    components:
+      - {name: PostgreSQL, aliases: [postgres]}
+      - {name: MySQL}
+      - {name: MariaDB}
+      - {name: MongoDB}
+      - {name: Redis, aliases: [valkey]}
+      - {name: Memcached}
+      - {name: Apache Cassandra, aliases: [cassandra]}
+      - {name: ClickHouse}
+      - {name: InfluxDB}
+      - {name: MinIO}
+      - {name: Ceph}
+      - {name: Microsoft SQL Server, aliases: [mssql, sql server]}
+      - {name: Oracle Database, aliases: [oracle db]}
+      - {name: Apache ZooKeeper, aliases: [zookeeper]}
+
+  - id: compute
+    label: VM & hyperviseurs
+    exposure: restricted
+    depends_on: [os-hardware, pki-secrets]
+    components:
+      - {name: KVM, aliases: [qemu, libvirt]}
+      - {name: Proxmox VE, aliases: [proxmox]}
+      - {name: VMware ESXi, aliases: [esxi, vcenter, vmware vcenter, vmware vsphere]}
+      - {name: Xen, aliases: [xenserver, xcp-ng]}
+      - {name: OpenStack, aliases: [openstack nova, openstack keystone, openstack neutron]}
+      - {name: oVirt}
+      - {name: Hyper-V, aliases: [hyper v]}
+      - {name: VirtualBox}
+      - {name: Firecracker}
+      - {name: LXD, aliases: [incus, lxc]}
+
+  - id: os-hardware
+    label: Système & matériel
+    exposure: restricted
+    depends_on: []
+    components:
+      - {name: Linux kernel, aliases: [noyau linux]}
+      - {name: OpenSSH, aliases: [sshd]}
+      - {name: systemd}
+      - {name: sudo}
+      - {name: GRUB, aliases: [grub2]}
+      - {name: ZFS, aliases: [openzfs, truenas]}
+      - {name: Samba}
+      - {name: NFS, aliases: [nfsd]}
+      - {name: Windows Server}
+      - {name: iDRAC, aliases: [dell idrac]}
+      - {name: iLO, aliases: [hpe ilo]}
+      - {name: IPMI, aliases: [supermicro bmc]}
+      - {name: UEFI firmware, aliases: [uefi, bios firmware]}
+
+  - id: identity
+    label: Identité & accès (IAM)
+    exposure: internal
+    transversal: true
+    depends_on: [pki-secrets, dns-time, os-hardware]
+    components:
+      - {name: Keycloak}
+      - {name: Active Directory, aliases: [ad ds, domain controller, netlogon, kerberos]}
+      - {name: Okta}
+      - {name: Microsoft Entra ID, aliases: [azure ad, entra id]}
+      - {name: OpenLDAP, aliases: [slapd]}
+      - {name: FreeIPA}
+      - {name: Authentik}
+      - {name: Authelia}
+      - {name: FreeRADIUS}
+      - {name: SAML, aliases: [saml sso]}
+
+  - id: pki-secrets
+    label: PKI interne & secrets
+    exposure: internal
+    transversal: true
+    depends_on: [os-hardware, core-libs]
+    components:
+      - {name: HashiCorp Vault, aliases: [vault enterprise]}
+      - {name: OpenBao}
+      - {name: step-ca, aliases: [smallstep]}
+      - {name: EJBCA}
+      - {name: cfssl}
+      - {name: Active Directory Certificate Services, aliases: [adcs, ad cs]}
+      - {name: External Secrets, aliases: [external-secrets]}
+      - {name: Sealed Secrets, aliases: [sealed-secrets]}
+      - {name: SOPS}
+      - {name: CyberArk}
+
+  - id: dns-time
+    label: DNS & temps
+    exposure: internal
+    transversal: true
+    depends_on: [os-hardware]
+    components:
+      - {name: ISC BIND, aliases: [bind9]}
+      - {name: PowerDNS}
+      - {name: Unbound}
+      - {name: dnsmasq}
+      - {name: Knot DNS, aliases: [knot resolver]}
+      - {name: chrony}
+      - {name: ntpd, aliases: [ntp server]}
+      - {name: DHCP server, aliases: [isc dhcp, kea dhcp]}
+
+  - id: supply-chain
+    label: Chaîne CI/CD & registres
+    exposure: internal
+    transversal: true
+    depends_on: [identity, core-libs, os-hardware]
+    components:
+      - {name: Jenkins}
+      - {name: GitLab}
+      - {name: Gitea}
+      - {name: GitHub Actions, aliases: [github runner]}
+      - {name: TeamCity, aliases: [jetbrains teamcity]}
+      - {name: Harbor}
+      - {name: Sonatype Nexus, aliases: [nexus repository]}
+      - {name: JFrog Artifactory, aliases: [artifactory]}
+      - {name: Tekton}
+      - {name: Terraform, aliases: [opentofu]}
+      - {name: Ansible, aliases: [ansible tower, awx]}
+      - {name: SaltStack, aliases: [salt master]}
+
+  - id: observability-backup
+    label: Observabilité & sauvegarde
+    exposure: internal
+    depends_on: [identity, platform, os-hardware]
+    components:
+      - {name: Prometheus}
+      - {name: Alertmanager}
+      - {name: Grafana Loki}
+      - {name: Splunk}
+      - {name: Zabbix}
+      - {name: Nagios}
+      - {name: Veeam, aliases: [veeam backup]}
+      - {name: Velero}
+      - {name: restic}
+      - {name: Bacula}
+      - {name: Commvault}
+
+  - id: core-libs
+    label: Bibliothèques communes
+    exposure: internal
+    transversal: true
+    depends_on: []
+    components:
+      - {name: OpenSSL, aliases: [libssl]}
+      - {name: glibc, aliases: [gnu libc]}
+      - {name: Log4j, aliases: [log4shell, log4j2]}
+      - {name: libcurl, aliases: [curl library]}
+      - {name: zlib}
+      - {name: XZ Utils, aliases: [liblzma, xz utils]}
+      - {name: libxml2}
+      - {name: PCRE, aliases: [pcre2]}
+      - {name: SQLite, aliases: [sqlite3]}
+      - {name: GnuTLS}
+      - {name: libwebp, aliases: [webp]}
+      - {name: Jackson databind, aliases: [jackson-databind]}
+      - {name: protobuf, aliases: [protocol buffers]}
