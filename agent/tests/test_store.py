@@ -45,7 +45,7 @@ def test_migration_v2_to_v4_adds_bot_tables(tmp_path):
     old.close()
 
     st = Store(path)
-    assert st.get_meta('schema_version') == '5'
+    assert st.get_meta('schema_version') == '6'
     assert st.table_exists('bot_commands')
     assert st.feed_state('cert-fr')['consecutive_failures'] == 2  # état préservé
     assert st.feed_state('cert-fr')['paused_until'] is None

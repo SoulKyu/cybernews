@@ -23,6 +23,9 @@ BOT_CONNECTED = Gauge('cybernews_bot_connected', 'Bot Discord connecté à la ga
 BOT_COMMANDS = Counter('cybernews_bot_commands_total', 'Commandes slash traitées', ['command', 'status'])
 QA_QUESTIONS = Counter('cybernews_qa_questions_total', 'Questions Q&A en thread', ['status'])
 QA_TOKENS = Counter('cybernews_qa_tokens_total', 'Tokens LLM consommés par le Q&A en thread')
+ALERTS = Counter('cybernews_alerts_total', 'Alertes immédiates postées (livraison scindée)', ['kind'])
+DIGEST_LAST_SUCCESS = Gauge('cybernews_digest_last_success_timestamp', 'Dernier digest livré (unix)')
+DIGEST_ITEMS = Gauge('cybernews_digest_items', 'Éléments du dernier digest')
 GATEWAY_DISCONNECTS = Counter('cybernews_gateway_disconnects_total', 'Déconnexions/crashs de la gateway Discord')
 
 _servers: dict[int, ThreadingHTTPServer] = {}

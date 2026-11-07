@@ -89,6 +89,8 @@ class FeedReport(BaseModel):
     digest: list[FeedItemSummary] = Field(default_factory=list)
     # PR-A: union des watch_tags des vulnérabilités
     watch_tags: list[str] = Field(default_factory=list)
+    # Livraison scindée : '' (legacy) | 'alert' | 'escalade' | 'digest' — pilote l'en-tête Discord
+    alert_kind: str = ''
 
 
 _MD_CHARS = '\\`*_[]()#>|~'

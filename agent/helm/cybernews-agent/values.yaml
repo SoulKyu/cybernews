@@ -11,6 +11,15 @@ metrics:
 
 discordFormat: text  # text (DS-C compact) | embed (legacy)
 
+# Livraison scindée : legacy = un rapport par flux et par cycle (comportement historique) ;
+# split = alerte immédiate pour les sujets exploités activement + un digest quotidien.
+delivery:
+  mode: legacy
+  digestHour: 8              # heure locale (digestTz) à partir de laquelle le digest du jour part
+  digestTz: Europe/Paris
+  escalationEpssDelta: 0.2   # palier d'EPSS au-delà duquel une mise à jour est matérielle
+  digestMaxItems: 30         # éléments analysés en détail dans le digest ; le reste en lignes
+
 # PR-A : whitelist technos (périmètre surveillé) — seed GitOps ; complète le store, ne supprime jamais les entrées bot
 # Wiring ConfigMap : avec le bot Discord (PR-B).
 whitelist:  # INERT jusqu'à PR-B (aucun template ne le consomme encore)

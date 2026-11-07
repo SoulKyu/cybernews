@@ -17,7 +17,8 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .triage import dedup_key, is_kev_or_itw, normalize_title, rank, score_item
+from .subjects import MAX_SUBJECT_CVES, Subject, decide, has_patch_hint, material_state, title_key
+from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
 from .watchlist import compile_rules, match_text
 import hashlib
 
@@ -74,6 +75,180 @@ def _item_key(title: str, link: str, cves: list[str]) -> str:
     if cves:
         return 'cve:' + cves[0].upper()
     return 'title:' + hashlib.sha256(normalize_title(title or link).encode()).hexdigest()[:16]
+
+
+def load_watch_rules(settings: Settings, store: Store) -> list:
+    """Règles whitelist compilées (seed GitOps inclus), [] si désactivée. Appelé une fois par run."""
+    if not settings.whitelist_enabled:
+        return []
+    for p in settings.whitelist_seed:
+        store.watchlist_add(p, source='values')  # INSERT OR IGNORE : ne supprime jamais les entrées du bot
+    wrules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
+    for w in wwarnings:
+        log.warning('watchlist: %s', w)
+    return wrules
+
+
+async def finalize_report(
+    feed: FeedConfig,
+    top: list[ScoredItem],
+    digest: list[ScoredItem],
+    settings: Settings,
+    store: Store,
+    client: httpx.AsyncClient,
+    models: dict[str, Model],
+    *,
+    epss_map: dict[str, float],
+    run_ctx: dict,
+    rules: list,
+    alert_kind: str = '',
+    extra_changes: list[Change] | None = None,
+) -> tuple[FeedReport, Path, int]:
+    """Analyse (analyste + revue), enrichissement, écriture md/json/stix et enregistrement d'un rapport."""
+    # FR-E: mémoire — couverture précédente dans le prompt
+    prev_id = store.last_report_id(feed.name)
+    previous = store.previous_items(prev_id, feed.name, settings.memory_days)
+    memory = ''
+    if previous:
+        top_prev = ', '.join(sorted({p['cve'] or p['title'][:40] for p in previous})[:10])
+        memory = ('Contexte — couverture précédente de ce flux (contexte, jamais source ; ne pas répéter '
+                  f'sans re-vérifier) : {top_prev}')
+
+    top_items = [s.item for s in top]
+    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client, memory=memory)
+
+    deps = AnalystDeps(items=top_items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(top_items))
+    report, _verdicts, review_tokens = await review_and_fix(
+        draft, settings,
+        analyst_model=models['analyst'],
+        reviewer_models={k: v for k, v in models.items() if k != 'analyst'},
+        analyst_deps=deps,
+    )
+    tokens += review_tokens
+    M.LLM_TOKENS.labels(settings.analyst_model).inc(tokens)
+
+    # FR-A/B/E appliqués APRÈS la review (sinon une révision du LLM les écraserait)
+    if settings.enrichment_enabled:
+        kev = store.kev_all()
+        enrich_report(report, kev, epss_map)
+    # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
+    # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
+    # halluciné ne doit jamais survivre — whitelist vide/désactivée ⇒ sortie identique à l'octet près.
+    pattern_to_id = {r.pattern: r.id for r in rules}
+    matched_ids: set[int] = set()
+    for v in report.vulnerabilities:
+        tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules) if rules else []
+        v.watch_tags = tags
+        for t in tags:
+            M.WHITELIST_HITS.labels(t[:40]).inc()  # label borné (texte opérateur)
+            if pattern_to_id.get(t) is not None:
+                matched_ids.add(pattern_to_id[t])
+    report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
+    if matched_ids:
+        store.watchlist_bump(matched_ids)
+    for it in report.items:
+        cves = extract_cves(it.title, it.summary)
+        it.corroboration = len(run_ctx['corroboration'].get(_item_key(it.title, it.link, cves), {feed.name}))
+    report.digest = [
+        FeedItemSummary(title=s.item.title, link=s.item.link, published=s.item.published,
+                        summary=s.item.summary, score=s.score)
+        for s in digest
+    ]
+    report.changes = compute_changes(report, previous) + list(extra_changes or [])
+    report.alert_kind = alert_kind
+    report.run_tokens = tokens
+
+    out_dir = settings.reports_dir / feed.name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().astimezone()
+    base = out_dir / f'{report.period}-{stamp:%H%M%S}'
+    md_path = base.with_suffix('.md')
+    json_path = base.with_suffix('.json')
+    md_path.write_text(render_markdown(report))
+    json_path.write_text(report.model_dump_json(indent=2))
+    if settings.stix_export:
+        write_stix(report, base.with_suffix('.stix.json'), kev=store.kev_all() if settings.enrichment_enabled else None)
+    report_id = store.save_report(feed.name, report.period, md_path, json_path, report.reviews)
+    store.save_report_items(
+        report_id,
+        [
+            {'kind': 'vuln',
+             'key': ('cve:' + extract_cves(v.identifier)[0].upper()) if extract_cves(v.identifier) else ('adv:' + v.identifier.upper()),
+             'title': v.identifier, 'severity': v.severity, 'exploited_in_wild': v.exploited_in_wild, 'score': 0.0}
+            for v in report.vulnerabilities
+        ]
+        + [
+            {'kind': 'item', 'key': it.link, 'title': it.title, 'severity': 'unknown',
+             'exploited_in_wild': False, 'score': it.score}
+            for it in report.items
+        ],
+    )
+    return report, md_path, tokens
+
+
+def _queue_payload(s: ScoredItem, kind: str) -> dict:
+    it = s.item
+    return {'title': it.title, 'link': it.link, 'guid': it.guid, 'published': it.published,
+            'summary': it.summary, 'published_ts': it.published_ts, 'score': s.score,
+            'cves': s.cves, 'watch_tags': s.watch_tags, 'kind': kind}
+
+
+async def _route_split(
+    feed: FeedConfig, settings: Settings, store: Store, client: httpx.AsyncClient, models: dict[str, Model],
+    scored: list[tuple[str, ScoredItem]], etag: str | None, last_modified: str | None, *,
+    kev_set: set[str], epss_map: dict[str, float], run_ctx: dict, rules: list,
+) -> tuple[FeedReport, Path, int, list, str | None, str | None] | None:
+    """Livraison scindée : alerte (analysée tout de suite) / file du digest / ignoré. Aucun LLM hors alerte."""
+    alerts: list[tuple[ScoredItem, Subject, str]] = []
+    alert_keys: list[tuple[list[str], str]] = []  # (CVE, clé de repli) de chaque alerte : le marquage résout par CVE
+    done_hashes: list[str] = []  # file ou ignoré : persisté en base, donc marqué vu tout de suite
+    for _key, s in sorted(scored, key=lambda ks: -ks[1].score):  # les plus pertinents d'abord (plafond d'alertes)
+        it = s.item
+        ih = item_hash(it)
+        # un récapitulatif qui cite beaucoup de CVE ne doit pas souder des sujets sans rapport
+        merge = len(s.cves) <= MAX_SUBJECT_CVES
+        sub_cves = s.cves if merge else []
+        key = title_key(it.title, ih) if merge else f'item:{ih}'
+        top_epss = max((epss_map.get(c.upper(), 0.0) for c in s.cves), default=0.0)
+        state = material_state(kev=any(c.upper() in kev_set for c in s.cves), epss=top_epss,
+                               patch_hint=has_patch_hint(f'{it.title} {it.summary}'),
+                               epss_delta=settings.escalation_epss_delta)
+        subj = store.subject_resolve(sub_cves, key, it.title, state)
+        action = decide(subj, is_kev_or_itw(s, kev_set))
+        tokens = {c.upper() for c in sub_cves} or {key}
+        if action in ('alert', 'escalade'):
+            if tokens <= run_ctx['alerting']:
+                action = 'ignore'  # même sujet déjà en cours d'alerte dans ce run (autre flux ou autre élément)
+            elif len(alerts) >= settings.max_items_per_feed:
+                action = 'queue'  # trop d'alertes d'un coup (flux neuf) : le surplus part au digest
+        if action in ('alert', 'escalade'):
+            run_ctx['alerting'] |= tokens
+            alerts.append((s, subj, action))
+            alert_keys.append((sub_cves, key))
+        else:
+            if action == 'queue':
+                published = bool(subj.alerted_at or subj.digested_at)
+                store.queue_add(subj.id, ih, feed.name, _queue_payload(s, 'update' if published else 'new'))
+            done_hashes.append(ih)
+    if done_hashes:
+        store.mark_seen(feed.name, done_hashes)
+    if not alerts:
+        now = datetime.now().astimezone()
+        store.feed_state_update(feed.name, etag=etag, last_modified=last_modified,
+                                last_success=now.isoformat(), consecutive_failures=0)
+        M.FEED_LAST_SUCCESS.labels(feed.name).set(now.timestamp())
+        M.FEED_FAILURES.labels(feed.name).set(0)
+        return None
+    kind = 'escalade' if all(a == 'escalade' for _s, _sub, a in alerts) else 'alert'
+    top = [s for s, _sub, _a in alerts]
+    run_ctx['alert_subjects'][feed.name] = alert_keys
+    log.info('feed %s: %d alerte(s) (%s), %d en file', feed.name, len(alerts), kind, len(done_hashes))
+    report, md_path, tokens = await finalize_report(
+        feed, top, [], settings, store, client, models,
+        epss_map=epss_map, run_ctx=run_ctx, rules=rules, alert_kind=kind,
+    )
+    M.ALERTS.labels(kind).inc()
+    return report, md_path, tokens, [s.item for s in top], etag, last_modified
 
 
 async def process_feed(
@@ -154,6 +329,9 @@ async def process_feed(
         key = dedup_key(it, cves)
         run_ctx['corroboration'].setdefault(key, set()).add(feed.name)
         scored.append((key, s))
+    if settings.delivery_mode == 'split':
+        return await _route_split(feed, settings, store, client, models, scored, etag, last_modified,
+                                  kev_set=kev_set, epss_map=epss_map, run_ctx=run_ctx, rules=rules)
     # dédup cross-feeds dans ce run : seule la 1re occurrence est analysée
     # (les clés ne sont consommées qu'après la décision strict — voir plus bas)
     to_analyze = [s for key, s in scored if key not in run_ctx['seen']]
@@ -185,82 +363,9 @@ async def process_feed(
             run_ctx['seen'].add(key)
     log.info('feed %s: %d new, %d analysés, %d en digest', feed.name, len(items), len(top), len(digest))
 
-    # FR-E: mémoire — couverture précédente dans le prompt
-    prev_id = store.last_report_id(feed.name)
-    previous = store.previous_items(prev_id, feed.name, settings.memory_days)
-    memory = ''
-    if previous:
-        top_prev = ', '.join(sorted({p['cve'] or p['title'][:40] for p in previous})[:10])
-        memory = ('Contexte — couverture précédente de ce flux (contexte, jamais source ; ne pas répéter '
-                  f'sans re-vérifier) : {top_prev}')
-
-    top_items = [s.item for s in top]
-    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client, memory=memory)
-
-    deps = AnalystDeps(items=top_items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(top_items))
-    report, _verdicts, review_tokens = await review_and_fix(
-        draft, settings,
-        analyst_model=models['analyst'],
-        reviewer_models={k: v for k, v in models.items() if k != 'analyst'},
-        analyst_deps=deps,
-    )
-    tokens += review_tokens
-    M.LLM_TOKENS.labels(settings.analyst_model).inc(tokens)
-
-    # FR-A/B/E appliqués APRÈS la review (sinon une révision du LLM les écraserait)
-    if settings.enrichment_enabled:
-        kev = store.kev_all()
-        enrich_report(report, kev, epss_map)
-    # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
-    # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
-    # halluciné ne doit jamais survivre — whitelist vide/désactivée ⇒ sortie identique à l'octet près.
-    pattern_to_id = {r.pattern: r.id for r in rules}
-    matched_ids: set[int] = set()
-    for v in report.vulnerabilities:
-        tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules) if rules else []
-        v.watch_tags = tags
-        for t in tags:
-            M.WHITELIST_HITS.labels(t[:40]).inc()  # label borné (texte opérateur)
-            if pattern_to_id.get(t) is not None:
-                matched_ids.add(pattern_to_id[t])
-    report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
-    if matched_ids:
-        store.watchlist_bump(matched_ids)
-    for it in report.items:
-        cves = extract_cves(it.title, it.summary)
-        it.corroboration = len(run_ctx['corroboration'].get(_item_key(it.title, it.link, cves), {feed.name}))
-    report.digest = [
-        FeedItemSummary(title=s.item.title, link=s.item.link, published=s.item.published,
-                        summary=s.item.summary, score=s.score)
-        for s in digest
-    ]
-    report.changes = compute_changes(report, previous)
-    report.run_tokens = tokens
-
-    out_dir = settings.reports_dir / feed.name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().astimezone()
-    base = out_dir / f'{report.period}-{stamp:%H%M%S}'
-    md_path = base.with_suffix('.md')
-    json_path = base.with_suffix('.json')
-    md_path.write_text(render_markdown(report))
-    json_path.write_text(report.model_dump_json(indent=2))
-    if settings.stix_export:
-        write_stix(report, base.with_suffix('.stix.json'), kev=store.kev_all() if settings.enrichment_enabled else None)
-    report_id = store.save_report(feed.name, report.period, md_path, json_path, report.reviews)
-    store.save_report_items(
-        report_id,
-        [
-            {'kind': 'vuln',
-             'key': ('cve:' + extract_cves(v.identifier)[0].upper()) if extract_cves(v.identifier) else ('adv:' + v.identifier.upper()),
-             'title': v.identifier, 'severity': v.severity, 'exploited_in_wild': v.exploited_in_wild, 'score': 0.0}
-            for v in report.vulnerabilities
-        ]
-        + [
-            {'kind': 'item', 'key': it.link, 'title': it.title, 'severity': 'unknown',
-             'exploited_in_wild': False, 'score': it.score}
-            for it in report.items
-        ],
+    report, md_path, tokens = await finalize_report(
+        feed, top, digest, settings, store, client, models,
+        epss_map=epss_map, run_ctx=run_ctx, rules=rules,
     )
     return report, md_path, tokens, items, etag, last_modified
 
@@ -283,6 +388,7 @@ async def run_once(
     # (feed, items, etag, last_modified) en attente de livraison
     pending: list[tuple[str, list, str | None, str | None]] = []
     tokens = 0
+    alert_subjects: dict[str, list[tuple[list[str], str]]] = {}
     try:
         if store is None:
             store = Store(settings.db_path)
@@ -295,16 +401,8 @@ async def run_once(
         if settings.enrichment_enabled:
             await ensure_kev_fresh(client, settings, store)
             kev_set = set(store.kev_all().keys())
-        run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': []}
-        if settings.whitelist_enabled:
-            # seed GitOps : complète le store sans jamais supprimer les entrées bot (INSERT OR IGNORE)
-            for p in settings.whitelist_seed:
-                store.watchlist_add(p, source='values')
-            # règles compilées une fois par run (pas d'I/O dans la boucle de scoring)
-            wrules, wwarnings = compile_rules(store.watchlist_all(), max_entries=settings.whitelist_max_entries)
-            for w in wwarnings:
-                log.warning('watchlist: %s', w)
-            run_ctx['watchlist'] = wrules
+        run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': load_watch_rules(settings, store),
+                   'alerting': set(), 'alert_subjects': alert_subjects}
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
                 result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,
@@ -362,6 +460,9 @@ async def run_once(
             dead_letter = streak >= settings.discord_fail_mark_seen_after
             for feed_name, items, etag, lm in pending:
                 if delivery.get(feed_name, True) or not settings.discord_enabled or dead_letter:
+                    if delivery.get(feed_name, True) or not settings.discord_enabled:
+                        for a_cves, a_key in alert_subjects.get(feed_name, []):
+                            store.alert_mark(a_cves, a_key)  # alerte livrée : CVE et sujet publiés
                     store.mark_seen(feed_name, [item_hash(it) for it in items])
                     if delivery.get(feed_name, True) or not settings.discord_enabled:
                         # last_success reflète une LIVRAISON réussie (pas un dead-letter)

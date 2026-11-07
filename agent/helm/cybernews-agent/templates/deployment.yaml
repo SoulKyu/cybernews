@@ -72,6 +72,16 @@ spec:
               value: {{ .Values.metrics.port | quote }}
             - name: DISCORD_FORMAT
               value: {{ .Values.discordFormat | quote }}
+            - name: DELIVERY_MODE
+              value: {{ .Values.delivery.mode | quote }}
+            - name: DIGEST_HOUR
+              value: {{ .Values.delivery.digestHour | quote }}
+            - name: DIGEST_TZ
+              value: {{ .Values.delivery.digestTz | quote }}
+            - name: ESCALATION_EPSS_DELTA
+              value: {{ .Values.delivery.escalationEpssDelta | quote }}
+            - name: DIGEST_MAX_ITEMS
+              value: {{ .Values.delivery.digestMaxItems | quote }}
             {{- if .Values.bot.enabled }}
             # Bot Discord : gateway sortante uniquement (pas d'Ingress, pas de port).
             # optional: true → un Secret sans la clé ne bloque pas le démarrage (bot simplement inactif).
