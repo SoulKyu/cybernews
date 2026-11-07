@@ -198,6 +198,16 @@ Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,st
 - Limites connues : une escalade n'est déclenchée que par un **article** (une CVE ajoutée à la KEV sans aucun flux qui en parle n'est pas détectée) ; au-delà de `DIGEST_MAX_ITEMS` + 100 sujets, le surplus du digest attend le lendemain ; un article citant plus de 5 CVE (récapitulatif) forme son propre sujet ; les sujets sans CVE sont dédupliqués sur 7 jours.
 - Retour arrière : `DELIVERY_MODE=legacy` (les tables du schéma v6 restent, inertes).
 
+## Carte d'architecture par couches
+
+Pré-filtrage et priorité orientés platform engineer (`ARCHITECTURE_ENABLED=true`, graine `ARCHITECTURE_CONFIG`, ex. `architecture.yaml`).
+
+- **Carte** : couches (réseau et front, première couche applicative, plateforme Kubernetes, applicatif interne, données, VM, système et matériel) plus des couches transversales (identité, PKI et secrets, DNS et temps, CI/CD, bibliothèques communes). Chaque couche a une exposition (`internet`, `internal`, `restricted`) et des dépendances ; chaque composant a un nom et des alias.
+- **Pré-filtrage** : les composants s'ajoutent à la whitelist (tag 🎯, bonus de score, tête du digest). Hors carte : bas du digest. Une exploitation active est toujours alertée.
+- **Priorité** : exploitée = P2, CVSS ≥ 9 ou EPSS ≥ 0,5 = P3, sinon P4 ; −1 niveau si la couche est exposée à internet, −1 si elle est transversale ou si au moins 3 couches en dépendent. Délais : P1 24 h, P2 72 h, P3 14 j, P4 30 j (`sla:` dans le fichier).
+- **Modifiable par le bot** : `/arch list|show|test|export` (lecture) et `/arch add|edit|remove|layer` (salon admin et « Gérer le serveur », comme `/whitelist`). La graine ne remplace jamais une modification ; retirer un composant de la graine le désactive. `/arch export` renvoie la carte en YAML à versionner dans Git (elle vit sur le volume, sans sauvegarde Longhorn à ce jour).
+- Retour arrière : `ARCHITECTURE_ENABLED=false`.
+
 ## Notes
 
 - Tous les appels LLM passent par la Responses API de Mistral via `OpenAIResponsesModel` + `OpenAIProvider(base_url='https://api.mistral.ai/v1')` (le `MistralModel` bundlé utilise chat completions).

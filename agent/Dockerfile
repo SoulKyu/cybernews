@@ -18,6 +18,7 @@ COPY src ./src
 RUN uv sync --no-dev --no-sources
 
 COPY feeds.yaml /config/feeds.yaml
+COPY architecture.yaml /config/architecture.yaml
 
 RUN useradd -m -u 1000 cybernews \
     && mkdir -p /data /config /tmp \

@@ -72,6 +72,12 @@ spec:
               value: {{ .Values.metrics.port | quote }}
             - name: DISCORD_FORMAT
               value: {{ .Values.discordFormat | quote }}
+            {{- if .Values.architecture.enabled }}
+            - name: ARCHITECTURE_ENABLED
+              value: "true"
+            - name: ARCHITECTURE_CONFIG
+              value: /config/architecture.yaml
+            {{- end }}
             - name: DELIVERY_MODE
               value: {{ .Values.delivery.mode | quote }}
             - name: DIGEST_HOUR

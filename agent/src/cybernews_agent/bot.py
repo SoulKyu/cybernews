@@ -8,6 +8,7 @@ Choix : gateway (WSS) et non endpoint HTTP d'interactions → pas d'Ingress, pas
 pas de vérification Ed25519. Les commandes sont enregistrées sur UNE guilde (sync instantané).
 """
 
+import io
 import logging
 import re
 import time
@@ -17,18 +18,20 @@ from datetime import datetime, timedelta
 import discord
 from discord import app_commands
 
+from .architecture import EXPOSURES, Architecture
 from .config import Settings, load_feeds
 from . import qa as qa_mod
 from .discord import CONTENT_MAX, _truncate
 from .models import mistral_responses
 from .report import md_escape
 from .store import Store
-from .watchlist import MIN_LEN, compile_rules, normalize
+from .watchlist import MIN_LEN, compile_rules, match_text, normalize
 
 log = logging.getLogger('cybernews.bot')
 
 # exigent canal admin + MANAGE_GUILD (vérifiés ici : Discord ne sait pas restreindre une sous-commande)
-MUTATING = frozenset({'feed pause', 'feed resume', 'whitelist add', 'whitelist remove'})
+MUTATING = frozenset({'feed pause', 'feed resume', 'whitelist add', 'whitelist remove',
+                      'arch add', 'arch edit', 'arch remove', 'arch layer'})
 MAX_PATTERN_LEN = 100
 MAX_ALIASES = 10
 PUBLIC_HELP = 'Afficher la réponse à tout le salon (défaut : visible par toi seul)'
@@ -53,6 +56,7 @@ class CmdContext:
 class CmdReply:
     content: str
     status: str = 'ok'  # ok | denied | rate_limited | duplicate | bad_request | error | unknown
+    file: tuple[str, bytes] | None = None  # (nom, contenu) : pièce jointe (export de la carte)
 
 
 class RateLimiter:
@@ -183,6 +187,8 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             )
         case 'whitelist remove':
             return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
+    if ctx.command.startswith('arch '):
+        return _arch_dispatch(ctx, store, settings)
     return CmdReply('Commande inconnue.', status='unknown')
 
 
@@ -386,6 +392,249 @@ def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdRepl
     return CmdReply('\n'.join(lines))
 
 
+
+# --- carte d'architecture (/arch) ----------------------------------------------------------------------------
+
+_LAYER_ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,39}$')
+_TRUE = frozenset({'true', 'oui', 'yes', '1', 'on'})
+_FALSE = frozenset({'false', 'non', 'no', '0', 'off'})
+
+
+def _split_aliases(raw: str) -> list[str]:
+    return [a.strip() for a in raw.split(',') if a.strip()]
+
+
+def _arch_disabled() -> CmdReply:
+    return CmdReply("Carte d'architecture désactivée (`ARCHITECTURE_ENABLED=false`).", status='bad_request')
+
+
+def _arch_current(store: Store, settings: Settings) -> Architecture | None:
+    from .pipeline import load_architecture
+
+    return load_architecture(settings, store)
+
+
+def _resolve_layer(store: Store, text: str) -> str | None:
+    """Identifiant de couche depuis son id ou son libellé (casse et ponctuation ignorées)."""
+    want = normalize(text)
+    for layer in store.arch_layers():
+        if text.strip().lower() == layer['id'] or normalize(layer['id']) == want or normalize(layer['label']) == want:
+            return layer['id']
+    return None
+
+
+def _layer_ids(store: Store) -> str:
+    return ', '.join(f'`{layer["id"]}`' for layer in store.arch_layers())
+
+
+def _check_names(name: str, aliases: list[str]) -> tuple[list[str], str | None]:
+    """(avertissements, erreur) — mêmes règles que la whitelist : 3 caractères min, pas d'identifiant CVE."""
+    if not name or len(name) > MAX_PATTERN_LEN or any(len(a) > MAX_PATTERN_LEN for a in aliases):
+        return [], f'Nom requis, {MAX_PATTERN_LEN} caractères max.'
+    if len(aliases) > MAX_ALIASES:
+        return [], f'{MAX_ALIASES} alias max.'
+    rules, warnings = compile_rules([{'pattern': name, 'kind': 'term', 'aliases': aliases}], max_entries=1)
+    if not rules:
+        return [], 'Refusé : ' + md_escape('; '.join(warnings) or 'nom inutilisable')
+    return warnings, None
+
+
+def _arch_dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
+    if not settings.architecture_enabled:
+        return _arch_disabled()
+    if _arch_current(store, settings) is None:  # charge aussi la graine : les écritures ont besoin des couches
+        return CmdReply("Carte vide : aucune couche (`ARCHITECTURE_CONFIG` absent ?).", status='bad_request')
+    o = ctx.options
+    match ctx.command:
+        case 'arch list':
+            return _arch_list(store, settings, o.get('layer', ''))
+        case 'arch show':
+            return _arch_show(store, settings, o.get('component', ''))
+        case 'arch test':
+            return _arch_test(store, settings, o.get('text', ''))
+        case 'arch export':
+            return _arch_export(store, settings)
+        case 'arch add':
+            return _arch_add(store, settings, o.get('layer', ''), o.get('name', '').strip(),
+                             _split_aliases(o.get('aliases', '')), ctx.user_id)
+        case 'arch edit':
+            return _arch_edit(store, o)
+        case 'arch remove':
+            return _arch_remove(store, o.get('component', ''))
+        case 'arch layer':
+            return _arch_layer(store, o.get('layer', '').strip(), o.get('action', ''), o.get('value', '').strip())
+    return CmdReply('Commande inconnue.', status='unknown')
+
+
+def _arch_list(store: Store, settings: Settings, layer: str) -> CmdReply:
+    arch = _arch_current(store, settings)
+    if arch is None:
+        return CmdReply("Carte vide : aucune couche (`ARCHITECTURE_CONFIG` absent ?).", status='bad_request')
+    if layer.strip():
+        lid = _resolve_layer(store, layer)
+        if lid is None:
+            return CmdReply(f'Couche inconnue. Couches : {_layer_ids(store)}.', status='bad_request')
+        lay = arch.layers[lid]
+        comps = [c.name for c in arch.components if c.layer == lid]
+        deps = ', '.join(f'`{d}`' for d in lay.depends_on) or 'aucune'
+        head = (f'**{md_escape(lay.label)}** (`{lid}`) · {lay.exposure}{" · transversale" if lay.transversal else ""}'
+                f' · dépend de : {deps} · {lay.dependents} couche(s) en dépendent')
+        body = ', '.join(md_escape(c) for c in comps) or '_aucun composant_'
+        return CmdReply(f'{head}\n{body}')
+    lines = [f"**Carte d'architecture** — {len(arch.components)} composants, {len(arch.layers)} couches"]
+    for lay in arch.layers.values():
+        n = sum(1 for c in arch.components if c.layer == lay.id)
+        flags = lay.exposure + (' · transversale' if lay.transversal else '')
+        lines.append(f'· **{md_escape(lay.label)}** (`{lay.id}`) · {flags} · rayon {lay.dependents} · {n} composant(s)')
+    lines.append('Détail : `/arch list <couche>`')
+    return CmdReply('\n'.join(lines))
+
+
+def _find_component(arch: Architecture, name: str):
+    want = normalize(name)
+    for c in arch.components:
+        if normalize(c.name) == want or want in {normalize(a) for a in c.aliases}:
+            return c
+    return None
+
+
+def _scenario_lines(arch: Architecture, layer) -> list[str]:
+    return [f'· {label} → **{a.priority}** sous {md_escape(a.fix_within)} ({md_escape(a.reason)})'
+            for label, a in arch.scenarios(layer).items()]
+
+
+def _arch_show(store: Store, settings: Settings, name: str) -> CmdReply:
+    arch = _arch_current(store, settings)
+    comp = _find_component(arch, name) if arch is not None else None
+    if comp is None:
+        return CmdReply(f'`{md_escape(name.strip()[:MAX_PATTERN_LEN])}` introuvable dans la carte.', status='bad_request')
+    layer = arch.layers[comp.layer]
+    aliases = ', '.join(md_escape(a) for a in comp.aliases) or 'aucun'
+    origin = 'graine' if comp.source == 'seed' else 'ajout du bot'
+    lines = [f'**{md_escape(comp.name)}** · {md_escape(layer.label)} (`{layer.id}`, {layer.exposure}) · {origin}',
+             f'Alias : {aliases}', 'Priorité selon la gravité :']
+    return CmdReply('\n'.join(lines + _scenario_lines(arch, layer)))
+
+
+def _arch_test(store: Store, settings: Settings, text: str) -> CmdReply:
+    text = text.strip()[:500]
+    arch = _arch_current(store, settings)
+    if arch is None:
+        return CmdReply('Carte vide.', status='bad_request')
+    tags = match_text(text, arch.rules)
+    layer = arch.dominant_layer(arch.components_for(tags))
+    if layer is None:
+        return CmdReply('Aucun composant de la carte ne correspond : hors carte (bas du digest ; alerte immédiate '
+                        'seulement si exploitation active).')
+    head = f'🎯 {", ".join(md_escape(t) for t in tags)} · couche **{md_escape(layer.label)}** ({layer.exposure})'
+    return CmdReply('\n'.join([head, *_scenario_lines(arch, layer)]))
+
+
+def _arch_export(store: Store, settings: Settings) -> CmdReply:
+    arch = _arch_current(store, settings)
+    if arch is None:
+        return CmdReply('Carte vide.', status='bad_request')
+    return CmdReply(f'Carte courante ({len(arch.components)} composants) : à versionner dans Git.',
+                    file=('architecture.yaml', arch.to_yaml().encode()))
+
+
+def _arch_add(store: Store, settings: Settings, layer: str, name: str, aliases: list[str], user_id: str) -> CmdReply:
+    lid = _resolve_layer(store, layer)
+    if lid is None:
+        return CmdReply(f'Couche inconnue. Couches : {_layer_ids(store)}.', status='bad_request')
+    warnings, error = _check_names(name, aliases)
+    if error:
+        return CmdReply(error, status='bad_request')
+    if len(store.arch_components(include_disabled=True)) >= settings.architecture_max_components:
+        return CmdReply(f'Carte pleine ({settings.architecture_max_components} composants max).', status='bad_request')
+    kept = [a for a in aliases if len(normalize(a)) >= MIN_LEN]
+    match store.arch_component_add(name, lid, kept, f'discord:{user_id}'):
+        case 'exists':
+            return CmdReply(f'`{md_escape(name)}` est déjà dans la carte.', status='bad_request')
+        case 'no_layer':
+            return CmdReply('Couche inconnue.', status='bad_request')
+        case 'revived':
+            head = f'♻️ réactivé : `{md_escape(name)}` → `{lid}`'
+        case _:
+            head = f'🧩 ajouté : `{md_escape(name)}` → `{lid}`'
+    return CmdReply('\n'.join([head, *(f'⚠️ {md_escape(w)}' for w in warnings)]))
+
+
+def _arch_edit(store: Store, o: dict) -> CmdReply:
+    name = o.get('component', '').strip()
+    new_name = o.get('new_name', '').strip()
+    layer = o.get('layer', '').strip()
+    add_aliases, remove_aliases = _split_aliases(o.get('add_aliases', '')), _split_aliases(o.get('remove_aliases', ''))
+    if not (new_name or layer or add_aliases or remove_aliases):
+        return CmdReply('Rien à modifier : précise `new_name`, `layer`, `add_aliases` ou `remove_aliases`.',
+                        status='bad_request')
+    lid = None
+    if layer:
+        lid = _resolve_layer(store, layer)
+        if lid is None:
+            return CmdReply(f'Couche inconnue. Couches : {_layer_ids(store)}.', status='bad_request')
+    warnings, error = _check_names(new_name or name, add_aliases)
+    if error:
+        return CmdReply(error, status='bad_request')
+    add_aliases = [a for a in add_aliases if len(normalize(a)) >= MIN_LEN]
+    match store.arch_component_edit(name, new_name=new_name or None, layer=lid,
+                                    add_aliases=add_aliases, remove_aliases=remove_aliases):
+        case 'missing':
+            return CmdReply(f'`{md_escape(name[:MAX_PATTERN_LEN])}` introuvable dans la carte.', status='bad_request')
+        case 'exists':
+            return CmdReply(f'`{md_escape(new_name)}` existe déjà dans la carte.', status='bad_request')
+        case 'no_layer':
+            return CmdReply('Couche inconnue.', status='bad_request')
+    return CmdReply('\n'.join([f'✏️ modifié : `{md_escape(new_name or name)}`', *(f'⚠️ {md_escape(w)}' for w in warnings)]))
+
+
+def _arch_remove(store: Store, name: str) -> CmdReply:
+    shown = md_escape(name.strip()[:MAX_PATTERN_LEN])
+    match store.arch_component_remove(name):
+        case 'deleted':
+            return CmdReply(f'🗑️ supprimé : `{shown}`')
+        case 'disabled':
+            return CmdReply(f'🗑️ désactivé : `{shown}` (composant de la graine : il ne reviendra pas au redémarrage, '
+                            '`/arch add` le réactive).')
+    return CmdReply(f'`{shown}` introuvable dans la carte.', status='bad_request')
+
+
+def _arch_layer(store: Store, layer: str, action: str, value: str) -> CmdReply:
+    if action == 'create':
+        if not _LAYER_ID_RE.match(layer) or not value:
+            return CmdReply('Création : `layer` = identifiant (a-z, 0-9, tirets), `value` = libellé.', status='bad_request')
+        if store.arch_layer_add(layer, value[:MAX_PATTERN_LEN], 'internal') == 'exists':
+            return CmdReply(f'La couche `{layer}` existe déjà.', status='bad_request')
+        return CmdReply(f'🆕 couche créée : `{layer}` ({md_escape(value[:MAX_PATTERN_LEN])}, internal). '
+                        'Règle son exposition avec `exposure`.')
+    lid = _resolve_layer(store, layer)
+    if lid is None:
+        return CmdReply(f'Couche inconnue. Couches : {_layer_ids(store)}.', status='bad_request')
+    match action:
+        case 'exposure':
+            if value not in EXPOSURES:
+                return CmdReply(f'Exposition attendue : {", ".join(f"`{e}`" for e in EXPOSURES)}.', status='bad_request')
+            store.arch_layer_set(lid, exposure=value)
+            return CmdReply(f'✏️ `{lid}` : exposition {value}')
+        case 'transversal':
+            flag = value.lower() in _TRUE
+            if not flag and value.lower() not in _FALSE:
+                return CmdReply('Valeur attendue : `true` ou `false`.', status='bad_request')
+            store.arch_layer_set(lid, transversal=flag)
+            return CmdReply(f'✏️ `{lid}` : transversale = {"oui" if flag else "non"}')
+        case 'depends_on' | 'not_depends_on':
+            target = _resolve_layer(store, value)
+            if target is None:
+                return CmdReply(f'Couche cible inconnue. Couches : {_layer_ids(store)}.', status='bad_request')
+            result = store.arch_dep_set(lid, target, action == 'depends_on')
+            if result == 'cycle':
+                return CmdReply(f'Refusé : `{lid}` → `{target}` créerait une dépendance circulaire.', status='bad_request')
+            verb = 'dépend de' if action == 'depends_on' else 'ne dépend plus de'
+            return CmdReply(f'✏️ `{lid}` {verb} `{target}`')
+    return CmdReply('Action attendue : `exposure`, `transversal`, `depends_on`, `not_depends_on` ou `create`.',
+                    status='bad_request')
+
+
 # --- client discord.py -----------------------------------------------------
 
 
@@ -532,6 +781,61 @@ def _register(tree: app_commands.CommandTree) -> None:
 
     tree.add_command(whitelist)
 
+    arch = app_commands.Group(name='arch', description="Carte d'architecture par couches (périmètre et priorités)")
+
+    @arch.command(name='list', description='Couches et composants de la carte')
+    @app_commands.describe(layer='Couche à détailler (id ou libellé) ; vide = résumé', public=PUBLIC_HELP)
+    async def arch_list(interaction: discord.Interaction, layer: str = '', public: bool = False) -> None:
+        await _serve(interaction, 'arch list', {'layer': layer}, public=public)
+
+    @arch.command(name='show', description="Détail d'un composant et priorité selon la gravité")
+    @app_commands.describe(component='Composant (nom ou alias)', public=PUBLIC_HELP)
+    async def arch_show(interaction: discord.Interaction, component: app_commands.Range[str, 1, MAX_PATTERN_LEN],
+                        public: bool = False) -> None:
+        await _serve(interaction, 'arch show', {'component': component}, public=public)
+
+    @arch.command(name='test', description='Que donnerait ce titre ou cette CVE avec la carte ?')
+    @app_commands.describe(text='Titre ou texte à tester', public=PUBLIC_HELP)
+    async def arch_test(interaction: discord.Interaction, text: app_commands.Range[str, 1, 500],
+                        public: bool = False) -> None:
+        await _serve(interaction, 'arch test', {'text': text}, public=public)
+
+    @arch.command(name='export', description='Exporte la carte courante en YAML (à versionner dans Git)')
+    async def arch_export(interaction: discord.Interaction) -> None:
+        await _serve(interaction, 'arch export')
+
+    @arch.command(name='add', description='Ajoute un composant (salon admin, Gérer le serveur)')
+    @app_commands.describe(layer='Couche (id ou libellé)', name='Nom du composant', aliases='Alias séparés par des virgules')
+    async def arch_add(interaction: discord.Interaction, layer: str, name: app_commands.Range[str, 1, MAX_PATTERN_LEN],
+                       aliases: app_commands.Range[str, 0, 400] = '') -> None:
+        await _serve(interaction, 'arch add', {'layer': layer, 'name': name, 'aliases': aliases})
+
+    @arch.command(name='edit', description='Renomme, déplace ou ajuste les alias (salon admin, Gérer le serveur)')
+    @app_commands.describe(component='Composant à modifier', new_name='Nouveau nom', layer='Nouvelle couche',
+                           add_aliases='Alias à ajouter (virgules)', remove_aliases='Alias à retirer (virgules)')
+    async def arch_edit(interaction: discord.Interaction, component: app_commands.Range[str, 1, MAX_PATTERN_LEN],
+                        new_name: app_commands.Range[str, 0, MAX_PATTERN_LEN] = '', layer: str = '',
+                        add_aliases: app_commands.Range[str, 0, 400] = '',
+                        remove_aliases: app_commands.Range[str, 0, 400] = '') -> None:
+        await _serve(interaction, 'arch edit', {'component': component, 'new_name': new_name, 'layer': layer,
+                                                'add_aliases': add_aliases, 'remove_aliases': remove_aliases})
+
+    @arch.command(name='remove', description='Supprime ou désactive un composant (salon admin, Gérer le serveur)')
+    @app_commands.describe(component='Composant à retirer')
+    async def arch_remove(interaction: discord.Interaction, component: app_commands.Range[str, 1, MAX_PATTERN_LEN]) -> None:
+        await _serve(interaction, 'arch remove', {'component': component})
+
+    @arch.command(name='layer', description='Modifie une couche : exposition, dépendances, création (salon admin)')
+    @app_commands.describe(layer='Couche (id ou libellé ; nouvel id pour create)', action='Action',
+                           value='Valeur : exposition, true/false, couche cible ou libellé (create)')
+    @app_commands.choices(action=[app_commands.Choice(name=a, value=a) for a in
+                                  ('exposure', 'transversal', 'depends_on', 'not_depends_on', 'create')])
+    async def arch_layer(interaction: discord.Interaction, layer: str, action: str,
+                         value: app_commands.Range[str, 1, MAX_PATTERN_LEN]) -> None:
+        await _serve(interaction, 'arch layer', {'layer': layer, 'action': action, 'value': value})
+
+    tree.add_command(arch)
+
 
 def context_from_interaction(interaction: discord.Interaction, command: str, options: dict) -> CmdContext:
     user = interaction.user
@@ -566,9 +870,10 @@ async def _serve(
     if not reply.content:  # DM / autre guilde : silence total (un followup vide serait un 400)
         return
     try:
+        extra = {'file': discord.File(io.BytesIO(reply.file[1]), filename=reply.file[0])} if reply.file else {}
         await interaction.followup.send(
             _truncate(reply.content, CONTENT_MAX),  # 2000 unités : au-delà Discord renvoie 50035
-            ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(),
+            ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(), **extra,
         )
     except discord.HTTPException:  # la commande a déjà pris effet : on ne la rejoue pas
         log.exception('followup %s échoué', command)

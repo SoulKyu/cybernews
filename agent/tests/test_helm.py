@@ -195,3 +195,36 @@ def test_delivery_env_rendered_if_helm_available():
     dep = next(d for d in yaml.safe_load_all(out) if d and d['kind'] == 'Deployment')
     env = {e['name']: e.get('value') for e in dep['spec']['template']['spec']['containers'][0]['env']}
     assert env['DELIVERY_MODE'] == 'split' and env['DIGEST_HOUR'] == '8' and env['DIGEST_TZ'] == 'Europe/Paris'
+
+
+def test_architecture_disabled_by_default_and_seed_copy_in_sync():
+    values = yaml.safe_load((CHART / 'values.yaml').read_text())
+    assert values['architecture']['enabled'] is False
+    root = Path(__file__).parents[1]
+    assert (CHART / 'files' / 'architecture.yaml').read_text() == (root / 'architecture.yaml').read_text()
+    assert 'architecture.yaml' in (root / 'Dockerfile').read_text()
+
+
+def test_architecture_rendered_if_helm_available():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+
+    def render(*args):
+        out = subprocess.run(['helm', 'template', str(CHART), *args], capture_output=True, text=True, check=True).stdout
+        return [d for d in yaml.safe_load_all(out) if d]
+
+    on = render('--set', 'architecture.enabled=true')
+    dep = next(d for d in on if d['kind'] == 'Deployment')
+    env = {e['name']: e.get('value') for e in dep['spec']['template']['spec']['containers'][0]['env']}
+    assert env['ARCHITECTURE_ENABLED'] == 'true' and env['ARCHITECTURE_CONFIG'] == '/config/architecture.yaml'
+    cm = next(d for d in on if d['kind'] == 'ConfigMap')
+    assert 'layers' in yaml.safe_load(cm['data']['architecture.yaml'])
+    off = render()
+    off_env = {e['name'] for e in next(d for d in off if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
+    assert 'ARCHITECTURE_ENABLED' not in off_env
+    assert 'architecture.yaml' not in next(d for d in off if d['kind'] == 'ConfigMap')['data']
