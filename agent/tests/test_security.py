@@ -178,6 +178,8 @@ def test_qa_locks_do_not_accumulate():
     '<style' * 60_000,
     '<script></script>' * 30_000,           # beaucoup de blocs fermés
     ('<script>x</script>' + 'a' * 10) * 20_000,
+    '<' * 400_000,                          # aucun '>' : la regex de balises reculait à chaque '<'
+    '<a' * 200_000,
 ])
 def test_strip_html_is_linear_for_every_shape(payload):
     t0 = time.perf_counter()
@@ -255,3 +257,28 @@ async def test_malformed_feed_links_never_raise():
         assert (await fetch_article_text(bad, Settings(mistral_api_key='k'), client, frozenset({'a]b.example'}))).startswith('refused')
     assert allowed_hosts_for([FeedItem(title='t', link=bad, guid='g', published='', summary='')]) == frozenset()
     assert _short_url_label(bad) == ''
+
+
+@pytest.mark.parametrize('url', ['http://../x', 'http://' + 'a' * 70 + '.example/x', 'http://example.com:abc/x',
+                                 'http://example.com:99999/x'])
+async def test_more_malformed_links_never_raise(url):
+    host = F.url_host(url) or 'example.com'
+    async with httpx.AsyncClient() as client:
+        out = await fetch_article_text(url, Settings(mistral_api_key='k'), client, frozenset({host}))
+    assert out.startswith(('refused', 'fetch error'))
+
+
+@respx.mock
+async def test_redirect_hop_falls_back_to_the_next_validated_address(monkeypatch):
+    async def getaddrinfo(self, host, *_a, **_kw):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2606:2800::1', 0, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, '', (PUBLIC, 0))]
+
+    monkeypatch.setattr('asyncio.base_events.BaseEventLoop.getaddrinfo', getaddrinfo)
+    respx.get('https://feeds.example/rss').mock(
+        return_value=httpx.Response(302, headers={'location': 'https://cdn.example/rss.xml'}))
+    respx.get('https://[2606:2800::1]/rss.xml').mock(side_effect=httpx.ConnectError('no route'))
+    respx.get(f'https://{PUBLIC}/rss.xml').mock(return_value=httpx.Response(200, content=b'<rss/>'))
+    async with httpx.AsyncClient() as client:
+        body, _e, _l = await F.fetch_feed('https://feeds.example/rss', client=client, timeout_s=5, max_bytes=100)
+    assert body == b'<rss/>'

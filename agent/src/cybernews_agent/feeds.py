@@ -61,7 +61,7 @@ async def public_addresses(host: str) -> list[str]:
         return [] if ip_unsafe(ip) else [str(ip)]
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, None)
-    except OSError:
+    except (OSError, UnicodeError):  # UnicodeError : label vide ou > 63 caractères (« http://../ »)
         return []
     addrs = list(dict.fromkeys(info[4][0] for info in infos))
     return [] if not addrs or any(ip_unsafe(ipaddress.ip_address(a)) for a in addrs) else addrs
@@ -82,13 +82,10 @@ async def stream_public(
     L'URL de départ est de la config opérateur ; chaque redirection (contrôlée par le serveur distant) doit être
     https si l'origine l'était, résoudre en adresses publiques, et la connexion se fait sur l'adresse validée.
     """
-    target, address, headers = httpx.URL(url), None, dict(headers or {})
+    target, addresses, headers = httpx.URL(url), [], dict(headers or {})
     for _ in range(MAX_REDIRECTS + 1):
-        request = {'url': target, 'headers': headers, 'params': params}
-        if address:
-            pin = pinned(target, address)
-            request = {'url': pin['url'], 'headers': {**headers, 'Host': pin['host']}, 'extensions': pin['extensions']}
-        async with client.stream('GET', follow_redirects=False, **request, **kwargs) as resp:
+        resp = await _send(client, target, addresses, headers, params, kwargs)
+        try:
             if resp.status_code not in _REDIRECT_CODES or 'location' not in resp.headers:
                 yield resp
                 return
@@ -100,8 +97,28 @@ async def stream_public(
                 raise httpx.HTTPError(f'redirect refused: {nxt.host} is not a public address')
             if nxt.host != target.host:
                 headers = {k: v for k, v in headers.items() if k.lower() not in _VALIDATORS}
-            target, address, params = nxt, addresses[0], None  # params : déjà dans l'URL d'origine, pas ailleurs
+            target, params = nxt, None  # params : déjà dans l'URL d'origine, pas ailleurs
+        finally:
+            await resp.aclose()
     raise httpx.TooManyRedirects(f'more than {MAX_REDIRECTS} redirects', request=resp.request)
+
+
+async def _send(client: httpx.AsyncClient, target: httpx.URL, addresses: list[str], headers: dict,
+                params: dict | None, kwargs: dict) -> httpx.Response:
+    """1er saut : URL opérateur telle quelle. Sauts suivants : chaque adresse validée, la suivante si injoignable."""
+    if not addresses:
+        request = client.build_request('GET', target, headers=headers, params=params, **kwargs)
+        return await client.send(request, stream=True, follow_redirects=False)
+    error: Exception | None = None
+    for address in addresses:
+        pin = pinned(target, address)
+        request = client.build_request('GET', pin['url'], headers={**headers, 'Host': pin['host']},
+                                       extensions=pin['extensions'], **kwargs)
+        try:
+            return await client.send(request, stream=True, follow_redirects=False)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            error = e
+    raise error
 
 
 def item_hash(item: FeedItem) -> str:

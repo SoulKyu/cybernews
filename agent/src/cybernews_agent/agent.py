@@ -50,7 +50,7 @@ def _strip_html(text: str) -> str:
             break
         pos = close + 1
     kept.append(text[pos:])
-    text = re.sub(r'<[^>]*>', ' ', ' '.join(kept))
+    text = re.sub(r'<[^<>]*>', ' ', ' '.join(kept))  # [^<>] : une balise jamais fermée ne fait pas tout rescanner
     return re.sub(r'\s+', ' ', text).strip()
 
 
@@ -82,9 +82,13 @@ async def fetch_article_text(
     addresses = await resolve_allowed(url, allowed_hosts)
     if not addresses:
         return 'refused: url not in the feed items allowlist or resolves to a private address'
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL:
+        return 'refused: malformed url'
     error: Exception | None = None
     for address in addresses:  # toutes validées : on essaie la suivante si l'une est injoignable (IPv6 sans route…)
-        pin = pinned(httpx.URL(url), address)
+        pin = pinned(target, address)
         try:
             # pas de redirection : elle pourrait quitter l'hôte autorisé
             async with client.stream(
@@ -106,7 +110,9 @@ async def fetch_article_text(
             error = e
         except httpx.HTTPError as e:
             return f'fetch error: {e}'
-    return f'fetch error: {error}'
+        except Exception as e:  # lien de flux malformé (port hors plage…) : l'outil ne doit jamais lever
+            return f'fetch error: {type(e).__name__}'
+    return f'fetch error: {type(error).__name__} on every address'
 
 
 def format_items(items: list[FeedItem]) -> str:
