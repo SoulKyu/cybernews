@@ -103,8 +103,21 @@ async def maybe_run_digest(settings: Settings, *, now: datetime | None = None,
             store.set_meta('digest_retry_after', (now + DIGEST_RETRY_AFTER).isoformat())
             raise
         if result is False:
-            store.set_meta('digest_retry_after', (now + DIGEST_RETRY_AFTER).isoformat())
+            streak = int(store.get_meta('digest_fail_streak') or 0) + 1
+            if streak >= settings.discord_fail_mark_seen_after:
+                # dead-letter : un message refusé en boucle ne doit pas reposter chaque heure les autres en double
+                log.error('digest: %d échecs de livraison consécutifs, file abandonnée', streak)
+                rows = store.queue_all()
+                store.subject_mark_digested({r['subject_id'] for r in rows})
+                store.queue_clear([r['id'] for r in rows])
+                store.set_meta('digest_fail_streak', '0')
+                store.set_meta('digest_retry_after', '')
+                store.set_meta('last_digest_date', now.date().isoformat())
+            else:
+                store.set_meta('digest_fail_streak', str(streak))
+                store.set_meta('digest_retry_after', (now + DIGEST_RETRY_AFTER).isoformat())
         else:  # None (file vide) ou True : la journée est faite
+            store.set_meta('digest_fail_streak', '0')
             store.set_meta('digest_retry_after', '')
             store.set_meta('last_digest_date', now.date().isoformat())
         return result

@@ -184,3 +184,29 @@ async def test_digest_line_cap_keeps_the_surplus_queued(tmp_path, monkeypatch):
         assert await run_digest(settings, st, client, fake_models()) is True
     assert len({r['subject_id'] for r in st.queue_all()}) == 25                  # 15 publiés, 25 pour demain
     st.close()
+
+
+async def test_digest_dead_letter_after_repeated_failures(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from cybernews_agent import digest
+    from cybernews_agent.discord import DeliveryResult
+
+    calls = []
+
+    async def failing(*_a, **_k):
+        calls.append(1)
+        return [DeliveryResult(False)]
+
+    monkeypatch.setattr(digest, 'notify_reports', failing)
+    settings = (await seed_queue(tmp_path, [MINOR])).model_copy(
+        update={'discord_webhook_url': 'https://discord.test/api/webhooks/1/x'})
+    now = datetime(2026, 11, 7, 9, 0, tzinfo=PARIS)
+    for hours in (0, 2, 4):  # 3 tentatives espacées de plus que la pause
+        assert await maybe_run_digest(settings, now=now + timedelta(hours=hours), models=fake_models()) is False
+    st = Store(settings.db_path)
+    assert st.queue_all() == []                                                  # file abandonnée, plus de repost
+    assert st.get_meta('last_digest_date') == '2026-11-07'
+    st.close()
+    assert await maybe_run_digest(settings, now=now + timedelta(hours=6), models=fake_models()) is None
+    assert len(calls) == 3
