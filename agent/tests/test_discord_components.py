@@ -1,0 +1,215 @@
+"""Format Discord « components » (Components V2), maquettes validées le 2026-11-08 :
+alertes = une fiche par CVE (maquette 2), digest = tableau de bord silencieux (maquette 3)."""
+
+import json
+from datetime import UTC, datetime
+
+import httpx
+import respx
+
+from cybernews_agent.discord_components import (
+    MAX_COMPONENTS,
+    TEXT_BUDGET,
+    build_component_messages,
+)
+from cybernews_agent.report import Change, FeedItemSummary, Vulnerability as V
+from test_discord import make_pwn_watch_report, make_report
+
+TS = int(datetime(2026, 11, 5, 12, tzinfo=UTC).timestamp())
+V2, SILENT = 1 << 15, 1 << 12
+NVD = 'https://nvd.nist.gov/vuln/detail/'
+
+
+def count(components: list[dict]) -> int:
+    n = 0
+    for c in components:
+        n += 1 + count(c.get('components', []))
+        if 'accessory' in c:
+            n += 1
+    return n
+
+
+def texts(components: list[dict]) -> list[str]:
+    out = []
+    for c in components:
+        if c['type'] == 10:
+            out.append(c['content'])
+        out += texts(c.get('components', []))
+    return out
+
+
+def text_size(payload: dict) -> int:
+    return sum(len(t.encode('utf-16-le')) // 2 for t in texts(payload['components']))
+
+
+def assert_within_limits(payloads: list[dict]) -> None:
+    for p in payloads:
+        assert p['flags'] & V2 and 'content' not in p and 'embeds' not in p
+        assert count(p['components']) <= MAX_COMPONENTS
+        assert text_size(p) <= TEXT_BUDGET
+
+
+def card(accent: int, title: str, meta: str) -> dict:
+    return {'type': 17, 'accent_color': accent, 'components': [
+        {'type': 10, 'content': title}, {'type': 10, 'content': meta}]}
+
+
+# ---------- alertes : une fiche par CVE (maquette 2) ----------
+
+
+def test_alert_matches_the_approved_mockup():
+    red, orange = 0xE5484D, 0xF76B15
+    lxd, bf = 'LXD \\(module Go\\)', 'Babelfish for PostgreSQL'
+    expected = [{'flags': V2, 'components': [
+        {'type': 10, 'content': f'## 🛡️ Veille CTI — pwn-watch · 4 CVE\n-# <t:{TS}:f> · 📊 4 nouvelles · aucune exploitée'},
+        card(red, f"### 🔴 🆕 CVE-2026-48752\n**{lxd}** — Une image malveillante peut s'échapper vers l'hôte via un lien symbolique.",
+             f'-# Critique · CVSS 9.9 · EPSS 1% · correctif : non communiqué · [NVD]({NVD}CVE-2026-48752)'),
+        card(red, f"### 🔴 🆕 CVE-2026-48750\n**{lxd}** — Évasion vers l'hôte via une image au contenu piégé.",
+             f'-# Critique · CVSS 9.9 · EPSS 1% · correctif : non communiqué · [NVD]({NVD}CVE-2026-48750)'),
+        card(orange, f'### 🟠 🆕 CVE-2026-119923\n**{bf}** — Corruption mémoire lors du traitement de certaines requêtes.',
+             f'-# Élevée · CVSS — · EPSS — · correctif : non communiqué · [NVD]({NVD}CVE-2026-119923)'),
+        card(orange, f'### 🟠 🆕 CVE-2026-119924\n**{bf}** — Même famille de faille que CVE-2026-119923.',
+             f'-# Élevée · CVSS — · EPSS — · correctif : non communiqué · [NVD]({NVD}CVE-2026-119924)'),
+        {'type': 1, 'components': [{'type': 2, 'style': 5, 'label': 'Source · pwn.watch',
+                                    'url': 'https://pwn.watch/i/lxd-malicious-image-host-escape'}]},
+    ]}]
+    assert build_component_messages(make_pwn_watch_report()) == expected
+
+
+def test_alert_flags_exploitation_perimeter_and_priority():
+    r = make_pwn_watch_report()
+    r.alert_kind = 'alert'
+    r.vulnerabilities[2].exploited_in_wild = True
+    r.vulnerabilities[3].kev_listed = True
+    r.vulnerabilities[3].watch_tags = ['Babelfish']
+    r.vulnerabilities[3].patch = '4.5.1 ou supérieur'
+    r.vulnerabilities[3].priority, r.vulnerabilities[3].fix_within, r.vulnerabilities[3].layer = 'P1', '24 h', 'données'
+    (payload,) = build_component_messages(r)
+    header, first, second = payload['components'][:3]
+    assert header['content'].startswith('## 🚨 ALERTE CTI — pwn-watch · 4 CVE')
+    assert '🔥 1 exploitée · KEV 1' in header['content'] and '🎯 1 dans votre périmètre' in header['content']
+    # P1 d'abord, puis l'exploitée ; une faille exploitée ou au KEV passe au rouge
+    assert first['components'][0]['content'].startswith('### 🟠 🆕 🎯 CVE-2026-119924')
+    assert first['accent_color'] == 0xE5484D
+    meta = first['components'][1]['content']
+    assert '· KEV ·' in meta and 'correctif : `4.5.1`' in meta and '**P1** sous 24 h · données' in meta
+    assert second['components'][0]['content'].startswith('### 🟠 🆕 CVE-2026-119923')
+    assert '🔥 exploitée' in second['components'][1]['content'] and second['accent_color'] == 0xE5484D
+
+
+def test_alert_out_of_perimeter_is_said():
+    r = make_pwn_watch_report()
+    r.alert_kind = 'escalade'
+    assert ' · hors périmètre' in build_component_messages(r)[0]['components'][0]['content']
+
+
+def test_many_cves_stay_within_discord_limits_and_nothing_is_lost():
+    r = make_pwn_watch_report()
+    r.vulnerabilities = [
+        V(identifier=f'CVE-2026-{9000 + i}', severity='high', cvss=8.1, affected=['Produit au nom assez long ' * 3],
+          summary='Phrase de résumé assez longue pour remplir la fiche jusqu\'au bout des cent vingt caractères.')
+        for i in range(60)
+    ]
+    payloads = build_component_messages(r)
+    assert_within_limits(payloads)
+    every = '\n'.join(t for p in payloads for t in texts(p['components']))
+    assert all(f'CVE-2026-{9000 + i}' in every for i in range(60))
+    cards = [c for p in payloads for c in p['components'] if c['type'] == 17]
+    assert len(cards) == 15  # au-delà, une ligne par CVE (le message reste court, pas de rafale de 429)
+    assert '### Autres CVE (45)' in every
+    assert sum('## 🛡️ Veille CTI' in t for t in every.split('\n')) == 1  # en-tête une seule fois
+    assert payloads[-1]['components'][-1]['type'] == 1  # sources en fin du dernier message
+
+
+def test_untrusted_fields_are_escaped():
+    r = make_pwn_watch_report()
+    r.feed_name = '**flux**'
+    r.vulnerabilities[0].affected = ['[clic](https://evil.example) **gras**']
+    r.vulnerabilities[0].summary = '@everyone `code` <t:0:R>'
+    r.sources = ['javascript:alert(1)', 'https://ok.example/a']
+    payload = build_component_messages(r)[0]
+    every = '\n'.join(texts(payload['components']))
+    assert '\\*\\*flux\\*\\*' in every and '\\[clic\\]\\(evil.example\\)' in every and 'https://evil' not in every
+    assert '\\`code\\`' in every
+    assert [b['url'] for b in payload['components'][-1]['components']] == ['https://ok.example/a']
+
+
+def test_report_without_cve_lists_its_items():
+    r = make_report()
+    r.vulnerabilities = []
+    payload = build_component_messages(r)[0]
+    every = '\n'.join(texts(payload['components']))
+    assert '0 CVE' in every and '- CVE-2026-1 détaillée · [example.com](https://example.com/a)' in every
+
+
+# ---------- digest : tableau de bord silencieux (maquette 3) ----------
+
+
+def make_digest():
+    r = make_pwn_watch_report()
+    r.alert_kind, r.feed_name = 'digest', 'quotidien'
+    r.vulnerabilities.append(V(identifier='CVE-2026-50110', severity='medium', affected=['Kubernetes'],
+                               summary="Contournement d'admission via annotation forgée.", patch='1.33.4',
+                               watch_tags=['Kubernetes']))
+    r.changes = [Change(kind='updated', title='x', cve='CVE-2026-48750')]
+    r.items = [FeedItemSummary(title='Campagne de phishing ciblant les DSI', link='https://news.example/p')]
+    r.digest = [FeedItemSummary(title=f'Sujet secondaire {i}', link=f'https://news.example/{i}') for i in range(3)]
+    return r
+
+
+def test_digest_dashboard_layout():
+    payloads = build_component_messages(make_digest())
+    assert len(payloads) == 1
+    (payload,) = payloads
+    assert payload['flags'] == V2 | SILENT  # le digest ne réveille personne
+    (box,) = payload['components']
+    assert box['type'] == 17 and box['accent_color'] == 0x3E63DD
+    t = texts([box])
+    assert t[0] == f'# 📰 Digest CTI du <t:{TS}:D>'
+    assert t[1] == '🔴 **2** critiques  ·  🟠 **2** élevées  ·  🟡 **1** moyenne  ·  🔥 **0** exploitée  ·  🎯 **1** périmètre  ·  🔄 **1** mise à jour'
+    body = '\n'.join(t)
+    order = [body.index(h) for h in ('### 🎯 Dans votre périmètre', '### 🔴 Critiques', '### 🟠 Élevées', '### 🧾 Autres sujets (4)')]
+    assert order == sorted(order) and '### 🟡' not in body  # la seule moyenne est dans le périmètre : listée une fois
+    assert f"- **Kubernetes** · [CVE-2026-50110]({NVD}CVE-2026-50110) — Contournement d'admission via annotation forgée. · `1.33.4`" in body
+    assert f'- 🔄 **LXD \\(module Go\\)** · [CVE-2026-48750]({NVD}CVE-2026-48750)' in body
+    assert '- Campagne de phishing ciblant les DSI · [news.example](https://news.example/p)' in body
+    assert t[-1] == '-# 5 CVE · 4 autres sujets · 🧵 ouvre un fil sous ce message pour poser une question'
+
+
+def test_long_digest_is_split_without_loss():
+    r = make_digest()
+    r.digest = [FeedItemSummary(title=f'Sujet secondaire numéro {i} ' + 'x' * 60, link=f'https://news.example/{i}')
+                for i in range(150)]
+    payloads = build_component_messages(r)
+    assert len(payloads) > 1
+    assert_within_limits(payloads)
+    assert all(p['flags'] == V2 | SILENT for p in payloads)
+    every = '\n'.join(t for p in payloads for t in texts(p['components']))
+    assert all(f'numéro {i} ' in every for i in range(150))
+    assert texts(payloads[1]['components'])[0] == f'-# 📰 Digest CTI du <t:{TS}:D> · suite (2/{len(payloads)})'
+
+
+# ---------- livraison ----------
+
+
+async def test_notify_reports_posts_component_messages():
+    from cybernews_agent.discord import notify_reports
+
+    with respx.mock:
+        route = respx.post(url__startswith='https://discord.com/api/webhooks/1/abc').mock(
+            return_value=httpx.Response(200, json={'id': '42'}))
+        async with httpx.AsyncClient() as client:
+            results = await notify_reports('https://discord.com/api/webhooks/1/abc',
+                                           [make_pwn_watch_report(), make_digest()], client=client, fmt='components')
+    assert [r.message_ids for r in results] == [('42',), ('42',)]  # ancrage du Q&A en fil
+    sent = [json.loads(c.request.content) for c in route.calls]
+    assert all(dict(c.request.url.params)['with_components'] == 'true' for c in route.calls)
+    assert all(p['allowed_mentions'] == {'parse': []} and p['flags'] & V2 for p in sent)
+    assert sent[0]['flags'] == V2 and sent[1]['flags'] == V2 | SILENT
+
+
+def test_components_is_the_default_format():
+    from cybernews_agent.config import Settings
+
+    assert Settings(mistral_api_key='k').discord_format == 'components'
+    assert Settings(mistral_api_key='k', discord_format='text').discord_format == 'text'
