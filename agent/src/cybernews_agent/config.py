@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     why_enabled: bool = True
     why_model: str = 'deepseek-v4-1-flash-1017'  # via la passerelle : préfixe cyber/ (ex. cyber/deepseek-v4-1-flash-1017)
     why_timeout_s: float = 60.0
+    why_cooldown_s: float = 20.0  # par utilisateur : chaque question coûte un appel LLM
 
     # Bot Discord (slash commands, gateway intents=0) : token + guilde obligatoires pour l'activer
     discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse

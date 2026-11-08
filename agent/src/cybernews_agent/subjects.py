@@ -68,7 +68,7 @@ def decide(subject: Subject, critical: bool) -> str:
 REASON_LABELS = {
     'exploitée_nouvelle': "exploitation active (KEV ou « dans la nature ») sur un sujet jamais alerté : alerte immédiate",
     'exploitée_cve_nouvelle': "exploitation active, avec une CVE jamais alertée dans un sujet déjà alerté : alerte immédiate",
-    'devenue_exploitée': "sujet déjà publié au digest devenu exploité : escalade (une seule fois)",
+    'devenue_exploitée': "sujet déjà publié au digest, devenu exploité (ou avec une CVE exploitée nouvelle) : escalade",
     'nouveau_non_exploité': "nouveau sujet sans exploitation active : mis en file pour le digest de 8 h",
     'mise_à_jour_matérielle': "sujet déjà publié dont l'état a changé (KEV, palier d'EPSS ou correctif) : remis au digest",
     'en_attente_digest': "sujet encore en file : source ajoutée, publié au prochain digest",
@@ -76,6 +76,7 @@ REASON_LABELS = {
     'déjà_alerté': "déjà alerté, aucune CVE nouvelle : pas de second message",
     'sans_changement_matériel': "déjà publié et aucun changement important (KEV, EPSS, correctif) : ignoré",
     'doublon_du_cycle': "même sujet déjà en cours d'alerte dans ce cycle (autre flux ou autre article) : ignoré",
+    'alerte_non_livrée': "alerte décidée mais jamais livrée (Discord en échec répété, abandonnée par le dead-letter)",
     'publié_au_digest': "publié dans le digest quotidien",
 }
 DECISION_ACTIONS = ('alerte', 'escalade', 'digest', 'ignoré', 'reporté', 'digest_publié')

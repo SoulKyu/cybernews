@@ -189,7 +189,7 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
         case 'whitelist remove':
             return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
     if ctx.command == 'why':
-        return await _why(store, settings, ctx.options.get('question', ''))
+        return await _why(store, settings, ctx.options.get('question', ''), ctx.user_id)
     if ctx.command.startswith('arch '):
         return _arch_dispatch(ctx, store, settings)
     return CmdReply('Commande inconnue.', status='unknown')
@@ -396,7 +396,7 @@ def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdRepl
 
 
 
-async def _why(store: Store, settings: Settings, question: str) -> CmdReply:
+async def _why(store: Store, settings: Settings, question: str, user_id: str = '') -> CmdReply:
     from . import metrics as M
 
     if not settings.why_enabled:
@@ -404,6 +404,8 @@ async def _why(store: Store, settings: Settings, question: str) -> CmdReply:
     question = question.strip()
     if not question:
         return CmdReply('Pose une question, ex. : `/why pourquoi pas d\'alerte sur CVE-2026-1234 ?`', status='bad_request')
+    if (wait := why_mod.cooldown_left(user_id, settings.why_cooldown_s)) > 0:
+        return CmdReply(f'`/why` coûte un appel au modèle : réessaie dans {wait:.0f} s.', status='rate_limited')
     text, status = await why_mod.answer(question, store, settings)
     M.WHY_QUESTIONS.labels(status).inc()
     return CmdReply(text)

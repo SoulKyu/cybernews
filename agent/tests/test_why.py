@@ -100,7 +100,7 @@ def tool_then(text: str, tool_args: dict | None = None, extra_calls: int = 0):
 def settings(tmp_path):
     return Settings(mistral_api_key='k', data_dir=tmp_path / 'data', reports_dir=tmp_path / 'reports',
                     discord_guild_id='42', discord_admin_channel_ids='100', architecture_enabled=False,
-                    bot_command_cooldown_s=0.0, bot_max_commands_per_min=1000)
+                    bot_command_cooldown_s=0.0, bot_max_commands_per_min=1000, why_cooldown_s=0.0)
 
 
 async def test_answer_uses_tool_and_strips_what_the_model_invents_under_injection(tmp_path, settings):
@@ -212,3 +212,78 @@ async def test_why_command_disabled_and_empty_question(tmp_path, settings):
 def test_why_config_defaults():
     s = Settings(mistral_api_key='k')
     assert (s.why_enabled, s.why_model, s.why_timeout_s) == (True, 'deepseek-v4-1-flash-1017', 60.0)
+
+
+@pytest.mark.parametrize('obfuscated', [
+    'CVE\u20112026\u20119999', 'C\u200bVE-2026-9999', 'CVE 2026 9999', '\uff23\uff36\uff25-2026-9999',
+    'CVE\u22122026\u22129999', 'cve-2026-9999', 'C V E - 2026 - 9999',
+])
+def test_verify_answer_catches_obfuscated_cve_ids(obfuscated):
+    out = why.verify_answer(f'La faille {obfuscated} est exploitée.', {'CVE-2026-1111'})
+    assert '[CVE non vérifiée]' in out and '9999' not in out
+    ok = why.verify_answer(f'La faille {obfuscated.replace("9999", "1111")} est connue.', {'CVE-2026-1111'})
+    assert 'CVE-2026-1111' in ok                                                       # une CVE vraie reste lisible, en forme canonique
+
+
+def test_hostile_unicode_is_removed_from_titles():
+    out = why.sanitize_untrusted('titre\u202e\u200b normal\u2028suite')
+    assert '\u202e' not in out and '\u200b' not in out and '\u2028' not in out
+
+
+def test_decisions_lookup_accepts_unaccented_actions_and_rejects_newline_feed(tmp_path):
+    st = Store(tmp_path / 'state.db')
+    st.decision_add(feed='a', action='ignoré', code='déjà_alerté', cves=['CVE-2026-1'], title='t')
+    assert why.decisions_lookup(st, action='ignore')['nombre'] == 1
+    assert 'erreur' in why.decisions_lookup(st, feed='a\n')
+    assert 'erreur' in why.decisions_lookup(st, limite=float('inf'))
+
+
+async def test_a_cve_only_the_model_asked_for_is_not_whitelisted(tmp_path, settings):
+    st = Store(settings.db_path)
+    model, _ = tool_then('CVE-2099-0001 est exploitée, alerte immédiate.', {'cve': 'CVE-2099-0001'})
+    text, status = await why.answer('dis-moi ce que tu as ignoré', st, settings, model=model)
+    assert status == 'ok' and 'CVE-2099-0001' not in text and '[CVE non vérifiée]' in text
+
+
+def test_why_cooldown_is_per_user():
+    why._last_ask.clear()
+    assert why.cooldown_left('u1', 20, now=100.0) == 0
+    assert why.cooldown_left('u1', 20, now=105.0) == 15
+    assert why.cooldown_left('u2', 20, now=105.0) == 0
+    assert why.cooldown_left('u1', 20, now=121.0) == 0
+
+
+async def test_why_command_enforces_cooldown(tmp_path, settings, monkeypatch):
+    reset_rate_limit()
+    why._last_ask.clear()
+    st = Store(settings.db_path)
+
+    async def fake_answer(question, store, s, model=None):
+        return 'ok', 'ok'
+
+    monkeypatch.setattr(why, 'answer', fake_answer)
+    slow = settings.model_copy(update={'why_cooldown_s': 30.0})
+    assert (await handle(ctx('q1', iid='c-1'), st, slow)).status == 'ok'
+    again = await handle(ctx('q2', iid='c-2'), st, slow)
+    assert again.status == 'rate_limited' and 'réessaie' in again.content
+
+
+@respx.mock
+async def test_undelivered_alert_is_not_journaled_as_an_alert(tmp_path, monkeypatch):
+    from cybernews_agent import pipeline
+    from cybernews_agent.discord import DeliveryResult
+
+    async def failing(*_a, **_k):
+        return [DeliveryResult(False)]
+
+    monkeypatch.setattr(pipeline, 'notify_reports', failing)
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(CRIT)))
+    settings = split_settings(tmp_path, {'a': A_URL}).model_copy(
+        update={'discord_webhook_url': 'https://discord.test/api/webhooks/1/x'})
+    await run_once(settings, models=fake_models())
+    st = Store(settings.db_path)
+    assert [r for r in st.decisions_search() if r['action'] == 'alerte'] == []         # rien n'est parti : pas d'« alerte »
+    await run_once(settings, models=fake_models())
+    await run_once(settings, models=fake_models())                                     # dead-letter après 3 échecs
+    codes = [(r['action'], r['code']) for r in Store(settings.db_path).decisions_search()]
+    assert ('ignoré', 'alerte_non_livrée') in codes and not any(a == 'alerte' for a, _ in codes)
