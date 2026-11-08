@@ -171,19 +171,19 @@ def test_store_migrates_v2_to_v5(tmp_path):
     assert 'paused_until' in cols
     tables = {r[0] for r in store._db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     assert {'tech_whitelist', 'discord_messages', 'qa_threads', 'qa_usage'} <= tables
-    assert store.get_meta('schema_version') == '7'
+    assert store.get_meta('schema_version') == '8'
     # données existantes intactes
     assert store.feed_state('old-feed')['etag'] == 'e1'
     # idempotent : réouverture ne re-migre pas
     store.close()
     store2 = Store(db)
-    assert store2.get_meta('schema_version') == '7'
+    assert store2.get_meta('schema_version') == '8'
     store2.close()
 
 
 def test_store_fresh_db_is_v5(tmp_path):
     store = Store(tmp_path / 'fresh.db')
-    assert store.get_meta('schema_version') == '7'
+    assert store.get_meta('schema_version') == '8'
     store.close()
 
 

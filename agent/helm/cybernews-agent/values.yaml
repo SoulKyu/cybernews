@@ -126,3 +126,8 @@ resources:
 # files/architecture.yaml complète la base ; la carte vivante est ensuite modifiée par le bot (/arch).
 architecture:
   enabled: false
+
+# /why : explique les décisions de tri (journal item_decisions) via un LLM en lecture seule
+why:
+  enabled: true
+  model: deepseek-v4-1-flash-1017  # via la passerelle IA : préfixer cyber/ (cyber/deepseek-v4-1-flash-1017)

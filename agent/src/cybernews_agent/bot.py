@@ -23,6 +23,7 @@ from .config import Settings, load_feeds
 from . import qa as qa_mod
 from .discord import CONTENT_MAX, _truncate
 from .models import mistral_responses
+from . import why as why_mod
 from .report import md_escape
 from .store import Store
 from .watchlist import MIN_LEN, compile_rules, match_text, normalize
@@ -187,6 +188,8 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             )
         case 'whitelist remove':
             return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
+    if ctx.command == 'why':
+        return await _why(store, settings, ctx.options.get('question', ''), ctx.user_id)
     if ctx.command.startswith('arch '):
         return _arch_dispatch(ctx, store, settings)
     return CmdReply('Commande inconnue.', status='unknown')
@@ -391,6 +394,21 @@ def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdRepl
         lines.append('Le `term` reste : ' + seed_note)
     return CmdReply('\n'.join(lines))
 
+
+
+async def _why(store: Store, settings: Settings, question: str, user_id: str = '') -> CmdReply:
+    from . import metrics as M
+
+    if not settings.why_enabled:
+        return CmdReply('`/why` est désactivé (`WHY_ENABLED=false`).', status='bad_request')
+    question = question.strip()
+    if not question:
+        return CmdReply('Pose une question, ex. : `/why pourquoi pas d\'alerte sur CVE-2026-1234 ?`', status='bad_request')
+    if (wait := why_mod.cooldown_left(user_id, settings.why_cooldown_s)) > 0:
+        return CmdReply(f'`/why` coûte un appel au modèle : réessaie dans {wait:.0f} s.', status='rate_limited')
+    text, status = await why_mod.answer(question, store, settings)
+    M.WHY_QUESTIONS.labels(status).inc()
+    return CmdReply(text)
 
 
 # --- carte d'architecture (/arch) ----------------------------------------------------------------------------
@@ -788,6 +806,12 @@ def _register(tree: app_commands.CommandTree) -> None:
         await _serve(interaction, 'whitelist remove', {'pattern': pattern})
 
     tree.add_command(whitelist)
+
+    @tree.command(name='why', description='Pourquoi cette CVE a-t-elle été alertée, mise en file ou ignorée ?')
+    @app_commands.describe(question='Question libre sur les décisions de tri', public=PUBLIC_HELP)
+    async def why(interaction: discord.Interaction, question: app_commands.Range[str, 1, 500],
+                  public: bool = False) -> None:
+        await _serve(interaction, 'why', {'question': question}, public=public)
 
     arch = app_commands.Group(name='arch', description="Carte d'architecture par couches (périmètre et priorités)")
 

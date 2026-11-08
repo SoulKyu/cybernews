@@ -18,7 +18,7 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .subjects import MAX_SUBJECT_CVES, Subject, decide, has_patch_hint, material_state, title_key
+from .subjects import MAX_SUBJECT_CVES, Subject, decide, explain, has_patch_hint, material_state, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
 from .watchlist import compile_rules, match_text
 import hashlib
@@ -242,6 +242,13 @@ async def finalize_report(
     return report, md_path, tokens
 
 
+def _journal(store: Store, entry: dict) -> None:
+    try:  # le journal est accessoire : ne jamais casser le tri
+        store.decision_add(**entry)
+    except Exception:
+        log.exception('decision_add failed')
+
+
 def _queue_payload(s: ScoredItem, kind: str) -> dict:
     it = s.item
     return {'title': it.title, 'link': it.link, 'guid': it.guid, 'published': it.published,
@@ -270,13 +277,21 @@ async def _route_split(
                                patch_hint=has_patch_hint(f'{it.title} {it.summary}'),
                                epss_delta=settings.escalation_epss_delta)
         subj = store.subject_resolve(sub_cves, key, it.title, state)
-        action = decide(subj, is_kev_or_itw(s, kev_set))
+        critical = is_kev_or_itw(s, kev_set)
+        action = decide(subj, critical)
+        journal = explain(subj, critical, action)
         tokens = {c.upper() for c in sub_cves} or {key}
         if action in ('alert', 'escalade'):
             if tokens <= run_ctx['alerting']:
-                action = 'ignore'  # même sujet déjà en cours d'alerte dans ce run (autre flux ou autre élément)
+                action, journal = 'ignore', ('ignoré', 'doublon_du_cycle')  # même sujet déjà en alerte dans ce run
             elif len(alerts) >= settings.max_items_per_feed:
-                action = 'queue'  # trop d'alertes d'un coup (flux neuf) : le surplus part au digest
+                action, journal = 'queue', ('reporté', 'surplus_alertes')  # flux neuf : le surplus part au digest
+        entry = dict(feed=feed.name, action=journal[0], code=journal[1], item_hash=ih, subject_id=subj.id,
+                     cves=s.cves, title=it.title, detail={'score': s.score, 'périmètre': s.watch_tags[:5], 'cves': len(s.cves)})
+        if action in ('alert', 'escalade'):
+            run_ctx['alert_journal'].setdefault(feed.name, []).append(entry)  # écrit par run_once, une fois livrée
+        else:
+            _journal(store, entry)
         if action in ('alert', 'escalade'):
             run_ctx['alerting'] |= tokens
             alerts.append((s, subj, action))
@@ -445,6 +460,7 @@ async def run_once(
     pending: list[tuple[str, list, str | None, str | None]] = []
     tokens = 0
     alert_subjects: dict[str, list[tuple[list[str], str]]] = {}
+    alert_journal: dict[str, list[dict]] = {}
     try:
         if store is None:
             store = Store(settings.db_path)
@@ -459,7 +475,7 @@ async def run_once(
             kev_set = set(store.kev_all().keys())
         arch = load_architecture(settings, store)
         run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': load_watch_rules(settings, store, arch),
-                   'alerting': set(), 'alert_subjects': alert_subjects, 'arch': arch}
+                   'alerting': set(), 'alert_subjects': alert_subjects, 'alert_journal': alert_journal, 'arch': arch}
         for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
             try:
                 result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,
@@ -520,6 +536,11 @@ async def run_once(
                     if delivery.get(feed_name, True) or not settings.discord_enabled:
                         for a_cves, a_key in alert_subjects.get(feed_name, []):
                             store.alert_mark(a_cves, a_key)  # alerte livrée : CVE et sujet publiés
+                        for entry in alert_journal.get(feed_name, []):
+                            _journal(store, entry)  # alerte livrée : le journal n'affirme que ce qui est parti
+                    else:
+                        for entry in alert_journal.get(feed_name, []):  # dead-letter : jamais envoyée
+                            _journal(store, {**entry, 'action': 'ignoré', 'code': 'alerte_non_livrée'})
                     store.mark_seen(feed_name, [item_hash(it) for it in items])
                     if delivery.get(feed_name, True) or not settings.discord_enabled:
                         # last_success reflète une LIVRAISON réussie (pas un dead-letter)

@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     architecture_config: Path | None = None  # graine YAML ; la carte vivante (SQLite) est modifiée par le bot (/arch)
     architecture_max_components: int = 300
 
+    # /why : explications des décisions de tri, rédigées par un LLM à partir du journal (item_decisions)
+    why_enabled: bool = True
+    why_model: str = 'deepseek-v4-1-flash-1017'  # via la passerelle : préfixe cyber/ (ex. cyber/deepseek-v4-1-flash-1017)
+    why_timeout_s: float = 60.0
+    why_cooldown_s: float = 20.0  # par utilisateur : chaque question coûte un appel LLM
+
     # Bot Discord (slash commands, gateway intents=0) : token + guilde obligatoires pour l'activer
     discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse
     discord_guild_id: str = ''  # guilde unique : les commandes sont enregistrées guild-scoped

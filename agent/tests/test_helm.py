@@ -280,3 +280,8 @@ def test_architecture_rendered_if_helm_available():
     off_env = {e['name'] for e in next(d for d in off if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
     assert 'ARCHITECTURE_ENABLED' not in off_env
     assert 'architecture.yaml' not in next(d for d in off if d['kind'] == 'ConfigMap')['data']
+
+
+def test_why_values_default():
+    values = yaml.safe_load((CHART / 'values.yaml').read_text())
+    assert values['why']['enabled'] is True and values['why']['model']
