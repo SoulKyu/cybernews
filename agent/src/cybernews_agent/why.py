@@ -134,8 +134,8 @@ async def answer(question: str, store: Store, settings: Settings, model: Model |
         model = model or build_model(settings)
         agent = Agent(model, instructions=WHY_PROMPT)
 
-        @agent.tool_plain
-        def decisions(cve: str | None = None, action: str | None = None, feed: str | None = None,
+        @agent.tool_plain  # async : exécuté dans la boucle d'événements (la connexion SQLite est liée à son thread)
+        async def decisions(cve: str | None = None, action: str | None = None, feed: str | None = None,
                       depuis_heures: float | None = None, limite: int = 20) -> dict:
             """Lit le journal des décisions de tri (lecture seule). Tous les paramètres sont facultatifs.
             cve : identifiant exact (CVE-AAAA-NNNN). action : alerte | escalade | digest | ignoré | reporté | digest_publié.
