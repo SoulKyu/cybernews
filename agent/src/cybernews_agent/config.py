@@ -51,8 +51,8 @@ class Settings(BaseSettings):
     memory_days: int = 7
     # FR-J: export STIX 2.1
     stix_export: bool = True
-    # Format des messages Discord : 'text' (DS-C, compact) ou 'embed' (riche, legacy)
-    discord_format: str = 'text'
+    # Format Discord : 'components' (fiches par CVE + digest tableau de bord), 'text' (DS-C) ou 'embed' (legacy)
+    discord_format: str = 'components'
     # PR-A: whitelist technos (périmètre surveillé)
     whitelist_enabled: bool = True
     whitelist_mode: str = 'boost'  # 'boost' (+score) | 'strict' (non-matchés → digest, KEV toujours livré)
@@ -133,8 +133,8 @@ class Settings(BaseSettings):
     @field_validator('discord_format')
     @classmethod
     def _check_format(cls, v: str) -> str:
-        if v not in ('text', 'embed'):
-            raise ValueError("discord_format doit être 'text' ou 'embed'")
+        if v not in ('components', 'text', 'embed'):
+            raise ValueError("discord_format doit être 'components', 'text' ou 'embed'")
         return v
 
     @field_validator('reviewer_models', mode='before')

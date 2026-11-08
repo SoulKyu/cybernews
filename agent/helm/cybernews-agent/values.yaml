@@ -9,7 +9,7 @@ metrics:
   enabled: true
   port: 8080
 
-discordFormat: text  # text (DS-C compact) | embed (legacy)
+discordFormat: components  # components (fiches par CVE + digest tableau de bord) | text (DS-C) | embed (legacy)
 
 # Livraison scindée : legacy = un rapport par flux et par cycle (comportement historique) ;
 # split = alerte immédiate pour les sujets exploités activement + un digest quotidien.

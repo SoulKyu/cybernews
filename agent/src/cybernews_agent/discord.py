@@ -587,22 +587,24 @@ async def notify_reports(
     client: httpx.AsyncClient,
     fmt: str = 'text',
 ) -> list[DeliveryResult]:
-    """Envoie les rapports. fmt='text' (DS-C) : messages `content` plats compacts, un par bloc de CVE.
-    fmt='embed' : un embed riche par rapport (legacy). Never raises; one bad report must not abort
+    """Envoie les rapports. fmt='components' : Components V2 (fiches par CVE, digest tableau de bord silencieux).
+    fmt='text' (DS-C) : messages `content` plats compacts. fmt='embed' : un embed riche par rapport (legacy). Never raises; one bad report must not abort
     the others. Returns one DeliveryResult per report (truthy = delivered 2xx) for per-feed mark_seen."""
     results: list[DeliveryResult] = []
     for report in reports:
         try:
-            if fmt == 'text':
-                msgs = build_text_messages(report)
+            if fmt in ('text', 'components'):
+                if fmt == 'components':
+                    from .discord_components import build_component_messages  # import tardif : il importe ce module
+
+                    payloads = build_component_messages(report)
+                else:
+                    payloads = [{'content': c, 'flags': SUPPRESS_EMBEDS} for c in build_text_messages(report)]
                 oks = []
-                for c in msgs:
-                    oks.append(
-                        await _post_with_retry(
-                            webhook_url, client=client,
-                            payload={'content': c, 'allowed_mentions': {'parse': []}, 'flags': SUPPRESS_EMBEDS},
-                        )
-                    )
+                for payload in payloads:
+                    oks.append(await _post_with_retry(
+                        webhook_url, client=client, payload={**payload, 'allowed_mentions': {'parse': []}},
+                    ))
                     await asyncio.sleep(0.4)  # ≤ 2,5 msg/s : au plus le bucket webhook (5 / 2 s), évite le 429
                 # un rapport = OK seulement si tous ses messages sont livrés ; on garde tous les ids (H1)
                 results.append(DeliveryResult(all(oks), tuple(m for o in oks for m in o.message_ids)))
