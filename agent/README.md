@@ -225,6 +225,12 @@ Pré-filtrage et priorité orientés platform engineer (`ARCHITECTURE_ENABLED=tr
 - **Modifiable par le bot** : `/arch list|show|test|export` (lecture) et `/arch add|edit|remove|layer` (salon admin et « Gérer le serveur », comme `/whitelist`). La graine ne remplace jamais une modification ; retirer un composant de la graine le désactive. `/arch export` renvoie la carte en YAML à versionner dans Git (elle vit sur le volume, sans sauvegarde Longhorn à ce jour).
 - Retour arrière : `ARCHITECTURE_ENABLED=false`.
 
+## Journal des décisions et `/why`
+
+Chaque élément traité en mode `split` est journalisé (`item_decisions`, 30 jours) avec une action (`alerte`, `escalade`, `digest`, `ignoré`, `reporté`, `digest_publié`) et un **code de motif produit par le code** (jamais par un modèle ni depuis le texte d'un flux).
+
+`/why <question libre>` (lecture, éphémère par défaut, `public:` possible ; `WHY_ENABLED`, `WHY_MODEL`) : « pourquoi pas d'alerte sur CVE-2026-1234 ? », « liste ce que tu as ignoré hier ». Un LLM répond à partir du journal, via un seul outil en lecture seule à paramètres typés (3 appels max, 50 lignes max, pas de SQL libre). Anti-injection : les titres de flux sont nettoyés et transmis comme donnée, le modèle n'a aucun outil d'écriture, toute CVE citée doit provenir de l'outil ou de la question, liens et mentions sont retirés. Sans modèle (429, délai), la commande renvoie les lignes brutes du journal. Le mode `legacy` n'est pas journalisé.
+
 ## Notes
 
 - Tous les appels LLM passent par la Responses API de Mistral via `OpenAIResponsesModel` + `OpenAIProvider(base_url='https://api.mistral.ai/v1')` (le `MistralModel` bundlé utilise chat completions).

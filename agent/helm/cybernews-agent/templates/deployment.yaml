@@ -78,6 +78,10 @@ spec:
             - name: ARCHITECTURE_CONFIG
               value: /config/architecture.yaml
             {{- end }}
+            - name: WHY_ENABLED
+              value: {{ .Values.why.enabled | quote }}
+            - name: WHY_MODEL
+              value: {{ .Values.why.model | quote }}
             - name: DELIVERY_MODE
               value: {{ .Values.delivery.mode | quote }}
             - name: DIGEST_HOUR

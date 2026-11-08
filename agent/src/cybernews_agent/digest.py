@@ -74,6 +74,13 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
         log.warning('digest: livraison Discord en échec, file conservée')
         return False
     published = {r['subject_id'] for r, _s in included}
+    for r, sc in included:
+        try:
+            store.decision_add(feed=DIGEST_FEED, action='digest_publié', code='publié_au_digest', item_hash=r['item_hash'],
+                               subject_id=r['subject_id'], cves=sc.cves, title=sc.item.title,
+                               detail={'score': sc.score, 'périmètre': sc.watch_tags[:5]})
+        except Exception:
+            log.exception('decision_add failed')
     store.subject_mark_digested(published)
     store.queue_clear([r['id'] for r in rows if r['subject_id'] in published])
     M.DIGEST_LAST_SUCCESS.set(datetime.now().timestamp())

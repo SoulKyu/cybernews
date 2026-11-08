@@ -18,7 +18,7 @@ from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
 from .store import Store
 from .stix import write_stix
-from .subjects import MAX_SUBJECT_CVES, Subject, decide, has_patch_hint, material_state, title_key
+from .subjects import MAX_SUBJECT_CVES, Subject, decide, explain, has_patch_hint, material_state, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
 from .watchlist import compile_rules, match_text
 import hashlib
@@ -270,13 +270,21 @@ async def _route_split(
                                patch_hint=has_patch_hint(f'{it.title} {it.summary}'),
                                epss_delta=settings.escalation_epss_delta)
         subj = store.subject_resolve(sub_cves, key, it.title, state)
-        action = decide(subj, is_kev_or_itw(s, kev_set))
+        critical = is_kev_or_itw(s, kev_set)
+        action = decide(subj, critical)
+        journal = explain(subj, critical, action)
         tokens = {c.upper() for c in sub_cves} or {key}
         if action in ('alert', 'escalade'):
             if tokens <= run_ctx['alerting']:
-                action = 'ignore'  # même sujet déjà en cours d'alerte dans ce run (autre flux ou autre élément)
+                action, journal = 'ignore', ('ignoré', 'doublon_du_cycle')  # même sujet déjà en alerte dans ce run
             elif len(alerts) >= settings.max_items_per_feed:
-                action = 'queue'  # trop d'alertes d'un coup (flux neuf) : le surplus part au digest
+                action, journal = 'queue', ('reporté', 'surplus_alertes')  # flux neuf : le surplus part au digest
+        try:  # le journal est accessoire : ne jamais casser le tri
+            store.decision_add(feed=feed.name, action=journal[0], code=journal[1], item_hash=ih, subject_id=subj.id,
+                               cves=s.cves, title=it.title,
+                               detail={'score': s.score, 'périmètre': s.watch_tags[:5], 'cves': len(s.cves)})
+        except Exception:
+            log.exception('decision_add failed')
         if action in ('alert', 'escalade'):
             run_ctx['alerting'] |= tokens
             alerts.append((s, subj, action))

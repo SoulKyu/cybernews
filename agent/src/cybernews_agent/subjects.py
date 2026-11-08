@@ -62,3 +62,36 @@ def decide(subject: Subject, critical: bool) -> str:
     if not subject.alerted_at and not subject.digested_at:
         return 'queue'  # encore en file : on ajoute la source, le digest regroupe par sujet
     return 'queue' if subject.state_changed else 'ignore'
+
+
+# Journal des décisions : action affichée + code de motif. Les libellés sont produits ICI, jamais par un modèle.
+REASON_LABELS = {
+    'exploitée_nouvelle': "exploitation active (KEV ou « dans la nature ») sur un sujet jamais alerté : alerte immédiate",
+    'exploitée_cve_nouvelle': "exploitation active, avec une CVE jamais alertée dans un sujet déjà alerté : alerte immédiate",
+    'devenue_exploitée': "sujet déjà publié au digest devenu exploité : escalade (une seule fois)",
+    'nouveau_non_exploité': "nouveau sujet sans exploitation active : mis en file pour le digest de 8 h",
+    'mise_à_jour_matérielle': "sujet déjà publié dont l'état a changé (KEV, palier d'EPSS ou correctif) : remis au digest",
+    'en_attente_digest': "sujet encore en file : source ajoutée, publié au prochain digest",
+    'surplus_alertes': "trop d'alertes d'un coup sur ce flux (plafond) : reporté au digest",
+    'déjà_alerté': "déjà alerté, aucune CVE nouvelle : pas de second message",
+    'sans_changement_matériel': "déjà publié et aucun changement important (KEV, EPSS, correctif) : ignoré",
+    'doublon_du_cycle': "même sujet déjà en cours d'alerte dans ce cycle (autre flux ou autre article) : ignoré",
+    'publié_au_digest': "publié dans le digest quotidien",
+}
+DECISION_ACTIONS = ('alerte', 'escalade', 'digest', 'ignoré', 'reporté', 'digest_publié')
+
+
+def explain(subject: Subject, critical: bool, action: str) -> tuple[str, str]:
+    """(action du journal, code de motif) pour le résultat de `decide`. Le plafond et le doublon de cycle,
+    décidés plus tard par le pipeline, remplacent ce couple (`reporté`/`surplus_alertes`, `ignoré`/`doublon_du_cycle`)."""
+    if action == 'alert':
+        return 'alerte', 'exploitée_cve_nouvelle' if subject.alerted_at else 'exploitée_nouvelle'
+    if action == 'escalade':
+        return 'escalade', 'devenue_exploitée'
+    if action == 'queue':
+        if subject.is_new:
+            return 'digest', 'nouveau_non_exploité'
+        if subject.alerted_at or subject.digested_at:
+            return 'digest', 'mise_à_jour_matérielle'
+        return 'digest', 'en_attente_digest'
+    return 'ignoré', 'déjà_alerté' if critical else 'sans_changement_matériel'

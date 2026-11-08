@@ -26,6 +26,7 @@ QA_TOKENS = Counter('cybernews_qa_tokens_total', 'Tokens LLM consommés par le Q
 ALERTS = Counter('cybernews_alerts_total', 'Alertes immédiates postées (livraison scindée)', ['kind'])
 DIGEST_LAST_SUCCESS = Gauge('cybernews_digest_last_success_timestamp', 'Dernier digest livré (unix)')
 DIGEST_ITEMS = Gauge('cybernews_digest_items', 'Éléments du dernier digest')
+WHY_QUESTIONS = Counter('cybernews_why_questions_total', 'Questions /why', ['status'])
 GATEWAY_DISCONNECTS = Counter('cybernews_gateway_disconnects_total', 'Déconnexions/crashs de la gateway Discord')
 
 _servers: dict[int, ThreadingHTTPServer] = {}

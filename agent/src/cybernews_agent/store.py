@@ -175,6 +175,24 @@ CREATE TABLE IF NOT EXISTS arch_components (
 );
 """
 
+# v8 : journal des décisions de tri (pourquoi un élément a été alerté, mis en file ou ignoré) — lu par /why
+_SCHEMA_V8 = """
+CREATE TABLE IF NOT EXISTS item_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    feed TEXT NOT NULL,
+    item_hash TEXT NOT NULL DEFAULT '',
+    subject_id INTEGER,
+    cves TEXT NOT NULL DEFAULT '',   -- ',CVE-2026-1,CVE-2026-2,' : recherche exacte par LIKE '%,CVE,%'
+    title TEXT NOT NULL DEFAULT '',  -- texte venu d'un flux : non fiable, tronqué
+    action TEXT NOT NULL,
+    code TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_item_decisions_ts ON item_decisions (ts);
+"""
+
+DECISIONS_RETENTION_DAYS = 30
 BOT_COMMANDS_RETENTION_DAYS = 90
 
 
@@ -188,6 +206,7 @@ class Store:
         self._db.executescript(_SCHEMA)
         self._migrate()
         self.purge_bot_commands(BOT_COMMANDS_RETENTION_DAYS)
+        self.purge_decisions(DECISIONS_RETENTION_DAYS)
 
     def _migrate(self) -> None:
         # report_items v1 avait PK (report_id, link) → collapsait les vulnérabilités entre elles
@@ -202,12 +221,13 @@ class Store:
         self._db.executescript(_SCHEMA_V5)
         self._db.executescript(_SCHEMA_V6)
         self._db.executescript(_SCHEMA_V7)
+        self._db.executescript(_SCHEMA_V8)
         fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
         if 'paused_until' not in fs_cols:
             self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
         self._db.commit()
-        if int(self.get_meta('schema_version') or 1) < 7:
-            self.set_meta('schema_version', '7')  # v3 whitelist · v4 bot · v5 Q&A · v6 sujets + digest · v7 carte d'architecture
+        if int(self.get_meta('schema_version') or 1) < 8:
+            self.set_meta('schema_version', '8')  # v3 whitelist · v4 bot · v5 Q&A · v6 sujets + digest · v7 carte d'architecture
 
     def is_seen(self, feed: str, item_hash: str) -> bool:
         row = self._db.execute(
@@ -865,6 +885,55 @@ class Store:
         self._db.execute('DELETE FROM arch_layers WHERE id = ?', (layer_id,))
         self._db.commit()
         return 'ok'
+
+    # --- v8 : journal des décisions ---
+
+    def purge_decisions(self, days: int) -> int:
+        cutoff = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
+        cur = self._db.execute('DELETE FROM item_decisions WHERE ts < ?', (cutoff,))
+        self._db.commit()
+        return cur.rowcount
+
+    def decision_add(self, *, feed: str, action: str, code: str, item_hash: str = '', subject_id: int | None = None,
+                     cves: Iterable[str] = (), title: str = '', detail: dict | None = None) -> None:
+        cve_text = ',' + ','.join(sorted({c.upper() for c in cves})) + ',' if cves else ''
+        self._db.execute(
+            'INSERT INTO item_decisions (ts, feed, item_hash, subject_id, cves, title, action, code, detail)'
+            ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (datetime.now().astimezone().isoformat(), feed, item_hash, subject_id, cve_text,
+             ' '.join(title.split())[:120], action, code, json.dumps(detail or {})),
+        )
+        self._db.commit()
+
+    def decisions_search(self, *, cve: str | None = None, action: str | None = None, feed: str | None = None,
+                         since_hours: float | None = None, limit: int = 50) -> list[dict]:
+        """Lignes du journal, les plus récentes d'abord, avec l'état actuel de leur sujet. Filtres exacts, jamais de SQL libre."""
+        where, args = [], []
+        if cve:
+            where.append('d.cves LIKE ?')
+            args.append(f'%,{cve.upper()},%')
+        if action:
+            where.append('d.action = ?')
+            args.append(action)
+        if feed:
+            where.append('d.feed = ?')
+            args.append(feed)
+        if since_hours:
+            where.append('d.ts >= ?')
+            args.append((datetime.now().astimezone() - timedelta(hours=since_hours)).isoformat())
+        sql = ('SELECT d.ts, d.feed, d.cves, d.title, d.action, d.code, d.detail, s.alerted_at, s.digested_at,'
+               ' (SELECT COUNT(*) FROM digest_queue q WHERE q.subject_id = d.subject_id)'
+               ' FROM item_decisions d LEFT JOIN subjects s ON s.id = d.subject_id'
+               + (' WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY d.id DESC LIMIT ?')
+        rows = self._db.execute(sql, [*args, max(1, min(int(limit), 50))]).fetchall()
+        return [{'ts': r[0], 'feed': r[1], 'cves': [c for c in r[2].split(',') if c], 'title': r[3], 'action': r[4],
+                 'code': r[5], 'detail': json.loads(r[6]), 'alerted_at': r[7], 'digested_at': r[8],
+                 'in_queue': r[9] or 0} for r in rows]
+
+    def decisions_summary(self, since_hours: float = 24) -> dict[str, int]:
+        cutoff = (datetime.now().astimezone() - timedelta(hours=since_hours)).isoformat()
+        return dict(self._db.execute(
+            'SELECT action, COUNT(*) FROM item_decisions WHERE ts >= ? GROUP BY action', (cutoff,)).fetchall())
 
     def close(self) -> None:
         self._db.close()
