@@ -23,6 +23,7 @@ from .discord import (
     _cut_on_word,
     _sentence,
     _short_url_label,
+    _truncate,
     _version,
 )
 from .report import FeedItemSummary, FeedReport, Vulnerability, md_escape, safe_url
@@ -86,28 +87,37 @@ def _product(v: Vulnerability) -> str:
     return _cut_on_word(_clean_prose(v.affected[0], 200), 40) if v.affected else ''
 
 
+MAX_PATCH = 24  # « 7.4.5-1 », « KB5041585 » : au-delà ce n'est plus une version, et la fiche déborderait
+
+
 def _patch(v: Vulnerability, default: str) -> str:
-    return _version(v.patch or '') or default
+    return (_version(v.patch or '') or default)[:MAX_PATCH]
 
 
 def _exploitation(v: Vulnerability) -> str:
     return '🔥 exploitée' if v.exploited_in_wild else ('KEV' if v.kev_listed else '')
 
 
+def _short(text: str, n: int = 40) -> str:
+    """Champ court échappé : borné AVANT l'échappement, qui peut doubler la longueur."""
+    return md_escape(_cut_on_word(_clean_prose(text, 400), n))
+
+
 def _priority(v: Vulnerability) -> str:
     if not v.priority:
         return ''
-    out = f'**{md_escape(v.priority)}**' + (f' sous {md_escape(v.fix_within)}' if v.fix_within else '')
-    return out + (f' · {md_escape(v.layer)}' if v.layer else '')
+    out = f'**{_short(v.priority, 12)}**' + (f' sous {_short(v.fix_within, 20)}' if v.fix_within else '')
+    return out + (f' · {_short(v.layer)}' if v.layer else '')
 
 
 def _sources(report: FeedReport) -> list[tuple[str, str]]:
-    links: dict[str, str] = {}  # domaine → 1re URL sûre
+    """(libellé, URL) des sources distinctes ; limites Discord comptées en unités UTF-16."""
+    out: dict[str, str] = {}  # URL → domaine affiché
     for url in report.sources:
         safe = safe_url(url)
-        if safe.startswith(('http://', 'https://')) and len(safe) <= MAX_BUTTON_URL:
-            links.setdefault(_short_url_label(safe), safe)
-    return list(links.items())[:MAX_SOURCES]
+        if safe.startswith(('http://', 'https://')) and _clen(safe) <= MAX_BUTTON_URL and (label := _short_url_label(safe)):
+            out.setdefault(safe, label)
+    return [(d, u) for u, d in out.items()][:MAX_SOURCES]
 
 
 def _item_line(it: FeedItemSummary) -> str:
@@ -163,6 +173,9 @@ def _pack(units: list[_Unit], *, overhead: tuple[int, int] = (0, 0), continuatio
     messages = [_Message()]
     for unit in units:
         n, s = _weight(unit.component)
+        if s > limit_s - 200 and unit.component['type'] == 10:  # filet : un seul texte ne doit jamais dépasser
+            unit = _Unit(_text(_truncate(unit.component['content'], limit_s - 200)), unit.heading)
+            n, s = _weight(unit.component)
         msg = messages[-1]
         if msg.components and (msg.count + n > limit_n or msg.size + s > limit_s):
             msg = _Message()
@@ -171,7 +184,7 @@ def _pack(units: list[_Unit], *, overhead: tuple[int, int] = (0, 0), continuatio
                 head = continuation()
                 msg.components.append(head)
                 msg.count, msg.size = _weight(head)
-            if unit.heading and not unit.component['content'].startswith(unit.heading):
+            if unit.heading and not unit.component.get('content', '').startswith(unit.heading):
                 unit = _Unit(_text(f'{unit.heading} (suite)\n{unit.component["content"]}'))
                 n, s = _weight(unit.component)
         msg.components.append(unit.component)
@@ -204,7 +217,7 @@ def _header(report: FeedReport, vulns: list[Vulnerability]) -> str:
         meta.append(f'🎯 {n_watch} dans votre périmètre')
     elif report.alert_kind in _KIND and vulns:
         meta.append('hors périmètre')
-    return (f'## {emoji} {label} — {md_escape(report.feed_name)} · {len(vulns)} CVE\n-# ' + ' · '.join(meta))
+    return (f'## {emoji} {label} — {_short(report.feed_name, 80)} · {len(vulns)} CVE\n-# ' + ' · '.join(meta))
 
 
 def _card(v: Vulnerability, delta: str, default_patch: str) -> dict:
@@ -254,7 +267,7 @@ def _alert_messages(report: FeedReport) -> list[dict]:
     if sources := _sources(report):
         label = 'Source' if len(sources) == 1 else 'Sources'
         row = {'type': 1, 'components': [
-            {'type': 2, 'style': 5, 'label': f'{label} · {d}'[:80], 'url': u} for d, u in sources]}
+            {'type': 2, 'style': 5, 'label': _truncate(f'{label} · {d}', 80), 'url': u} for d, u in sources]}
         n, _s = _weight(row)
         if messages[-1].count + n > MAX_COMPONENTS:
             messages.append(_Message([_text('-# Sources')], *_weight(_text('-# Sources'))))
@@ -309,7 +322,13 @@ def _digest_messages(report: FeedReport) -> list[dict]:
                 units.append(_Unit({'type': 14, 'divider': False, 'spacing': 1}))
             units += _text_units(heading, [line(v) for v in members])
             first = False
-    others = [it for it in report.items if not _CVE_IN_TEXT.search(f'{it.title} {it.summary}')] + list(report.digest)
+    listed = {v.identifier.strip().upper() for v in vulns}
+
+    def already_listed(it: FeedItemSummary) -> bool:  # article dont toutes les CVE ont déjà leur ligne plus haut
+        found = {c.upper() for c in _CVE_IN_TEXT.findall(f'{it.title} {it.summary}')}
+        return bool(found) and found <= listed
+
+    others = [it for it in report.items if not already_listed(it)] + list(report.digest)
     if others:
         units.append(_Unit({'type': 14, 'divider': True, 'spacing': 1}))
         units += _text_units(f'### 🧾 Autres sujets ({len(others)})', [_item_line(it) for it in others])

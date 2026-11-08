@@ -2,6 +2,7 @@
 alertes = une fiche par CVE (maquette 2), digest = tableau de bord silencieux (maquette 3)."""
 
 import json
+import re
 from datetime import UTC, datetime
 
 import httpx
@@ -213,3 +214,99 @@ def test_components_is_the_default_format():
 
     assert Settings(mistral_api_key='k').discord_format == 'components'
     assert Settings(mistral_api_key='k', discord_format='text').discord_format == 'text'
+
+
+# ---------- review #16 ----------
+
+
+def test_absurd_patch_token_cannot_overflow_a_card():
+    r = make_pwn_watch_report()
+    r.vulnerabilities[0].patch = '1.2.3' + 'a' * 4000
+    payloads = build_component_messages(r)
+    assert_within_limits(payloads)
+    assert 'aaaa' * 20 not in '\n'.join(t for p in payloads for t in texts(p['components']))
+
+
+def test_sources_get_their_own_message_when_the_last_one_is_full():
+    r = make_pwn_watch_report()
+    r.vulnerabilities = [V(identifier=f'CVE-2026-{7000 + i}', severity='high') for i in range(13)]
+    r.sources = [f'https://s{i}.example/a' for i in range(3)]
+    payloads = build_component_messages(r)
+    assert_within_limits(payloads)
+    assert payloads[-1]['components'][-1]['type'] == 1
+    assert len(payloads[-1]['components'][-1]['components']) == 3
+
+
+def test_long_compact_section_continues_with_its_heading():
+    r = make_pwn_watch_report()
+    r.vulnerabilities = [
+        V(identifier=f'CVE-2026-{8000 + i}', severity='medium', affected=['Produit'],
+          summary='Phrase de résumé suffisamment longue pour remplir plusieurs blocs de texte au fil des lignes.')
+        for i in range(120)
+    ]
+    payloads = build_component_messages(r)
+    assert_within_limits(payloads)
+    every = '\n'.join(t for p in payloads for t in texts(p['components']))
+    assert '### Autres CVE (105) (suite)' in every
+    assert all(f'CVE-2026-{8000 + i}' in every for i in range(120))
+
+
+def test_oversized_single_fields_are_bounded():
+    r = make_pwn_watch_report()
+    r.feed_name = 'x' * 10_000
+    r.vulnerabilities[0].priority, r.vulnerabilities[0].layer, r.vulnerabilities[0].fix_within = ('#' * 5000,) * 3
+    assert_within_limits(build_component_messages(r))
+    r.alert_kind = 'digest'
+    assert_within_limits(build_component_messages(r))
+
+
+def test_source_buttons_respect_utf16_limits_and_distinct_hosts():
+    r = make_pwn_watch_report()
+    long_host = 'a' * 45
+    r.sources = ['https://emoji.example/' + '😀' * 400,           # 822 unités UTF-16 : écartée
+                 f'https://{long_host}.one.example/', f'https://{long_host}.two.example/',
+                 'https://' + '😀' * 30 + '.example/']
+    payload = build_component_messages(r)[-1]
+    buttons = payload['components'][-1]['components']
+    assert all(len(b['url'].encode('utf-16-le')) // 2 <= 512 for b in buttons)
+    assert all(1 <= len(b['label'].encode('utf-16-le')) // 2 <= 80 for b in buttons)
+    assert len(buttons) == 3  # deux hôtes au même préfixe restent deux sources
+
+
+def test_digest_keeps_items_whose_cve_is_not_listed():
+    r = make_digest()
+    r.items.append(FeedItemSummary(title='CVE-2026-9999 exploitée en masse', link='https://news.example/x'))
+    r.items.append(FeedItemSummary(title='Retour sur CVE-2026-48752', link='https://news.example/y'))
+    every = '\n'.join(t for p in build_component_messages(r) for t in texts(p['components']))
+    assert 'CVE-2026-9999 exploitée en masse' in every   # CVE absente des fiches : l'article ne disparaît pas
+    assert 'Retour sur CVE-2026-48752' not in every      # CVE déjà détaillée plus haut : pas de doublon
+
+
+def test_random_reports_always_fit():
+    import random
+
+    rng = random.Random(16)
+    junk = ['#', '-# ', '> ', '😀', '**', '`', '\u202e', 'a' * 300, 'CVE-2026-1 ', '\n- ']
+    for _ in range(150):
+        r = make_pwn_watch_report()
+        r.alert_kind = rng.choice(['', 'alert', 'escalade', 'digest'])
+        r.feed_name = ''.join(rng.choices(junk, k=rng.randint(1, 40)))
+        r.vulnerabilities = [
+            V(identifier=f'CVE-2026-{i}' + ''.join(rng.choices(junk, k=rng.randint(0, 3))),
+              severity=rng.choice(['critical', 'high', 'medium', 'low', 'zzz', '']),
+              cvss=rng.choice([None, 9.8]), epss=rng.choice([None, 0.5]), kev_listed=rng.random() < .2,
+              affected=[''.join(rng.choices(junk, k=rng.randint(0, 20)))],
+              summary=''.join(rng.choices(junk, k=rng.randint(0, 30))),
+              patch=''.join(rng.choices(['1.2.3', 'a' * 500, 'KB1'], k=1)),
+              priority=rng.choice(['', 'P1', '#' * 300]), fix_within='24 h', layer=''.join(rng.choices(junk, k=3)))
+            for i in range(rng.randint(0, 120))
+        ]
+        r.digest = [FeedItemSummary(title=''.join(rng.choices(junk, k=rng.randint(1, 15))), link='https://n.example/')
+                    for _ in range(rng.randint(0, 120))]
+        r.sources = [rng.choice(['https://s.example/', 'https://' + '😀' * 60 + '.x/', 'ftp://x', 'https://e.example/' + '😀' * 300])
+                     for _ in range(rng.randint(0, 10))]
+        payloads = build_component_messages(r)
+        assert payloads
+        assert_within_limits(payloads)
+        every = '\n'.join(t for p in payloads for t in texts(p['components']))
+        assert all(re.search(rf'CVE-2026-{i}(?!\d)', every) for i in range(len(r.vulnerabilities)))  # rien de perdu
