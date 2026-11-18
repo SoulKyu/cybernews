@@ -175,4 +175,10 @@ document.querySelectorAll('[data-prompt]').forEach((button) => {
   });
 });
 
+// Dans l'application Android de Jellyfin, la touche « retour » appelle cette fonction (celle de Jellyfin web
+// n'existe pas sur cette page).
+window.NavigationHelper = {
+  goBack() { location.assign('/web/'); },
+};
+
 start();
