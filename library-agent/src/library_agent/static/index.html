@@ -5,35 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#15120f">
 <title>Assistant LA TV</title>
-<link rel="stylesheet" href="/static/open-props.min.css">
-<link rel="stylesheet" href="/static/fonts.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="static/open-props.min.css">
+<link rel="stylesheet" href="static/fonts.css">
+<link rel="stylesheet" href="static/app.css">
 </head>
 <body>
 <main>
   <noscript><p>Cette page a besoin de JavaScript pour fonctionner.</p></noscript>
   <section id="login" hidden>
     <p class="brand">Assistant <span>LA TV</span></p>
-    <h1>Un film manque à l’appel ?</h1>
-    <p class="lede">Connecte-toi avec ton compte <strong>LA TV</strong>, le même que pour regarder tes films.</p>
-    <form id="login-form">
-      <label for="username">Identifiant</label>
-      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-      <label for="password">Mot de passe</label>
-      <div class="pw">
-        <input id="password" name="password" type="password" autocomplete="current-password" required>
-        <button type="button" id="toggle-pw" class="quiet" aria-pressed="false">Afficher</button>
-      </div>
-      <p id="login-error" role="alert" hidden></p>
-      <button id="login-submit" type="submit">Se connecter</button>
-    </form>
-    <p class="fine">Ton mot de passe est vérifié par LA TV. Il n’est jamais enregistré ici.</p>
+    <h1>Connecte-toi d’abord à LA TV</h1>
+    <p class="lede">L’assistant s’ouvre avec ton compte <strong>LA TV</strong>. Connecte-toi à LA TV dans ce navigateur, puis reviens ici par le menu « Assistant ».</p>
+    <p id="login-error" role="alert" hidden></p>
+    <a class="button" href="/web/">Ouvrir LA TV</a>
   </section>
 
   <section id="chat" hidden>
     <div class="bar">
       <p class="brand">Assistant <span>LA TV</span></p>
-      <button type="button" id="logout" class="quiet">Se déconnecter</button>
+      <a class="button quiet" href="/web/">Retour à LA TV</a>
     </div>
     <div class="scroll">
       <p class="lede">Bonjour <strong id="who"></strong>. Pose ta question, ou pars d’un exemple :</p>
@@ -53,6 +43,6 @@
     </form>
   </section>
 </main>
-<script src="/static/app.js"></script>
+<script src="static/app.js"></script>
 </body>
 </html>

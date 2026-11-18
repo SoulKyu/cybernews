@@ -1,5 +1,7 @@
 'use strict';
 // Client du chat library-agent. Aucune dépendance.
+// La page est servie à la même adresse que Jellyfin web : elle lit la session Jellyfin du navigateur
+// et l'échange contre une session de l'assistant. Personne ne saisit de mot de passe ici.
 // Tout texte reçu (réponses de l'agent, erreurs) passe par textContent, jamais innerHTML.
 const $ = (id) => document.getElementById(id);
 const WAIT_HINTS = [
@@ -11,7 +13,7 @@ const GENERIC_ERROR = 'Ça n’a pas marché. Réessaie dans un instant.';
 let waitTimer = null;
 
 async function api(method, path, body) {
-  const res = await fetch(path, {
+  const res = await fetch(path, { // chemins relatifs : la page vit sous un préfixe (/assistant/)
     method,
     credentials: 'same-origin',
     headers: body ? {'Content-Type': 'application/json'} : {},
@@ -62,17 +64,49 @@ function setBusy(busy) {
   $('status').scrollIntoView({block: 'end'});
 }
 
-async function enterChat(name) {
-  $('who').textContent = name;
-  $('log').replaceChildren();
-  show('chat');
-  const {status, data} = await api('GET', '/api/history');
-  if (status === 200) (data.messages || []).forEach((m) => addMessage(m.role, m.text));
+// Jeton de la session Jellyfin web de ce navigateur ; null = pas connecté à Jellyfin ici.
+function jellyfinToken() {
+  try {
+    const servers = JSON.parse(localStorage.getItem('jellyfin_credentials') || '{}').Servers || [];
+    const server = servers.find((s) => s && typeof s.AccessToken === 'string' && s.AccessToken);
+    return server ? server.AccessToken : null;
+  } catch {
+    return null; // stockage bloqué ou contenu illisible
+  }
 }
 
-function expire() {
+// Ouvre (ou rouvre) la session de l'assistant avec le compte Jellyfin du navigateur.
+// Rend {name} en cas de succès, {error} sinon (error vide = simplement pas connecté à Jellyfin).
+async function connect() {
+  const token = jellyfinToken();
+  try {
+    if (!token) {
+      await api('POST', 'api/logout', {}); // déconnecté de Jellyfin = déconnecté de l'assistant
+      return {error: ''};
+    }
+    const {status, data} = await api('POST', 'api/sso', {token});
+    if (status === 200) return {name: data.name};
+    return {error: status === 401 ? '' : (data.error || GENERIC_ERROR)};
+  } catch {
+    return {error: 'Connexion impossible pour le moment. Réessaie dans un instant.'};
+  }
+}
+
+function showLogin(error) {
+  setAlert('login-error', error);
   show('login');
-  setAlert('login-error', 'Ta session a expiré. Reconnecte-toi.');
+}
+
+async function start() {
+  const session = await connect();
+  if (!session.name) { showLogin(session.error); return; }
+  $('who').textContent = session.name;
+  $('log').replaceChildren();
+  show('chat');
+  try {
+    const {status, data} = await api('GET', 'api/history');
+    if (status === 200) (data.messages || []).forEach((m) => addMessage(m.role, m.text));
+  } catch { /* l'historique est un confort : la conversation reste utilisable sans lui */ }
 }
 
 async function send(text) {
@@ -83,9 +117,14 @@ async function send(text) {
   $('msg').value = '';
   setBusy(true);
   try {
-    const {status, data} = await api('POST', '/api/chat', {text});
+    let {status, data} = await api('POST', 'api/chat', {text});
+    if (status === 401) { // session de l'assistant expirée : on la rouvre sans rien demander
+      const session = await connect();
+      if (!session.name) { showLogin(session.error); return; }
+      if (session.name !== $('who').textContent) { location.reload(); return; } // autre compte Jellyfin entre-temps
+      ({status, data} = await api('POST', 'api/chat', {text}));
+    }
     if (status === 200) addMessage('agent', data.reply);
-    else if (status === 401) expire();
     else setAlert('chat-error', data.error || GENERIC_ERROR);
   } catch {
     setAlert('chat-error', 'Connexion perdue. Ta question est peut-être encore en cours : recharge la page dans une minute.');
@@ -93,42 +132,6 @@ async function send(text) {
     setBusy(false);
   }
 }
-
-$('login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  setAlert('login-error', '');
-  $('login-submit').disabled = true;
-  try {
-    const {status, data} = await api('POST', '/api/login', {
-      username: $('username').value.trim(),
-      password: $('password').value,
-    });
-    $('password').value = '';
-    if (status === 200) {
-      await enterChat(data.name);
-    } else {
-      setAlert('login-error', data.error || GENERIC_ERROR);
-      $('password').focus();
-    }
-  } catch {
-    setAlert('login-error', 'Connexion impossible pour le moment. Réessaie dans un instant.');
-  } finally {
-    $('login-submit').disabled = false;
-  }
-});
-
-$('toggle-pw').addEventListener('click', () => {
-  const reveal = $('password').type === 'password';
-  $('password').type = reveal ? 'text' : 'password';
-  $('toggle-pw').textContent = reveal ? 'Masquer' : 'Afficher';
-  $('toggle-pw').setAttribute('aria-pressed', String(reveal));
-});
-
-$('logout').addEventListener('click', async () => {
-  try { await api('POST', '/api/logout', {}); } catch { /* la session expirera côté serveur */ }
-  setAlert('login-error', '');
-  show('login');
-});
 
 $('composer').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -143,32 +146,15 @@ $('msg').addEventListener('keydown', (e) => {
 });
 
 // Boutons de question toute faite : data-prompt remplit la saisie, data-send envoie directement.
-// « {titre} » est remplacé par le champ #title quand la page en a un (variante guidée).
 document.querySelectorAll('[data-prompt]').forEach((button) => {
   button.addEventListener('click', () => {
-    let text = button.dataset.prompt;
-    if (text.includes('{titre}')) {
-      const title = $('title');
-      const value = title.value.trim();
-      title.setAttribute('aria-invalid', String(!value));
-      if (!value) { title.focus(); return; }
-      text = text.replace('{titre}', value);
-    }
     if ('send' in button.dataset) {
-      send(text);
+      send(button.dataset.prompt);
     } else {
-      $('msg').value = text;
+      $('msg').value = button.dataset.prompt;
       $('msg').focus();
     }
   });
 });
 
-(async () => {
-  try {
-    const {status, data} = await api('GET', '/api/me');
-    if (status === 200) await enterChat(data.name);
-    else show('login');
-  } catch {
-    show('login');
-  }
-})();
+start();

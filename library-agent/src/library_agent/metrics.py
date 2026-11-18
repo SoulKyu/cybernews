@@ -5,7 +5,7 @@ import time
 from prometheus_client import Counter, Gauge
 
 MESSAGES = Counter('libraryagent_messages_total', 'Messages reçus par le chat', ['status'])  # ok|rate_limited|error
-LOGINS = Counter('libraryagent_logins_total', 'Tentatives de connexion', ['status'])  # ok|bad_credentials|rate_limited|denied|upstream_error
+LOGINS = Counter('libraryagent_logins_total', 'Tentatives de connexion', ['status'])  # ok|bad_credentials|denied|upstream_error
 LLM_TOKENS = Counter('libraryagent_llm_tokens_total', 'Tokens LLM consommés', ['model'])
 LLM_ERRORS = Counter('libraryagent_llm_errors_total', 'Appels LLM en échec', ['status'])
 AUDIT_ACTIONS = Counter('libraryagent_audit_actions_total', 'Actions mutantes auditées', ['action'])

@@ -56,6 +56,8 @@ spec:
               value: {{ .Values.jellyfinUrl | quote }}
             - name: PUBLIC_ORIGIN
               value: {{ .Values.publicOrigin | default (printf "https://%s" .Values.ingress.host) | quote }}
+            - name: BASE_PATH
+              value: {{ .Values.basePath | quote }}
             - name: ALLOWED_USERS
               value: {{ .Values.allowedUsers | quote }}
             - name: SESSION_TTL_DAYS

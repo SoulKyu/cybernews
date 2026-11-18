@@ -1,4 +1,4 @@
-"""Serveur HTTP (stdlib) : page de chat + API JSON (/api/*) + /metrics + /healthz + /livez.
+"""Serveur HTTP (stdlib) : page de chat + API JSON (api/*) sous BASE_PATH, et /metrics + /healthz + /livez à la racine.
 
 Le thread HTTP ne touche jamais à SQLite (la connexion appartient au thread de la boucle asyncio) :
 il valide la requête (origine, type, taille), soumet une coroutine api_* à la boucle et attend son Reply.
@@ -30,8 +30,8 @@ from . import metrics as M
 from .agent import AgentDeps, build_agent
 from .arr import ArrClients
 from .config import Settings
-from .jellyfin import JellyfinError, authenticate
-from .limits import LoginLimiter, RateLimiter
+from .jellyfin import JellyfinError, verify_token
+from .limits import RateLimiter
 from .models import mistral_responses
 from .store import Store
 
@@ -40,7 +40,6 @@ log = logging.getLogger('library_agent.server')
 MAX_BODY_BYTES = 16_384
 MAX_TEXT_CHARS = 4000
 HISTORY_VIEW_MESSAGES = 40
-IP_FAILURE_FACTOR = 4  # une IP peut être partagée (foyer, NAT) : seuil plus large que par identifiant
 STATIC_DIR = Path(__file__).parent / 'static'
 STATIC_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -82,8 +81,6 @@ class App:
         self.client = httpx.AsyncClient(timeout=settings.fetch_timeout_s)
         self.clients = ArrClients.from_settings(settings, self.client)
         self.rate = RateLimiter(settings.user_cooldown_s, settings.global_per_minute)
-        self.login_users = LoginLimiter(settings.login_max_failures, settings.login_window_s)
-        self.login_ips = LoginLimiter(settings.login_max_failures * IP_FAILURE_FACTOR, settings.login_window_s)
         self.static = load_static()
         self.sem = asyncio.Semaphore(settings.max_concurrent)
         self.thread_locks: dict[str, asyncio.Lock] = {}
@@ -135,41 +132,32 @@ def session_user(app: App, token: str | None) -> tuple[str, str] | None:
     return session
 
 
-async def api_me(app: App, token: str | None) -> Reply:
-    user = session_user(app, token)
-    if user is None:
-        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
-    return Reply(200, {'name': user[1]})
-
-
-async def api_login(app: App, ip: str, username: str, password: str) -> Reply:
-    now = time.time()
-    name_key = username.lower()
-    if app.login_ips.blocked(ip, now) or app.login_users.blocked(name_key, now):
-        M.LOGINS.labels(status='rate_limited').inc()
-        return Reply(429, {'error': 'Trop d’essais. Réessaie dans quelques minutes.'})
+async def api_sso(app: App, old_token: str | None, jellyfin_token: str) -> Reply:
+    """Échange le jeton de Jellyfin web (lu par la page dans le stockage du navigateur) contre une session de l'agent.
+    Le jeton Jellyfin n'est ni stocké ni loggué."""
+    if old_token:  # une session par navigateur : celle du compte précédent ne survit pas à un changement d'utilisateur
+        app.store.delete_session(hash_token(old_token))
+    stale = bool(old_token)
     try:
-        user = await authenticate(app.client, app.settings.jellyfin_url, username, password)
+        user = await verify_token(app.client, app.settings.jellyfin_url, jellyfin_token)
     except JellyfinError as e:
-        log.warning('login: Jellyfin indisponible (%s)', e)
+        log.warning('sso: Jellyfin indisponible (%s)', e)
         M.LOGINS.labels(status='upstream_error').inc()
-        return Reply(503, {'error': 'Connexion impossible pour le moment. Réessaie dans un instant.'})
+        return Reply(503, {'error': 'Connexion impossible pour le moment. Réessaie dans un instant.'}, clear_cookie=stale)
     if user is None:
-        app.login_ips.fail(ip, now)
-        app.login_users.fail(name_key, now)
         M.LOGINS.labels(status='bad_credentials').inc()
-        log.info('login refusé depuis %s', ip)
-        return Reply(401, {'error': 'Identifiant ou mot de passe incorrect.'})
+        return Reply(401, {'error': 'Connecte-toi d’abord à LA TV.'}, clear_cookie=stale)
     allowed = app.settings.allowed_users
     if allowed and user.name.lower() not in allowed:
         M.LOGINS.labels(status='denied').inc()
-        app.audit(user.name, 'denied', f'connexion hors liste depuis {ip}')
-        return Reply(403, {'error': 'Ton compte n’a pas accès à l’assistant. Demande à l’administrateur.'})
-    app.login_users.reset(name_key)
+        app.audit(user.name, 'denied', 'connexion hors liste')
+        return Reply(403, {'error': 'Ton compte n’a pas accès à l’assistant. Demande à l’administrateur.'},
+                     clear_cookie=stale)
     token = secrets.token_urlsafe(32)
-    app.store.create_session(hash_token(token), user.id, user.name, now + app.settings.session_ttl_days * 86400)
+    app.store.create_session(hash_token(token), user.id, user.name,
+                             time.time() + app.settings.session_ttl_days * 86400)
     M.LOGINS.labels(status='ok').inc()
-    app.audit(user.name, 'login', f'depuis {ip}')
+    app.audit(user.name, 'login', 'sso')
     return Reply(200, {'name': user.name}, set_token=token)
 
 
@@ -249,9 +237,20 @@ async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
 def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]):
     """submit(coro) exécute une coroutine api_* sur la boucle asyncio et rend son Reply (testable)."""
     s = app.settings
+    base = s.base_path
     secure = s.public_origin.startswith('https://')
-    cookie_name = '__Host-la' if secure else 'la'  # le préfixe __Host- exige Secure (donc https)
-    cookie_attrs = 'Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if secure else '')
+    # Sous un préfixe, Path=<préfixe> : le cookie n'est jamais envoyé à Jellyfin, servi à la même adresse.
+    # __Host- exige Path=/ ; les deux préfixes exigent Secure (donc https).
+    cookie_name = ('__Secure-la' if base else '__Host-la') if secure else 'la'
+    cookie_attrs = f'Path={base or "/"}; HttpOnly; SameSite=Strict' + ('; Secure' if secure else '')
+
+    def public_path(raw: str) -> str | None:
+        """Chemin sans le préfixe public ; None hors du préfixe ; '' pour le préfixe sans barre finale."""
+        if not base:
+            return raw
+        if raw == base:
+            return ''
+        return raw[len(base):] if raw.startswith(base + '/') else None
 
     class _Handler(BaseHTTPRequestHandler):
         timeout = 30  # un client muet ne garde pas un thread indéfiniment
@@ -301,32 +300,38 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
                 self._json(Reply(500, {'error': 'Erreur interne.'}))
 
         def do_GET(self) -> None:  # noqa: N802
-            path = self.path.split('?', 1)[0]
+            raw = self.path.split('?', 1)[0]
+            # Sondes et métriques : à la racine (kubelet et Prometheus parlent au pod), jamais sous le préfixe public
+            if raw == '/livez':
+                self._send(200, b'ok')
+                return
+            if raw == '/healthz':
+                if M.heartbeat_age() < 120:
+                    self._send(200, b'ok')
+                else:
+                    self._send(503, b'stale')
+                return
+            if raw == '/metrics':
+                self._send(200, generate_latest(), CONTENT_TYPE_LATEST)
+                return
+            path = public_path(raw)
+            if path == '':  # /assistant -> /assistant/ : les liens de la page sont relatifs
+                self._send(308, b'', headers={'Location': base + '/'})
+                return
             if path == '/':
                 path = '/static/index.html'
             if path in app.static:
                 body, ctype = app.static[path]
                 cache = 'no-store' if path.endswith('.html') else 'public, max-age=3600'
                 self._send(200, body, ctype, {'Cache-Control': cache})
-            elif path == '/api/me':
-                self._api(api_me(app, self._token()))
             elif path == '/api/history':
                 self._api(api_history(app, self._token()))
-            elif path == '/livez':
-                self._send(200, b'ok')
-            elif path == '/healthz':
-                if M.heartbeat_age() < 120:
-                    self._send(200, b'ok')
-                else:
-                    self._send(503, b'stale')
-            elif path == '/metrics':
-                self._send(200, generate_latest(), CONTENT_TYPE_LATEST)
             else:
                 self._send(404, b'not found')
 
         def do_POST(self) -> None:  # noqa: N802
-            path = self.path.split('?', 1)[0]
-            if path not in ('/api/login', '/api/chat', '/api/logout'):
+            path = public_path(self.path.split('?', 1)[0])
+            if path not in ('/api/sso', '/api/chat', '/api/logout'):
                 self._send(404, b'not found')
                 return
             # Anti-CSRF : un autre site (ou un autre sous-domaine) ne peut ni forger Origin ni poster du JSON sans préflight
@@ -353,15 +358,12 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
             if not isinstance(data, dict):
                 self._json(Reply(400, {'error': 'Requête invalide.'}))
                 return
-            if path == '/api/login':
-                username, password = data.get('username'), data.get('password')
-                if not (isinstance(username, str) and isinstance(password, str)
-                        and 0 < len(username) <= 128 and 0 < len(password) <= 1024):
-                    self._json(Reply(400, {'error': 'Identifiant et mot de passe requis.'}))
+            if path == '/api/sso':
+                jellyfin_token = data.get('token')
+                if not (isinstance(jellyfin_token, str) and 0 < len(jellyfin_token) <= 256):
+                    self._json(Reply(400, {'error': 'Requête invalide.'}))
                     return
-                # X-Real-IP est posé par ingress-nginx, seul client autorisé par la NetworkPolicy
-                ip = self.headers.get('X-Real-IP') or self.client_address[0]
-                self._api(api_login(app, ip, username, password))
+                self._api(api_sso(app, self._token(), jellyfin_token))
             elif path == '/api/chat':
                 text = data.get('text')
                 if not isinstance(text, str):
@@ -408,7 +410,8 @@ def serve(settings: Settings) -> None:
         server = ThreadingHTTPServer(('0.0.0.0', settings.http_port), make_handler(app, submit))
         server.daemon_threads = False  # server_close() attend que les réponses en cours soient écrites
         threading.Thread(target=server.serve_forever, name='http', daemon=True).start()
-        log.info('chat %s + /metrics + /healthz sur le port %d', settings.public_origin, settings.http_port)
+        log.info('chat %s%s/ + /metrics + /healthz sur le port %d', settings.public_origin, settings.base_path,
+                 settings.http_port)
         M.heartbeat()  # 1er battement immédiat : /healthz ne ment pas avant la 1re boucle
         hb = asyncio.create_task(_heartbeat_loop())
         purge = asyncio.create_task(_purge_loop(app))

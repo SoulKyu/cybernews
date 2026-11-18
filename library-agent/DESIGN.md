@@ -169,7 +169,20 @@ le JavaScript ne connaît que ces identifiants :
 
 `demo.js` simule le serveur pour les maquettes et n'est pas livré.
 
-## 7. Passage en production
+## 7. Depuis la connexion automatique (2026-11-18)
+
+La page livrée (`src/library_agent/static/`) n'a plus d'écran de connexion : elle reprend la session Jellyfin du
+navigateur (spec §12). Les maquettes de `docs/mockups/` montrent l'état d'avant et ne sont plus tenues à jour.
+
+| Élément | Rôle |
+|---|---|
+| `#login` | Vue « Connecte-toi d'abord à LA TV » : un texte, `#login-error`, un lien `a.button` vers `/web/` |
+| `.bar a.button` | « Retour à LA TV », à la place de « Se déconnecter » |
+| `#who` | Prénom, dans « Bonjour … » |
+
+Les liens de la page sont relatifs (`static/app.css`, `api/chat`) : elle est servie sous `/assistant/`.
+
+## 8. Passage en production
 
 - La variante retenue est copiée dans `src/library_agent/static/` : `index.html`, `app.css`, `app.js` (= `chat.js`).
 - Les feuilles de style et les polices sont téléchargées une fois, à version exacte, et commitées dans `static/`.

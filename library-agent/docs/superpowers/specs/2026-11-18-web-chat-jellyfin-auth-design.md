@@ -189,3 +189,48 @@ Risques qui restent :
 1. **Variante visuelle** : B « Salle obscure », la plus simple possible, avec une attention particulière à l'adaptation à toutes les tailles d'écran (`DESIGN.md` §5).
 2. **Durée de session** : 30 jours, sans revalidation auprès de Jellyfin (§2).
 3. **Suppression de Messenger** : définitive, y compris le secret Vault s'il a été écrit.
+
+## 12. Évolution du 2026-11-18 : connexion automatique depuis Jellyfin
+
+Décidée après la première mise en service. Elle remplace les §4 (connexion par mot de passe) et une partie des §5 à §7.
+
+**Demandes** : un bouton pour revenir à Jellyfin ; ne pas se reconnecter quand on vient de Jellyfin ; n'ouvrir
+l'assistant qu'à ceux qui en viennent.
+
+**Principe** : la page est servie à la même adresse que Jellyfin web, sous `/assistant/`. Jellyfin web garde sa
+session dans le stockage local du navigateur (`jellyfin_credentials`), lisible seulement par une page de la même adresse.
+
+1. La page lit le jeton Jellyfin et l'envoie à `POST api/sso` `{"token"}`.
+2. L'agent appelle `GET {JELLYFIN_URL}/Users/Me` avec `Authorization: MediaBrowser Token="<jeton>"`, sans `Client=`
+   ni `Device=` : avec eux, Jellyfin renommerait l'appareil de l'utilisateur.
+3. 200 → l'agent ferme la session précédente de ce navigateur, en ouvre une nouvelle et oublie le jeton. Il ne le
+   révoque pas : c'est la session Jellyfin de l'utilisateur.
+4. Pas de jeton, ou jeton refusé → la page affiche « Connecte-toi d'abord à LA TV » avec un lien vers `/web/`.
+
+La vérification a lieu à chaque ouverture de la page : se déconnecter de Jellyfin, ou y changer de compte, vaut pour l'assistant.
+
+**Ce qui disparaît** : le formulaire et toute saisie de mot de passe, `POST /api/login`, `GET /api/me`, le limiteur
+d'échecs de connexion, la lecture de `X-Real-IP`, le nom d'hôte `library-agent.public.soulkyu.net` et son certificat.
+
+**Ce qui change**
+
+| Sujet | Avant | Maintenant |
+|---|---|---|
+| Adresse | `https://library-agent.public.soulkyu.net/` | `https://jellyfin.public.soulkyu.net/assistant/` (`BASE_PATH=/assistant`) |
+| Cookie | `__Host-la; Path=/` | `__Secure-la; Path=/assistant` (jamais envoyé à Jellyfin ; `__Host-` exigerait `Path=/`) |
+| Routes publiques | `/`, `/static/*`, `/api/*` | les mêmes sous `/assistant` ; `/assistant` redirige vers `/assistant/` |
+| Sondes, métriques | à la racine | inchangé, et absentes sous `/assistant` |
+| Ingress | hôte dédié, trois chemins | un Ingress dans `library-agent` pour l'hôte de Jellyfin, chemin `/assistant` en préfixe simple |
+| Barre de la page | « Se déconnecter » | « Retour à LA TV » (lien vers `/web/`) |
+
+**Sur « n'y accéder que depuis Jellyfin »** : un contrôle de l'en-tête `Referer` ne protégerait rien (il se forge, et
+les liens du menu Jellyfin ne l'envoient pas). La garantie réelle est qu'il faut une session Jellyfin valide.
+
+**Risques**
+
+- Même adresse, même zone de confiance : le script de la page lit le jeton Jellyfin. Une faille dans la page
+  exposerait les sessions Jellyfin, administrateur compris. Parades : CSP sans `unsafe-inline`, aucun HTML injecté,
+  aucun script tiers.
+- Application mobile Jellyfin : le lien s'ouvre dans le navigateur du téléphone, qui n'a pas la session de
+  l'application. Il faut s'y connecter une fois à Jellyfin web.
+- Non vérifié sans compte de test : que Jellyfin 12.4 accepte l'en-tête réduit à `Token=` sur `/Users/Me`.

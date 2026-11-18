@@ -10,9 +10,11 @@ httpPort: 8080
 llmBaseUrl: ""
 agentModel: mistral-large-latest  # ex. cyber/mistral-large-4 via la passerelle
 
-# Chat web : l'identité est vérifiée par Jellyfin (AuthenticateByName), aucun secret à fournir
+# Chat web : la page doit être servie à la même adresse que Jellyfin web (ingress.host = hôte de Jellyfin,
+# basePath = /assistant) ; elle reprend la session Jellyfin du navigateur, aucun secret à fournir.
 jellyfinUrl: http://jellyfin.jellyfin.svc.cluster.local:8096
 publicOrigin: ""          # vide = https://<ingress.host> ; origine exacte exigée sur les POST (anti-CSRF)
+basePath: ""              # ex. /assistant ; vide = l'hôte entier (développement)
 allowedUsers: ""          # CSV d'identifiants Jellyfin autorisés ; vide = tout compte actif
 sessionTtlDays: 30
 

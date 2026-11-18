@@ -55,10 +55,9 @@ h1 {
 }
 .lede { color: var(--text-soft); }
 .lede strong { color: var(--text); }
-.fine { margin-top: var(--size-4); font-size: .9rem; color: var(--text-soft); }
 
 label { display: block; margin-bottom: var(--size-1); font-weight: 700; }
-input, textarea {
+textarea {
   width: 100%;
   min-width: 0;
   min-height: 3rem;
@@ -70,11 +69,10 @@ input, textarea {
   color: var(--text);
   font: inherit;
 }
-input { margin-bottom: var(--size-3); }
 textarea { resize: none; }
 ::placeholder { color: var(--text-soft); opacity: 1; }
 
-button {
+button, .button {
   flex: none;
   min-height: 3rem;
   padding: 0 var(--size-4);
@@ -87,15 +85,14 @@ button {
   cursor: pointer;
   touch-action: manipulation;
 }
+.button { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 button:disabled { opacity: .5; cursor: wait; }
 .quiet { background: transparent; border-color: var(--edge); color: var(--text); font-weight: 400; }
 @media (hover: hover) { .quiet:hover { border-color: var(--accent); } }
 
 /* Connexion : centrée quand l'écran est grand, en haut et défilable quand il est petit */
 #login { width: 100%; max-width: 28rem; margin: auto; padding: var(--size-5) var(--pad-right) var(--size-5) var(--pad-left); }
-#login-submit { width: 100%; }
-.pw { display: flex; gap: var(--size-2); margin-bottom: var(--size-3); }
-.pw input { flex: 1; margin-bottom: 0; }
+#login .button { display: flex; margin-top: var(--size-5); }
 
 /* Conversation : barre, zone défilante, saisie. Seule la zone du milieu défile. */
 #chat:not([hidden]) { display: grid; flex: 1; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
