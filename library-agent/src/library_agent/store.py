@@ -1,4 +1,4 @@
-"""SQLite : idempotence des webhooks (mid), historique de conversation par thread (JSON pydantic-ai),
+"""SQLite : sessions web (empreinte du jeton), historique de conversation par thread (JSON pydantic-ai),
 audit des actions mutantes. Un seul fichier state.db sur le PVC (1 replica RWO).
 """
 
@@ -13,10 +13,6 @@ SCHEMA_VERSION = 1
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS seen_mids (
-  mid TEXT PRIMARY KEY,
-  seen_at REAL NOT NULL
-);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
@@ -36,7 +32,6 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
-CREATE INDEX IF NOT EXISTS idx_seen_at ON seen_mids(seen_at);
 """
 
 
@@ -55,20 +50,6 @@ class Store:
 
     def close(self) -> None:
         self.db.close()
-
-    # ---------- idempotence webhook ----------
-
-    def seen_mid(self, mid: str) -> bool:
-        return self.db.execute('SELECT 1 FROM seen_mids WHERE mid=?', (mid,)).fetchone() is not None
-
-    def mark_mid(self, mid: str, now: float | None = None) -> bool:
-        """True si nouveau (inséré), False si doublon."""
-        try:
-            with self.db:
-                self.db.execute('INSERT INTO seen_mids VALUES (?, ?)', (mid, now or time.time()))
-            return True
-        except sqlite3.IntegrityError:
-            return False
 
     # ---------- sessions web (seule l'empreinte SHA-256 du jeton est stockée) ----------
 
@@ -132,13 +113,12 @@ class Store:
     # ---------- purge ----------
 
     def purge(self, retention_days: int, audit_retention_days: int = 0, now: float | None = None) -> None:
-        """Supprime mids/conversations/audit au-delà de leur rétention respective (0 = jamais)."""
+        """Supprime sessions expirées, et conversations/audit au-delà de leur rétention (0 = jamais)."""
         now = now or time.time()
         with self.db:
             self.db.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
             if retention_days > 0:
                 cutoff = now - retention_days * 86400
-                self.db.execute('DELETE FROM seen_mids WHERE seen_at < ?', (cutoff,))
                 self.db.execute('DELETE FROM conversations WHERE updated_at < ?', (cutoff,))
             if audit_retention_days > 0:
                 self.db.execute('DELETE FROM audit WHERE ts < ?', (now - audit_retention_days * 86400,))

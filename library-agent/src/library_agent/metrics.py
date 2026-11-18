@@ -4,11 +4,10 @@ import time
 
 from prometheus_client import Counter, Gauge
 
-MESSAGES = Counter('libraryagent_messages_total', 'Messages Messenger reçus', ['status'])  # ok|denied|rate_limited|duplicate|malformed|not_ready|error|send_failed
+MESSAGES = Counter('libraryagent_messages_total', 'Messages reçus par le chat', ['status'])  # ok|rate_limited|error
+LOGINS = Counter('libraryagent_logins_total', 'Tentatives de connexion', ['status'])  # ok|bad_credentials|rate_limited|denied|upstream_error
 LLM_TOKENS = Counter('libraryagent_llm_tokens_total', 'Tokens LLM consommés', ['model'])
 LLM_ERRORS = Counter('libraryagent_llm_errors_total', 'Appels LLM en échec', ['status'])
-WEBHOOK_BAD_SIG = Counter('libraryagent_webhook_bad_signature_total', 'POST webhook avec signature invalide')
-SEND_FAILURES = Counter('libraryagent_send_failures_total', 'Échecs d\'envoi Send API')
 AUDIT_ACTIONS = Counter('libraryagent_audit_actions_total', 'Actions mutantes auditées', ['action'])
 HEARTBEAT = Gauge('libraryagent_heartbeat_timestamp', 'Dernière boucle de service OK (unix)')
 
