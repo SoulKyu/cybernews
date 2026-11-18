@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import http.client as http_client
 import json
+import socket
+import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -250,6 +252,8 @@ def running(tmp_path, **kw):
     app = submit(_make())  # Store ouvert dans le thread de la boucle, comme en production
     app.loop = loop
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), S.make_handler(app, submit))
+    app.unhandled = []  # exceptions sorties d'un handler HTTP (trace dans les logs en production)
+    httpd.handle_error = lambda request, client_address: app.unhandled.append(sys.exc_info()[1])
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         yield app, httpd.server_address[1]
@@ -433,3 +437,29 @@ def test_internal_failure_is_a_json_500_without_details(srv, monkeypatch):
     monkeypatch.setattr(S, 'verify_token', boom)
     status, body, _ = _post(port, '/api/sso', {'token': 'jf-token'})
     assert status == 500 and json.loads(body) == {'error': 'Erreur interne.'}
+
+
+def test_client_gone_before_the_reply_is_not_an_error(srv, monkeypatch, caplog):
+    """Téléphone verrouillé ou autre appli pendant l'attente : la réponse reste dans l'historique, sans trace d'erreur."""
+    app, port = srv
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    finished = threading.Event()
+
+    async def slow_run(a, thread_id, sender, text):
+        await asyncio.sleep(0.4)
+        finished.set()
+        return 'x' * 200_000  # assez gros pour que l'écriture échoue sur une connexion fermée
+
+    monkeypatch.setattr(S, 'run_agent', slow_run)
+    pair = _post(port, '/api/sso', {'token': 'jf-token'})[2]['Set-Cookie'].split(';')[0]
+    body = json.dumps({'text': 'salut'}).encode()
+    sock = socket.create_connection(('127.0.0.1', port))
+    sock.sendall(b'POST /api/chat HTTP/1.1\r\nHost: x\r\nOrigin: ' + ORIGIN.encode() + b'\r\nContent-Type: application/json\r\n'
+                 b'Cookie: ' + pair.encode() + b'\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b'\x01\x00\x00\x00\x00\x00\x00\x00')  # fermeture brutale (RST)
+    sock.close()
+    assert finished.wait(5)
+    time.sleep(0.3)  # laisse le handler tenter d'écrire
+    assert app.unhandled == []
+    assert 'échec interne' not in caplog.text
+    assert _req(port, 'GET', '/api/history', headers={'Cookie': pair})[0] == 200  # le serveur répond toujours

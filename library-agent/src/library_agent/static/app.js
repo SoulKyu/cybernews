@@ -92,6 +92,22 @@ async function connect() {
   }
 }
 
+// Réponse perdue en route (réseau coupé, téléphone verrouillé, passage à une autre appli) : l'agent a continué
+// et l'a rangée dans l'historique. On l'y cherche pendant deux minutes et demie.
+async function recover(text) {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      const {status, data} = await api('GET', 'api/history');
+      if (status === 401) return null;
+      const messages = (status === 200 && data.messages) || [];
+      const [question, reply] = messages.slice(-2);
+      if (reply && question.role === 'user' && question.text === text && reply.role === 'agent') return reply.text;
+    } catch { /* toujours hors ligne */ }
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+  }
+  return null;
+}
+
 function showLogin(error) {
   setAlert('login-error', error);
   show('login');
@@ -127,7 +143,9 @@ async function send(text) {
     if (status === 200) addMessage('agent', data.reply);
     else setAlert('chat-error', data.error || GENERIC_ERROR);
   } catch {
-    setAlert('chat-error', 'Connexion perdue. Ta question est peut-être encore en cours : recharge la page dans une minute.');
+    const reply = await recover(text);
+    if (reply) addMessage('agent', reply);
+    else setAlert('chat-error', 'Connexion perdue, et je n’ai pas retrouvé la réponse. Repose ta question.');
   } finally {
     setBusy(false);
   }

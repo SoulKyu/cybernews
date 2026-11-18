@@ -10,7 +10,8 @@ app = typer.Typer(help='library-agent : assistant web pour le debug/acquisition 
 
 def _configure_logging() -> None:
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
-    logging.getLogger('httpx').setLevel(logging.WARNING)
+    for name in ('httpx', 'httpx2'):  # une ligne INFO par appel sortant, sans intérêt en production
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 @app.command()
