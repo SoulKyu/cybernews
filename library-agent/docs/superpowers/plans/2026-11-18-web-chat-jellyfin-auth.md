@@ -2693,10 +2693,10 @@ par :
 
 ````yaml
           # l'aide doit s'AFFICHER : un point d'entrée muet (code 0 sans rien faire) ne doit pas passer le gate
-          docker run --rm --read-only library-agent:scan --help | grep -q serve
-          docker run --rm --read-only library-agent:scan revoke --help | grep -q -- --user
+          docker run --rm --read-only library-agent:scan --help | grep serve > /dev/null   # pas grep -q : il ferme le tube avant la fin de l'aide
+          docker run --rm --read-only library-agent:scan revoke --help | grep -- --user > /dev/null
           # le vrai point d'entrée importe server/agent et lit static/ : un import cassé ne doit pas passer le gate
-          docker run --rm --read-only library-agent:scan python -c "import library_agent.server as s, library_agent.agent, library_agent.arr; assert '/static/index.html' in s.load_static()" > /dev/null
+          docker run --rm --read-only --entrypoint python library-agent:scan -c "import library_agent.server as s, library_agent.agent, library_agent.arr; assert '/static/index.html' in s.load_static()"
 ````
 
 - [ ] **Step 7: Vérifier l'image en local**
@@ -2704,7 +2704,7 @@ par :
 ````bash
 docker build -t library-agent:dev .
 docker run --rm --read-only library-agent:dev --help | grep serve
-docker run --rm --read-only library-agent:dev python -c "import library_agent.server as s; print(sorted(s.load_static()))"
+docker run --rm --read-only --entrypoint python library-agent:dev -c "import library_agent.server as s; print(sorted(s.load_static()))"
 ````
 
 Expected: la ligne `serve` de l'aide, puis la liste des sept fichiers `/static/...`.
