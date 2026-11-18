@@ -26,7 +26,7 @@ jobs:
           version: "0.13.4"  # même uv que l'image : le résolveur du contrôle de lock ne dérive pas
       - run: uv sync --group dev
         working-directory: library-agent
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310  # v5.0.1 — avant pytest : sinon les tests Helm sont skippés
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.0.1 — avant pytest : sinon les tests Helm sont skippés
         with:
           version: v4.3.1
       - name: pytest
