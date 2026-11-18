@@ -8,20 +8,24 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer }}
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/proxy-body-size: 1m   # aligné sur MAX_BODY_BYTES du serveur
+    nginx.ingress.kubernetes.io/proxy-body-size: 64k        # le serveur refuse au-delà de 16 Ko
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "150"   # /api/chat attend la réponse de l'agent (120 s max)
+    nginx.ingress.kubernetes.io/limit-rpm: "120"            # par IP
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:
     - host: {{ .Values.ingress.host }}
       http:
-        paths:
-          - path: {{ .Values.webhookPath }}
-            pathType: Exact   # seul le webhook est exposé
+        paths:   # /metrics, /healthz et /livez ne sont pas routés
+          {{- range $path, $type := dict "/" "Exact" "/static" "Prefix" "/api" "Prefix" }}
+          - path: {{ $path }}
+            pathType: {{ $type }}
             backend:
               service:
-                name: {{ include "library-agent.fullname" . }}
+                name: {{ include "library-agent.fullname" $ }}
                 port:
-                  number: {{ .Values.httpPort }}
+                  number: {{ $.Values.httpPort }}
+          {{- end }}
   tls:
     - hosts:
         - {{ .Values.ingress.host }}

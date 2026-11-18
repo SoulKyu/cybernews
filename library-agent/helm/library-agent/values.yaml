@@ -4,16 +4,17 @@ image:
   pullPolicy: IfNotPresent
 
 httpPort: 8080
-webhookPath: /webhook
 
 # Vide = API Mistral directe. En prod : http://agentgateway.ai-gateway.svc.cluster.local:4000/v1
 # (la clé MISTRAL_API_KEY est alors celle du client ai-gateway, injectée par Vault).
 llmBaseUrl: ""
 agentModel: mistral-large-latest  # ex. cyber/mistral-large-4 via la passerelle
 
-messenger:
-  pageId: ""                # id de la Page (détecte 1:1 vs groupe) ; vide = répondre au thread
-  allowedSenderIds: ""      # CSV de PSID autorisés ; vide = tous les membres du groupe Messenger
+# Chat web : l'identité est vérifiée par Jellyfin (AuthenticateByName), aucun secret à fournir
+jellyfinUrl: http://jellyfin.jellyfin.svc.cluster.local:8096
+publicOrigin: ""          # vide = https://<ingress.host> ; origine exacte exigée sur les POST (anti-CSRF)
+allowedUsers: ""          # CSV d'identifiants Jellyfin autorisés ; vide = tout compte actif
+sessionTtlDays: 30
 
 # URLs internes des *arr (namespace.svc.cluster.local)
 arr:
@@ -29,7 +30,7 @@ agent:
   maxTokensPerDay: 0      # budget tokens/jour tous threads (0 = illimité) ; métrique libraryagent_llm_tokens_total
   historyRetentionDays: 30
 
-# Webhook public (Facebook exige un endpoint HTTPS) : ingress-nginx + cert-manager
+# Page de chat publique : ingress-nginx + cert-manager (seuls /, /static et /api sont routés)
 ingress:
   enabled: true
   className: nginx
@@ -41,18 +42,12 @@ secret:
   # ex. kubectl create secret generic <secret.name> --from-literal=MISTRAL_API_KEY=...
   name: library-agent-secrets
   mistralApiKey: ""
-  messengerPageAccessToken: ""
-  messengerAppSecret: ""
-  messengerVerifyToken: ""
   sonarrApiKey: ""
   radarrApiKey: ""
   prowlarrApiKey: ""
   jellyseerrApiKey: ""
   keys:
     mistralApiKey: MISTRAL_API_KEY
-    messengerPageAccessToken: MESSENGER_PAGE_ACCESS_TOKEN
-    messengerAppSecret: MESSENGER_APP_SECRET
-    messengerVerifyToken: MESSENGER_VERIFY_TOKEN
     sonarrApiKey: SONARR_API_KEY
     radarrApiKey: RADARR_API_KEY
     prowlarrApiKey: PROWLARR_API_KEY

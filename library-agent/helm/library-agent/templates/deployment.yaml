@@ -52,27 +52,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secret.name }}
                   key: {{ .Values.secret.keys.mistralApiKey }}
-            - name: MESSENGER_PAGE_ACCESS_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secret.name }}
-                  key: {{ .Values.secret.keys.messengerPageAccessToken }}
-            - name: MESSENGER_APP_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secret.name }}
-                  key: {{ .Values.secret.keys.messengerAppSecret }}
-            - name: MESSENGER_VERIFY_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secret.name }}
-                  key: {{ .Values.secret.keys.messengerVerifyToken }}
-            {{- if .Values.messenger.pageId }}
-            - name: MESSENGER_PAGE_ID
-              value: {{ .Values.messenger.pageId | quote }}
-            {{- end }}
-            - name: MESSENGER_ALLOWED_SENDER_IDS
-              value: {{ .Values.messenger.allowedSenderIds | quote }}
+            - name: JELLYFIN_URL
+              value: {{ .Values.jellyfinUrl | quote }}
+            - name: PUBLIC_ORIGIN
+              value: {{ .Values.publicOrigin | default (printf "https://%s" .Values.ingress.host) | quote }}
+            - name: ALLOWED_USERS
+              value: {{ .Values.allowedUsers | quote }}
+            - name: SESSION_TTL_DAYS
+              value: {{ .Values.sessionTtlDays | quote }}
             {{- if .Values.llmBaseUrl }}
             - name: LLM_BASE_URL
               value: {{ .Values.llmBaseUrl | quote }}
@@ -109,8 +96,6 @@ spec:
                   key: {{ .Values.secret.keys.jellyseerrApiKey }}
             - name: HTTP_PORT
               value: {{ .Values.httpPort | quote }}
-            - name: WEBHOOK_PATH
-              value: {{ .Values.webhookPath | quote }}
             - name: AGENT_TIMEOUT_S
               value: {{ .Values.agent.timeoutS | quote }}
             - name: MAX_CONCURRENT

@@ -39,8 +39,17 @@ def test_helm_template_if_available():
     deploy = next(d for d in docs if d['kind'] == 'Deployment')
     env = {e['name']: e for e in deploy['spec']['template']['spec']['containers'][0]['env']}
     assert env['MISTRAL_API_KEY']['valueFrom']['secretKeyRef']['name'] == 'library-agent-secrets'
-    # les secrets Messenger/*arr sont requis (fail-fast CreateContainerConfigError), pas optionnels
-    assert 'optional' not in env['MESSENGER_APP_SECRET']['valueFrom']['secretKeyRef']
+    # les clés *arr sont requises (fail-fast CreateContainerConfigError), pas optionnelles
+    assert 'optional' not in env['SONARR_API_KEY']['valueFrom']['secretKeyRef']
+    assert not [name for name in env if name.startswith('MESSENGER') or name == 'WEBHOOK_PATH']
+    assert env['JELLYFIN_URL']['value'] == 'http://jellyfin.jellyfin.svc.cluster.local:8096'
+    assert env['PUBLIC_ORIGIN']['value'] == 'https://library-agent.public.soulkyu.net'  # déduit de ingress.host
+    assert env['ALLOWED_USERS']['value'] == ''
+    # seuls la page, ses fichiers et l'API sont exposés : jamais /metrics
+    ingress = next(d for d in docs if d['kind'] == 'Ingress')
+    routed = {p['path']: p['pathType'] for p in ingress['spec']['rules'][0]['http']['paths']}
+    assert routed == {'/': 'Exact', '/static': 'Prefix', '/api': 'Prefix'}
+    assert ingress['metadata']['annotations']['nginx.ingress.kubernetes.io/proxy-read-timeout'] == '150'
     # le pod ne doit pas tourner en root
     sc = deploy['spec']['template']['spec']['securityContext']
     assert sc['runAsNonRoot'] and sc['runAsUser'] == 1000
