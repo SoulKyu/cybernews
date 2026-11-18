@@ -17,7 +17,9 @@ spec:
     - host: {{ .Values.ingress.host }}
       http:
         paths:   # /metrics, /healthz et /livez ne sont pas routés
-          {{- range $path, $type := dict "/" "Exact" "/static" "Prefix" "/api" "Prefix" }}
+          {{- $paths := dict "/" "Exact" "/static" "Prefix" "/api" "Prefix" }}
+          {{- if .Values.basePath }}{{ $paths = dict .Values.basePath "Prefix" }}{{ end }}
+          {{- range $path, $type := $paths }}
           - path: {{ $path }}
             pathType: {{ $type }}
             backend:

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -15,13 +16,13 @@ class Settings(BaseSettings):
     llm_base_url: str = MISTRAL_BASE_URL
     agent_model: str = 'mistral-large-latest'  # ex. cyber/mistral-large-4 via la passerelle
 
-    # Chat web : identité vérifiée par Jellyfin, session propre à l'agent (aucun secret à configurer)
+    # Chat web servi à la même adresse que Jellyfin web : identité reprise de la session Jellyfin du navigateur,
+    # session propre à l'agent (aucun secret à configurer)
     jellyfin_url: str = 'http://jellyfin.jellyfin.svc.cluster.local:8096'
     public_origin: str = 'http://localhost:8080'  # origine exacte attendue sur les POST ; https => cookie Secure
     allowed_users: Annotated[list[str], NoDecode] = Field(default_factory=list)  # CSV d'identifiants Jellyfin ; vide = tout compte actif
     session_ttl_days: int = 30
-    login_max_failures: int = 5  # par identifiant ; le seuil par IP est 4 fois plus large
-    login_window_s: float = 900.0
+    base_path: str = ''  # préfixe public, ex. /assistant (sondes et /metrics restent à la racine)
     http_port: int = 8080
 
     # *arr / Jellyseerr (URLs internes cluster en défaut)
@@ -60,6 +61,15 @@ class Settings(BaseSettings):
     @classmethod
     def _no_trailing_slash(cls, v: str) -> str:
         return v.rstrip('/')
+
+    @field_validator('base_path')
+    @classmethod
+    def _plain_base_path(cls, v: str) -> str:
+        v = v.rstrip('/')
+        # la valeur finit dans Set-Cookie (Path=) et Location : segments simples uniquement
+        if v and not re.fullmatch(r'(/[A-Za-z0-9_-]+)+', v):
+            raise ValueError('base_path doit ressembler à /assistant')
+        return v
 
     @property
     def db_path(self) -> Path:

@@ -2,7 +2,7 @@
 
 Assistant **web** pour le debug et l'acquisition de la médiathèque (séries, films, bientôt ebooks), avec **pydantic-ai** et la **Responses API de Mistral** (`POST /v1/responses`, via la passerelle IA du cluster en prod — même config LLM que cybernews) :
 
-- sert une **page de chat** ; on s'y connecte avec son **compte Jellyfin** (identifiant + mot de passe vérifiés par `AuthenticateByName`, jamais stockés) ;
+- sert une **page de chat** à la même adresse que Jellyfin web ; elle reprend la **session Jellyfin** du navigateur, sans mot de passe à saisir ;
 - dialogue en langage naturel avec les utilisateurs du serveur : *pourquoi cette série n'est pas téléchargée*, *demande ce film*, *ce média n'est pas dans la bonne langue*, etc. ;
 - a un accès API **lecture + commandes** à **Sonarr, Radarr, Prowlarr, Jellyseerr** (clés en env, injectées par le Vault agent injector depuis `secret/library-agent/*`) ;
 - expose `/metrics` (Prometheus), `/healthz`, `/livez` sur le même port que la page (non routés par l'Ingress) ;
@@ -36,8 +36,8 @@ library-agent/
 │   ├── models.py             # mistral_responses() -> OpenAIResponsesModel (identique à cybernews)
 │   ├── arr.py                # client httpx Sonarr/Radarr/Prowlarr/Jellyseerr (X-Api-Key)
 │   ├── agent.py              # fonctions métier pures + Agent pydantic-ai (tools)
-│   ├── jellyfin.py           # authenticate() : vérifie l'identité auprès de Jellyfin, révoque le jeton
-│   ├── limits.py             # rate-limit des messages + verrouillage des échecs de connexion
+│   ├── jellyfin.py           # verify_token() : demande à Jellyfin à qui appartient un jeton de session
+│   ├── limits.py             # rate-limit des messages
 │   ├── server.py             # HTTP stdlib : page + /api/* + /metrics + /healthz + boucle asyncio LLM
 │   ├── static/               # index.html, app.css, app.js, Open Props et polices (aucun CDN)
 │   ├── store.py              # SQLite : sessions (empreinte du jeton), conversations (JSON), audit
@@ -59,12 +59,18 @@ library-agent serve     # page de chat sur http://localhost:8080
 
 ## Chat web et connexion Jellyfin
 
-Conception : `docs/superpowers/specs/2026-11-18-web-chat-jellyfin-auth-design.md` · visuel : `DESIGN.md`.
+Conception : `docs/superpowers/specs/2026-11-18-web-chat-jellyfin-auth-design.md` (§12 pour la connexion automatique) · visuel : `DESIGN.md`.
 
-1. L'utilisateur ouvre `https://library-agent.public.soulkyu.net` (lien « Assistant » dans le menu de Jellyfin) et saisit son identifiant et son mot de passe Jellyfin.
-2. L'agent les vérifie auprès de Jellyfin (`POST /Users/AuthenticateByName`), révoque aussitôt le jeton reçu, puis ouvre sa propre session (cookie `__Host-la`, 30 jours).
-3. `ALLOWED_USERS` (CSV d'identifiants) restreint l'accès ; vide = tout compte Jellyfin actif.
-4. Désactiver un compte dans Jellyfin ne ferme pas une session déjà ouverte : `kubectl -n library-agent exec deploy/library-agent -- library-agent revoke --user <identifiant>`.
+La page est servie **à la même adresse que Jellyfin web**, sous `/assistant/` (`BASE_PATH`). Personne n'y saisit de mot de passe.
+
+1. L'utilisateur ouvre le lien « Assistant » du menu de Jellyfin.
+2. La page lit le jeton de la session Jellyfin dans le stockage du navigateur (`jellyfin_credentials`) et l'envoie à `api/sso`.
+3. L'agent demande à Jellyfin à qui il appartient (`GET /Users/Me`), ouvre sa propre session (cookie `__Secure-la`, `Path=/assistant`, 30 jours) et oublie le jeton.
+4. Pas de session Jellyfin dans ce navigateur : la page invite à se connecter à Jellyfin d'abord.
+
+- `ALLOWED_USERS` (CSV d'identifiants) restreint l'accès ; vide = tout compte Jellyfin actif.
+- Fermer les sessions d'un utilisateur : `kubectl -n library-agent exec deploy/library-agent -- library-agent revoke --user <identifiant>`.
+- Même adresse que Jellyfin = même zone de confiance : le script de la page lit le jeton Jellyfin. D'où la CSP stricte et l'absence de tout HTML injecté.
 
 ## Kubernetes
 
@@ -76,12 +82,12 @@ kubectl apply -f ../kubernetes-applications/library-agent/
 ```
 
 Le chart Helm (`helm/library-agent`) déploie via un **Secret K8s** (`library-agent-secrets`, clés requises — fail-fast) pour les environnements sans Vault.
-Le déploiement réel du cluster passe par les **manifests GitOps** (`kubernetes-applications/library-agent/`) avec le **Vault agent injector** (`vault.security.banzaicloud.io/vault-role: library-agent`, valeurs `vault:secret/data/library-agent/<app>#<key>`) — aucun Secret K8s en clair. L'Ingress `library-agent.public.soulkyu.net` ne route que `/`, `/static` et `/api` (TLS cert-manager `scaleway`, corps ≤ 64 Ko, 120 requêtes/min par IP) ; `/metrics` est scrapable depuis les namespaces `openobserve`/`monitoring` (NetworkPolicy). État (`state.db`) sur le PVC `/data`. LLM via la passerelle `agentgateway.ai-gateway.svc.cluster.local:4000/v1` (client `library-agent`, modèles `cyber/*`).
+Le déploiement réel du cluster passe par les **manifests GitOps** (`kubernetes-applications/library-agent/`) avec le **Vault agent injector** (`vault.security.banzaicloud.io/vault-role: library-agent`, valeurs `vault:secret/data/library-agent/<app>#<key>`) — aucun Secret K8s en clair. Un Ingress dédié route `jellyfin.public.soulkyu.net/assistant` vers le pod (corps ≤ 64 Ko, 120 requêtes/min par IP) ; le reste de l'hôte, certificat compris, appartient à Jellyfin ; `/metrics` est scrapable depuis les namespaces `openobserve`/`monitoring` (NetworkPolicy). État (`state.db`) sur le PVC `/data`. LLM via la passerelle `agentgateway.ai-gateway.svc.cluster.local:4000/v1` (client `library-agent`, modèles `cyber/*`).
 
 ## Sécurité
 
-- Connexion : identité vérifiée par Jellyfin à chaque login ; mot de passe et jeton Jellyfin jamais stockés ni loggués ; 5 échecs par identifiant et 20 par IP sur 15 min, puis 429.
-- Session : jeton aléatoire de 256 bits, seule son empreinte SHA-256 est en base ; cookie `__Host-` `Secure`, `HttpOnly`, `SameSite=Strict`.
+- Connexion : aucun mot de passe ne passe par l'agent ; le jeton Jellyfin est vérifié à chaque ouverture de la page, jamais stocké ni loggué.
+- Session : jeton aléatoire de 256 bits, seule son empreinte SHA-256 est en base ; cookie `__Secure-la` `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/assistant` (jamais envoyé à Jellyfin) ; une session par navigateur.
 - Anti-CSRF : tout POST exige `Origin` égal à `PUBLIC_ORIGIN` et `Content-Type: application/json` ; corps ≤ 16 Ko.
 - Page : CSP `default-src 'none'` sans `unsafe-inline`, aucun CDN, réponses de l'agent affichées en texte brut (`textContent`).
 - Rate-limit 3 s/utilisateur + 20/min global ; le serveur HTTP ne démarre qu'après la boucle asyncio ; `httpx` en WARNING.

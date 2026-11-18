@@ -4,12 +4,12 @@
   font-style: normal;
   font-display: swap;
   font-weight: 200 800;
-  src: url(/static/atkinson-hyperlegible-next-latin-wght-normal.woff2) format('woff2-variations');
+  src: url(atkinson-hyperlegible-next-latin-wght-normal.woff2) format('woff2-variations');
 }
 @font-face {
   font-family: 'Bricolage Grotesque Variable';
   font-style: normal;
   font-display: swap;
   font-weight: 200 800;
-  src: url(/static/bricolage-grotesque-latin-wght-normal.woff2) format('woff2-variations');
+  src: url(bricolage-grotesque-latin-wght-normal.woff2) format('woff2-variations');
 }

@@ -21,8 +21,12 @@ def test_index_is_csp_clean():
     assert re.findall(r'<script(?![^>]*\bsrc=)', html) == []  # aucun script en ligne
     assert re.search(r'\son[a-z]+=', html) is None  # aucun onclick= et consorts
     assert 'demo' not in html
-    for ref in re.findall(r'(?:href|src)="([^"]+)"', html):
-        assert ref in SERVED, ref
+    refs = re.findall(r'(?:href|src)="([^"]+)"', html)
+    assert '/web/' in refs  # retour à Jellyfin web, servi à la même adresse
+    for ref in refs:
+        # liens relatifs : la page est servie sous un préfixe (/assistant/), un chemin absolu en sortirait
+        assert ref == '/web/' or (not ref.startswith('/') and f'/{ref}' in SERVED), ref
+    assert 'type="password"' not in html and '<form id="login-form"' not in html  # plus aucun mot de passe saisi ici
 
 
 def test_own_css_and_js_reference_nothing_external():
@@ -30,7 +34,9 @@ def test_own_css_and_js_reference_nothing_external():
         text = (STATIC_DIR / name).read_text()
         assert 'http://' not in text and 'https://' not in text, name
     for ref in re.findall(r'url\(([^)]+)\)', (STATIC_DIR / 'fonts.css').read_text()):
-        assert ref in SERVED, ref
+        assert f'/static/{ref}' in SERVED, ref  # relatif à fonts.css, lui-même dans static/
+    js = (STATIC_DIR / 'app.js').read_text()
+    assert re.findall(r"""['"]/(?:api|static)/""", js) == []  # appels relatifs, jamais /api/...
 
 
 def test_js_never_injects_html():

@@ -1,3 +1,5 @@
+import pytest
+
 from library_agent.config import Settings
 
 
@@ -13,6 +15,7 @@ def test_defaults():
     assert s.public_origin == 'http://localhost:8080'
     assert s.allowed_users == []
     assert s.session_ttl_days == 30
+    assert s.base_path == ''
     assert s.db_path.name == 'state.db'
 
 
@@ -37,3 +40,16 @@ def test_env_override(monkeypatch):
     s = Settings(mistral_api_key='k')
     assert s.agent_model == 'cyber/mistral-large-4'
     assert s.http_port == 9090
+
+
+def test_base_path_is_normalised(monkeypatch):
+    monkeypatch.setenv('BASE_PATH', '/assistant/')
+    assert Settings().base_path == '/assistant'
+    assert Settings(base_path='/').base_path == ''
+
+
+@pytest.mark.parametrize('value', ['assistant', '/a b', '/a"b', '/a\r\nX: 1', '/a/../b', '//evil.test', '/a?x'])
+def test_base_path_rejects_anything_but_plain_segments(value):
+    # la valeur finit dans Set-Cookie (Path=) et Location : aucun caractère libre
+    with pytest.raises(ValueError):
+        Settings(base_path=value)

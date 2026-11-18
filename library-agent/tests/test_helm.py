@@ -50,6 +50,26 @@ def test_helm_template_if_available():
     routed = {p['path']: p['pathType'] for p in ingress['spec']['rules'][0]['http']['paths']}
     assert routed == {'/': 'Exact', '/static': 'Prefix', '/api': 'Prefix'}
     assert ingress['metadata']['annotations']['nginx.ingress.kubernetes.io/proxy-read-timeout'] == '150'
+    assert env['BASE_PATH']['value'] == ''
+
+
+def test_helm_base_path_routes_a_single_prefix():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    out = subprocess.run(['helm', 'template', str(CHART), '--set', 'basePath=/assistant'],
+                         capture_output=True, text=True, check=True).stdout
+    docs = [d for d in yaml.safe_load_all(out) if d]
+    ingress = next(d for d in docs if d['kind'] == 'Ingress')
+    routed = {p['path']: p['pathType'] for p in ingress['spec']['rules'][0]['http']['paths']}
+    assert routed == {'/assistant': 'Prefix'}  # le reste de l'hôte appartient à Jellyfin
+    deploy = next(d for d in docs if d['kind'] == 'Deployment')
+    env = {e['name']: e for e in deploy['spec']['template']['spec']['containers'][0]['env']}
+    assert env['BASE_PATH']['value'] == '/assistant'
     # le pod ne doit pas tourner en root
     sc = deploy['spec']['template']['spec']['securityContext']
     assert sc['runAsNonRoot'] and sc['runAsUser'] == 1000
