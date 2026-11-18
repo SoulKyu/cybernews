@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#15120f">
+<title>Assistant LA TV</title>
+<link rel="stylesheet" href="/static/open-props.min.css">
+<link rel="stylesheet" href="/static/fonts.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main>
+  <noscript><p>Cette page a besoin de JavaScript pour fonctionner.</p></noscript>
+  <section id="login" hidden>
+    <p class="brand">Assistant <span>LA TV</span></p>
+    <h1>Un film manque à l’appel ?</h1>
+    <p class="lede">Connecte-toi avec ton compte <strong>LA TV</strong>, le même que pour regarder tes films.</p>
+    <form id="login-form">
+      <label for="username">Identifiant</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Mot de passe</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="button" id="toggle-pw" class="quiet" aria-pressed="false">Afficher</button>
+      </div>
+      <p id="login-error" role="alert" hidden></p>
+      <button id="login-submit" type="submit">Se connecter</button>
+    </form>
+    <p class="fine">Ton mot de passe est vérifié par LA TV. Il n’est jamais enregistré ici.</p>
+  </section>
+
+  <section id="chat" hidden>
+    <div class="bar">
+      <p class="brand">Assistant <span>LA TV</span></p>
+      <button type="button" id="logout" class="quiet">Se déconnecter</button>
+    </div>
+    <div class="scroll">
+      <p class="lede">Bonjour <strong id="who"></strong>. Pose ta question, ou pars d’un exemple :</p>
+      <div class="starters" role="group" aria-label="Exemples de questions">
+        <button type="button" class="quiet" data-prompt="Pourquoi ce titre n’est pas encore disponible : ">Pas encore disponible ?</button>
+        <button type="button" class="quiet" data-prompt="Peux-tu ajouter ce titre : ">Ajouter un titre</button>
+        <button type="button" class="quiet" data-send data-prompt="Est-ce que tous les services fonctionnent ?">Tout fonctionne ?</button>
+      </div>
+      <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+      <p id="status" role="status" hidden></p>
+      <p id="chat-error" role="alert" hidden></p>
+    </div>
+    <form id="composer">
+      <label for="msg" class="sr-only">Ta question</label>
+      <textarea id="msg" rows="2" maxlength="4000" required placeholder="Écris ta question…"></textarea>
+      <button id="send" type="submit">Envoyer</button>
+    </form>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

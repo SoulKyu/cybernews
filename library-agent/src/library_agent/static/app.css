@@ -1,0 +1,161 @@
+/* Variante B « Salle obscure » — Open Props (jetons seulement) + Atkinson Hyperlegible Next + Bricolage Grotesque.
+   Sombre, bulles façon messagerie, saisie collée en bas : le geste que tout le monde connaît déjà.
+   Une seule colonne fluide de 320 px au grand écran : pas de point de rupture de largeur, tout est en rem. */
+:root {
+  color-scheme: dark;
+  scrollbar-color: #5a4d3e #15120f; /* hérité : aucune barre de défilement claire */
+  --bg: #15120f;
+  --surface: #221c16;
+  --bubble: #2e261e;
+  --line: #5a4d3e;
+  --edge: #8c7b65; /* bordures de champs et de boutons : contraste >= 3:1 */
+  --text: #f3ede2;
+  --text-soft: #c0b5a5;
+  --accent: #f2b33d;
+  --accent-ink: #1a1408;
+  --error: #ffa08f;
+  --font-body: 'Atkinson Hyperlegible Next Variable', Verdana, sans-serif;
+  --font-display: 'Bricolage Grotesque Variable', var(--font-body);
+  /* marges latérales : jamais sous l'encoche ni les coins arrondis (téléphone à l'horizontale) */
+  --pad-left: max(var(--size-3), env(safe-area-inset-left));
+  --pad-right: max(var(--size-3), env(safe-area-inset-right));
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 18 px sur téléphone, jusqu'à 20 px sur grand écran ; suit le réglage de taille du navigateur */
+html { font-size: clamp(112.5%, 100% + .4vw, 125%); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh; /* suit la barre d'adresse mobile et le clavier */
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  line-height: 1.55;
+}
+main { display: flex; flex: 1; flex-direction: column; width: 100%; max-width: 46rem; min-height: 0; margin: 0 auto; overflow-y: auto; }
+p { margin: 0 0 var(--size-3); }
+
+.brand { min-width: 0; margin: 0; font-family: var(--font-display); font-size: clamp(1rem, 4.5vw, 1.25rem); font-weight: 700; white-space: nowrap; }
+.brand span { color: var(--accent); }
+h1 {
+  margin: var(--size-5) 0 var(--size-3);
+  font-family: var(--font-display);
+  font-size: clamp(1.8rem, 8vw, 3rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -.02em;
+  overflow-wrap: anywhere;
+}
+.lede { color: var(--text-soft); }
+.lede strong { color: var(--text); }
+.fine { margin-top: var(--size-4); font-size: .9rem; color: var(--text-soft); }
+
+label { display: block; margin-bottom: var(--size-1); font-weight: 700; }
+input, textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 3rem;
+  margin: 0;
+  padding: var(--size-2) var(--size-3);
+  background: var(--bg);
+  border: 2px solid var(--edge);
+  border-radius: var(--radius-2);
+  color: var(--text);
+  font: inherit;
+}
+input { margin-bottom: var(--size-3); }
+textarea { resize: none; }
+::placeholder { color: var(--text-soft); opacity: 1; }
+
+button {
+  flex: none;
+  min-height: 3rem;
+  padding: 0 var(--size-4);
+  background: var(--accent);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-2);
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:disabled { opacity: .5; cursor: wait; }
+.quiet { background: transparent; border-color: var(--edge); color: var(--text); font-weight: 400; }
+@media (hover: hover) { .quiet:hover { border-color: var(--accent); } }
+
+/* Connexion : centrée quand l'écran est grand, en haut et défilable quand il est petit */
+#login { width: 100%; max-width: 28rem; margin: auto; padding: var(--size-5) var(--pad-right) var(--size-5) var(--pad-left); }
+#login-submit { width: 100%; }
+.pw { display: flex; gap: var(--size-2); margin-bottom: var(--size-3); }
+.pw input { flex: 1; margin-bottom: 0; }
+
+/* Conversation : barre, zone défilante, saisie. Seule la zone du milieu défile. */
+#chat:not([hidden]) { display: grid; flex: 1; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-2);
+  padding: max(var(--size-2), env(safe-area-inset-top)) var(--pad-right) var(--size-2) var(--pad-left);
+  border-bottom: 1px solid var(--line);
+}
+.bar .quiet { min-height: 2.75rem; padding: 0 var(--size-2); font-size: .9rem; }
+
+.scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--size-4) var(--pad-right) var(--size-4) var(--pad-left);
+}
+.starters { display: flex; flex-wrap: wrap; gap: var(--size-2); margin-bottom: var(--size-5); }
+.starters button { flex: 1 1 auto; }
+
+#log { display: flex; flex-direction: column; gap: var(--size-3); }
+.msg { position: relative; max-width: min(88%, 34rem); padding: var(--size-2) var(--size-3); border-radius: var(--radius-3); } /* relative : garde .msg-who dans la zone défilante */
+.msg-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.msg-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: var(--radius-1); }
+.msg-agent { align-self: flex-start; background: var(--bubble); border-bottom-left-radius: var(--radius-1); }
+
+#status { margin: var(--size-3) 0 0; font-style: italic; color: var(--text-soft); }
+#status::before {
+  content: '';
+  display: inline-block;
+  width: .6rem;
+  height: .6rem;
+  margin-right: .6rem;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { #status::before { animation: none; } }
+
+[role="alert"] { margin: var(--size-3) 0; padding-left: var(--size-3); border-left: 4px solid var(--error); font-weight: 700; color: var(--error); }
+
+#composer {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--size-2);
+  padding: var(--size-2) var(--pad-right) max(var(--size-2), env(safe-area-inset-bottom)) var(--pad-left);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+#msg { field-sizing: content; max-height: 9rem; } /* grandit avec le texte là où le navigateur le permet */
+
+/* Téléphone à l'horizontale, ou clavier ouvert : on rend de la hauteur à la conversation */
+@media (max-height: 30rem) {
+  .bar { padding-top: max(var(--size-1), env(safe-area-inset-top)); padding-bottom: var(--size-1); }
+  .scroll { padding-top: var(--size-2); padding-bottom: var(--size-2); }
+  .starters { margin-bottom: var(--size-3); }
+  #msg { height: 3rem; max-height: 3rem; }
+  h1 { margin-top: var(--size-2); font-size: 1.6rem; }
+}
