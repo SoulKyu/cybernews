@@ -1,0 +1,73 @@
+image:
+  repository: REGISTRY/library-agent
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+httpPort: 8080
+webhookPath: /webhook
+
+# Vide = API Mistral directe. En prod : http://agentgateway.ai-gateway.svc.cluster.local:4000/v1
+# (la clé MISTRAL_API_KEY est alors celle du client ai-gateway, injectée par Vault).
+llmBaseUrl: ""
+agentModel: mistral-large-latest  # ex. cyber/mistral-large-4 via la passerelle
+
+messenger:
+  pageId: ""                # id de la Page (détecte 1:1 vs groupe) ; vide = répondre au thread
+  allowedSenderIds: ""      # CSV de PSID autorisés ; vide = tous les membres du groupe Messenger
+
+# URLs internes des *arr (namespace.svc.cluster.local)
+arr:
+  sonarrUrl: http://sonarr.sonarr.svc.cluster.local:8989
+  radarrUrl: http://radarr.radarr.svc.cluster.local:7878
+  prowlarrUrl: http://prowlarr.prowlarr.svc.cluster.local:9696
+  jellyseerrUrl: http://jellyseerr.jellyseerr.svc.cluster.local:5055
+
+agent:
+  timeoutS: 120
+  maxConcurrent: 2        # appels LLM simultanés (1 replica)
+  contextTurns: 10        # échanges renvoyés au modèle (taille du contexte, pas un quota)
+  maxTokensPerDay: 0      # budget tokens/jour tous threads (0 = illimité) ; métrique libraryagent_llm_tokens_total
+  historyRetentionDays: 30
+
+# Webhook public (Facebook exige un endpoint HTTPS) : ingress-nginx + cert-manager
+ingress:
+  enabled: true
+  className: nginx
+  clusterIssuer: scaleway
+  host: library-agent.public.soulkyu.net
+
+secret:
+  create: false  # secret.yaml template renders only if true; prefer out-of-band creation / Vault injector
+  # ex. kubectl create secret generic <secret.name> --from-literal=MISTRAL_API_KEY=...
+  name: library-agent-secrets
+  mistralApiKey: ""
+  messengerPageAccessToken: ""
+  messengerAppSecret: ""
+  messengerVerifyToken: ""
+  sonarrApiKey: ""
+  radarrApiKey: ""
+  prowlarrApiKey: ""
+  jellyseerrApiKey: ""
+  keys:
+    mistralApiKey: MISTRAL_API_KEY
+    messengerPageAccessToken: MESSENGER_PAGE_ACCESS_TOKEN
+    messengerAppSecret: MESSENGER_APP_SECRET
+    messengerVerifyToken: MESSENGER_VERIFY_TOKEN
+    sonarrApiKey: SONARR_API_KEY
+    radarrApiKey: RADARR_API_KEY
+    prowlarrApiKey: PROWLARR_API_KEY
+    jellyseerrApiKey: JELLYSEERR_API_KEY
+
+persistence:
+  size: 1Gi
+  storageClass: longhorn
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# replicas is fixed at 1 in the template: the RWO PVC forbids more than one pod.

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>library-agent — Setup Messenger (webhook groupe)</title>
+<style>
+  :root { --bg:#0f1420; --card:#171f30; --fg:#e6e9f2; --dim:#9aa4bf; --acc:#5b8cff; --ok:#3ecf8e; --warn:#f0b429; --bad:#ef5b6b; --code:#0b0f18; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width: 900px; margin: 0 auto; padding: 2rem 1.2rem 4rem; }
+  h1 { font-size:1.7rem; border-bottom:2px solid var(--acc); padding-bottom:.4rem; }
+  h2 { margin-top:2.2rem; color:var(--acc); font-size:1.25rem; }
+  h3 { margin-top:1.4rem; font-size:1.05rem; color:var(--ok); }
+  .card { background:var(--card); border:1px solid #262f47; border-radius:10px; padding:1rem 1.2rem; margin:1rem 0; }
+  code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  code { background:var(--code); padding:.15em .4em; border-radius:5px; color:#a8d8ff; font-size:.9em; }
+  pre { background:var(--code); border:1px solid #262f47; border-radius:8px; padding:.8rem 1rem; overflow-x:auto; font-size:.85rem; }
+  pre code { background:none; padding:0; color:var(--fg); }
+  ol.steps > li { margin:.55rem 0; }
+  .tag { display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.04em; padding:.1em .5em; border-radius:20px; vertical-align:middle; margin-left:.4rem; }
+  .tag.req { background:#3a2b12; color:var(--warn); }
+  .tag.opt { background:#12303a; color:#5bc8ff; }
+  .note { border-left:4px solid var(--warn); background:#241d0e; padding:.6rem .9rem; border-radius:0 8px 8px 0; margin:.8rem 0; }
+  .sec { border-left:4px solid var(--acc); background:#131a2c; padding:.6rem .9rem; border-radius:0 8px 8px 0; margin:.8rem 0; }
+  .ok { border-left-color: var(--ok); background:#0e2419; }
+  .bad { border-left-color: var(--bad); background:#2a1216; }
+  table { border-collapse:collapse; width:100%; margin:.8rem 0; font-size:.9rem; }
+  th, td { border:1px solid #262f47; padding:.45rem .6rem; text-align:left; }
+  th { background:var(--code); }
+  a { color:var(--acc); }
+  .kbd { background:var(--code); border:1px solid #333d5c; border-bottom-width:2px; border-radius:5px; padding:.05em .45em; font-size:.85em; }
+</style>
+</head>
+<body>
+<main>
+<h1>🤖 library-agent — Mise en place du bot Messenger (groupe)</h1>
+<p>Ce guide configure l'agent <code>library-agent</code> (Sonarr / Radarr / Prowlarr / Jellyseerr) pour qu'il réponde dans un
+<strong>groupe Messenger</strong> via un webhook signé, déployé sur le cluster K8s
+(<code>library-agent.public.soulkyu.net/webhook</code>).</p>
+
+<div class="card">
+<strong>Résumé du flux :</strong>
+Membre du groupe écrit un message → Messenger appelle <code>POST /webhook</code> (signé <code>X-Hub-Signature-256</code>)
+sur <code>https://library-agent.public.soulkyu.net</code> → le pod vérifie la signature, ACK 200, traite en arrière-plan
+(appel LLM via la passerelle IA du cluster + APIs *arr) → réponse via <em>Send API</em> postée dans le fil du groupe.
+</div>
+
+<h2>1. Prérequis</h2>
+<ol class="steps">
+  <li>Un compte Facebook développeur : <a href="https://developers.facebook.com/">developers.facebook.com</a> → <em>Mes apps → Créer une app</em> (type <em>Business</em> ou <em>Autre</em>).</li>
+  <li>Une <strong>Page Facebook</strong> (le bot parle au nom de la Page).</li>
+  <li>Le déploiement K8s déjà en place : namespace <code>library-agent</code>, Ingress <code>library-agent.public.soulkyu.net</code> (TLS cert-manager <code>scaleway</code>), Service sur le port <code>8080</code>.</li>
+  <li>Le DNS public <code>library-agent.public.soulkyu.net</code> pointe vers l'IP de l'ingress (comme <code>jellyfin.public.soulkyu.net</code>).</li>
+</ol>
+
+<h2>2. Activer le produit Messenger sur l'app</h2>
+<ol class="steps">
+  <li>Dans l'app → <em>Ajouter un produit</em> → <strong>Messenger</strong> → <em>Configurer</em>.</li>
+  <li><em>Messenger → Paramètres → Webhooks</em> : c'est là que se déclare le webhook (étape 4).</li>
+  <li><em>Messenger → Paramètres → Jeton d'accès</em> : sélectionner la Page → <strong>Générer un jeton d'accès</strong>.
+    Ce jeton (<code>page_access_token</code>, longue durée de vie si possible, sinon régénérer à l'expiration) est <strong>secret</strong> : il permet d'envoyer des messages au nom de la Page.</li>
+  <li><em>Paramètres de l'app → Général</em> : récupérer <strong>App Secret</strong> (<em>Afficher</em>) → <code>app_secret</code>, utilisé pour vérifier les signatures du webhook.</li>
+  <li><em>Paramètres de l'app → Général</em> : noter l'<strong>ID de l'app</strong> et l'<strong>ID de la Page</strong> (<code>page_id</code>, utile pour distinguer conversation 1:1 et groupe).</li>
+</ol>
+
+<h2>3. Choisir un Verify Token</h2>
+<p>Chaîne aléatoire choisie par vous (ex. <code>openssl rand -hex 32</code>) → <code>verify_token</code>.
+Elle sert au handshake <code>GET /webhook</code> et n'est transmise qu'à Facebook et au pod.</p>
+
+<h2>4. Configurer le webhook</h2>
+<ol class="steps">
+  <li><em>Messenger → Paramètres → Webhooks → Ajouter un rappel (webhook)</em>.</li>
+  <li><strong>URL de rappel</strong> : <code>https://library-agent.public.soulkyu.net/webhook</code></li>
+  <li><strong>Jeton de vérification</strong> : le <code>verify_token</code> de l'étape 3.</li>
+  <li>Cliquer <em>Vérifier et enregistrer</em> : Facebook fait un <code>GET</code> ; le pod répond <code>200 + hub.challenge</code> si le token correspond.</li>
+  <li><strong>Champs d'abonnement</strong> : cocher au minimum <code>messages</code> (et <code>message_deliveries</code> si vous voulez les accusés — optionnel).
+    <span class="tag req">requis</span></li>
+</ol>
+<div class="note">⚠️ Seul le chemin <code>/webhook</code> est exposé par l'Ingress. La signature de chaque <code>POST</code> est vérifiée
+(HMAC-SHA256 du body brut avec l'app secret) : toute requête non signée reçoit <code>403</code> et est comptée
+(<code>libraryagent_webhook_bad_signature_total</code>).</div>
+
+<h2>5. Ajouter le bot au groupe Messenger</h2>
+<ol class="steps">
+  <li>Dans Messenger, ouvrir le <strong>groupe cible</strong> → <em>Ajouter des personnes</em> → chercher la <strong>Page</strong> (son nom) → l'ajouter.</li>
+  <li>Depuis le groupe, envoyer <code>@&lt;nom de la Page&gt; bonjour</code> ou simplement un message : le webhook reçoit l'événement
+    (<code>recipient.id</code> = id du fil de groupe ; le pod répond au fil, pas en privé).</li>
+  <li>Optionnel : restreindre qui peut parler à l'agent côté cluster via <code>MESSENGER_ALLOWED_SENDER_IDS</code> (CSV de PSID ;
+    vide = tous les membres du groupe, la restriction native de Messenger s'applique déjà).</li>
+</ol>
+
+<h2>6. Mettre les secrets dans Vault</h2>
+<p>Jamais en clair dans Git ni dans un manifest. Chemin dédié : <code>secret/library-agent/messenger</code> (mount <code>secret</code>).</p>
+<pre><code># Depuis kubernetes-applications/library-agent/ (avec un token root Vault)
+VAULT_TOKEN=… \
+MESSENGER_PAGE_ACCESS_TOKEN='EAAG…' \
+MESSENGER_APP_SECRET='…' \
+MESSENGER_VERIFY_TOKEN='…' \
+MESSENGER_PAGE_ID='123456789' \
+bash vault-setup.sh
+# le script crée aussi la policy + le rôle Kubernetes « library-agent » (lecture seule sur
+# secret/data/library-agent/* et secret/data/ai-gateway/clients/library-agent), et copie
+# les clés API *arr depuis le mount « secrets » (secrets/radarr, secrets/sonarr, …) vers
+# secret/library-agent/&lt;app&gt; si les variables d'env ne sont pas fournies.</code></pre>
+<p>Le client IA <code>ai-gateway/clients/library-agent</code> est créé par
+<code>ai-gateway/vault-setup.sh</code> (déjà ajouté à <code>CLIENTS</code>).</p>
+
+<h2>7. Déployer / redéployer le pod</h2>
+<pre><code>kubectl apply -f kubernetes-applications/library-agent/          # namespace, SA, PVC, Deployment, Service, Ingress, NetworkPolicy
+kubectl -n library-agent rollout restart deploy/library-agent
+kubectl -n library-agent logs deploy/library-agent -f | grep webhook   # doit afficher « webhook /webhook + /metrics … »</code></pre>
+<div class="card sec">Le pod injecte ses secrets via le <strong>Vault agent injector</strong> (annotations
+<code>vault.security.banzaicloud.io/vault-addr</code> + <code>vault-role: library-agent</code>, valeurs
+<code>vault:secret/data/library-agent/messenger#page_access_token</code> …). Aucun Secret K8s n'existe dans le dépôt.</div>
+
+<h2>8. Tester</h2>
+<pre><code># 1) handshake manuel (remplacer VERIFY_TOKEN)
+curl -s "https://library-agent.public.soulkyu.net/webhook?hub.mode=subscribe&amp;hub.verify_token=VERIFY_TOKEN&amp;hub.challenge=OK"   # → OK
+
+# 2) canary : envoie un message à un PSID ou un id de fil (depuis un pod ou en local avec le .env)
+library-agent canary --to &lt;PSID_OU_THREAD_ID&gt; --text "library-agent en ligne ✅"
+
+# 3) dans le groupe Messenger : écrire « pourquoi Dark S01E02 n'est pas téléchargé ? »
+# 4) métriques
+kubectl -n library-agent port-forward svc/library-agent 8080:8080
+curl -s localhost:8080/metrics | grep libraryagent_</code></pre>
+
+<h2>9. Dépannage</h2>
+<table>
+<tr><th>Symptôme</th><th>Cause probable</th><th>Vérification</th></tr>
+<tr><td>« Vérifier et enregistrer » échoue côté Facebook</td><td>verify_token différent, ou Ingress/TLS KO</td><td><code>curl</code> du handshake (étape 8.1) ; <code>kubectl -n library-agent get ingress,cert</code></td></tr>
+<tr><td>Pas de réponse dans le groupe</td><td>bot pas membre du groupe, ou abonnement <code>messages</code> manquant, ou <code>is_echo</code></td><td>logs du pod ; métriques <code>libraryagent_messages_total{status=…}</code></td></tr>
+<tr><td><code>403 bad signature</code> en boucle</td><td>app_secret Vault ≠ app_secret Facebook</td><td><code>libraryagent_webhook_bad_signature_total</code> qui grimpe</td></tr>
+<tr><td>Réponses « erreur sonarr/radarr »</td><td>clé API copiée incomplète ou service down</td><td><code>kubectl -n library-agent logs …</code> ; test manuel : <code>curl -H 'X-Api-Key: …' http://sonarr.sonarr.svc:8989/api/v3/system/status</code> depuis un pod du ns sonarr</td></tr>
+<tr><td>Réponses tronquées bizarrement</td><td>limite 2000 unités UTF-16 de Meta</td><td>le pod découpe automatiquement (<code>split_text</code>)</td></tr>
+<tr><td>Budget tokens atteint</td><td><code>MAX_TOKENS_PER_DAY</code> (persisté dans SQLite, résiste aux crashs)</td><td><code>libraryagent_llm_tokens_total</code></td></tr>
+</table>
+
+<h2>10. Sécurité — rappels</h2>
+<ul>
+  <li>Webhook : signature HMAC vérifiée en temps constant sur le <strong>body brut</strong>, body capé à 1 Mo, ACK 200 immédiat puis traitement async, dédup par <code>mid</code>.</li>
+  <li>Secrets (page token, app secret, verify token, clés *arr, clé LLM) : uniquement Vault → env du pod via l'injecteur ; <strong>jamais loggués</strong> (les erreurs d'envoi lèvent <code>SendError</code> sans l'URL qui porte le token).</li>
+  <li>Le texte des membres ET les sorties des outils (titres de releases d'indexeurs publics) sont traités comme données non fiables (anti prompt-injection) ; les actions mutantes (demande Jellyseerr, relance de recherche) ne se font que sur demande explicite et sont <strong>audit-loguées</strong> (SQLite, rétention 90 j).</li>
+  <li>NetworkPolicy : entrée = ingress-nginx (webhook) + scrape métriques ; sortie = DNS, Vault, passerelle IA, *arr, <code>graph.facebook.com:443</code> uniquement.</li>
+  <li>Pod non-root (UID 1000), <code>readOnlyRootFilesystem</code>, capabilities droppées, <code>automountServiceAccountToken: false</code>.</li>
+</ul>
+
+<div class="card ok"><strong>Checklist finale :</strong> app Messenger ✅ · Page + jeton ✅ · app secret ✅ · verify token ✅ ·
+webhook enregistré et vérifié ✅ · bot ajouté au groupe ✅ · secrets dans Vault (<code>vault-setup.sh</code>) ✅ ·
+pod déployé et Ingress TLS ✅ · canary OK ✅ · premier message dans le groupe répondu ✅</div>
+</main>
+</body>
+</html>

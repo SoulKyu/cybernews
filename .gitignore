@@ -5,3 +5,7 @@ agent/data/
 agent/reports/
 __pycache__/
 *.pyc
+library-agent/.venv
+library-agent/.env
+library-agent/data/
+library-agent/.pytest_cache/

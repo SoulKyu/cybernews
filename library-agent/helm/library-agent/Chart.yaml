@@ -1,0 +1,6 @@
+apiVersion: v2
+name: library-agent
+description: Agent Messenger pour le debug et l'acquisition de la médiathèque (Sonarr/Radarr/Prowlarr/Jellyseerr, pydantic-ai + Mistral Responses API).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

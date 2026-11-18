@@ -21,3 +21,12 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: chore
+  - package-ecosystem: docker
+    directory: /library-agent
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore
