@@ -51,3 +51,37 @@ def test_meta_roundtrip(tmp_path):
     st.set_meta('llm_tokens:2026-11-18', '2000')  # update
     assert st.get_meta('llm_tokens:2026-11-18') == '2000'
     st.close()
+
+
+def test_session_lifecycle(tmp_path):
+    st = Store(tmp_path / 'state.db')
+    st.create_session('h1', 'id-1', 'Marie', expires_at=2000.0)
+    assert st.get_session('h1', now=1000.0) == ('id-1', 'Marie')
+    assert st.get_session('h1', now=2000.0) is None  # expirée pile à l'échéance
+    assert st.get_session('inconnu', now=1000.0) is None
+    st.delete_session('h1')
+    assert st.get_session('h1', now=1000.0) is None
+    st.delete_session('h1')  # supprimer deux fois ne lève pas
+    st.close()
+
+
+def test_delete_user_sessions_ignores_case(tmp_path):
+    st = Store(tmp_path / 'state.db')
+    far = time.time() + 3600
+    st.create_session('h1', 'id-1', 'Marie', far)
+    st.create_session('h2', 'id-1', 'Marie', far)
+    st.create_session('h3', 'id-2', 'Paul', far)
+    assert st.delete_user_sessions('marie') == 2
+    assert st.get_session('h1') is None and st.get_session('h3') == ('id-2', 'Paul')
+    assert st.delete_user_sessions('personne') == 0
+    st.close()
+
+
+def test_purge_drops_expired_sessions_only(tmp_path):
+    st = Store(tmp_path / 'state.db')
+    st.create_session('old', 'id-1', 'Marie', expires_at=10.0)
+    st.create_session('live', 'id-1', 'Marie', expires_at=10_000.0)
+    st.purge(retention_days=0, audit_retention_days=0, now=100.0)  # rétention 0 = on garde tout le reste
+    assert st.db.execute('SELECT token_hash FROM sessions').fetchall()[0]['token_hash'] == 'live'
+    assert st.db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0] == 1
+    st.close()

@@ -17,6 +17,12 @@ CREATE TABLE IF NOT EXISTS seen_mids (
   mid TEXT PRIMARY KEY,
   seen_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  expires_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS conversations (
   thread_id TEXT PRIMARY KEY,
   history_json TEXT NOT NULL,
@@ -64,6 +70,27 @@ class Store:
         except sqlite3.IntegrityError:
             return False
 
+    # ---------- sessions web (seule l'empreinte SHA-256 du jeton est stockée) ----------
+
+    def create_session(self, token_hash: str, user_id: str, user_name: str, expires_at: float) -> None:
+        with self.db:
+            self.db.execute('INSERT INTO sessions VALUES (?, ?, ?, ?)', (token_hash, user_id, user_name, expires_at))
+
+    def get_session(self, token_hash: str, now: float | None = None) -> tuple[str, str] | None:
+        """(user_id, user_name) si la session existe et n'a pas expiré."""
+        row = self.db.execute('SELECT user_id, user_name FROM sessions WHERE token_hash=? AND expires_at > ?',
+                              (token_hash, now or time.time())).fetchone()
+        return (row['user_id'], row['user_name']) if row else None
+
+    def delete_session(self, token_hash: str) -> None:
+        with self.db:
+            self.db.execute('DELETE FROM sessions WHERE token_hash=?', (token_hash,))
+
+    def delete_user_sessions(self, user_name: str) -> int:
+        """Ferme toutes les sessions d'un identifiant (insensible à la casse) ; rend le nombre fermé."""
+        with self.db:
+            return self.db.execute('DELETE FROM sessions WHERE lower(user_name)=lower(?)', (user_name,)).rowcount
+
     # ---------- conversations ----------
 
     def load_history(self, thread_id: str) -> list:
@@ -108,6 +135,7 @@ class Store:
         """Supprime mids/conversations/audit au-delà de leur rétention respective (0 = jamais)."""
         now = now or time.time()
         with self.db:
+            self.db.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
             if retention_days > 0:
                 cutoff = now - retention_days * 86400
                 self.db.execute('DELETE FROM seen_mids WHERE seen_at < ?', (cutoff,))
