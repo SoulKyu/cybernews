@@ -70,6 +70,7 @@ La page est servie **à la même adresse que Jellyfin web**, sous `/assistant/` 
 
 - `ALLOWED_USERS` (CSV d'identifiants) restreint l'accès ; vide = tout compte Jellyfin actif.
 - Fermer les sessions d'un utilisateur : `kubectl -n library-agent exec deploy/library-agent -- library-agent revoke --user <identifiant>`.
+- Applications mobiles Jellyfin : le lien du menu porte `target="_blank"`, que Jellyfin web confie au navigateur du téléphone (sans session). `static/jellyfin.js`, chargé par Jellyfin web (balise ajoutée à son `index.html` au démarrage du pod, voir `kubernetes-applications/jellyfin/`), ouvre le lien sur place ; la touche « retour » d'Android revient à Jellyfin.
 - Même adresse que Jellyfin = même zone de confiance : le script de la page lit le jeton Jellyfin. D'où la CSP stricte et l'absence de tout HTML injecté.
 
 ## Kubernetes

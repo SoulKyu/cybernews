@@ -9,7 +9,7 @@ SERVED = {f'/static/{p.name}' for p in STATIC_DIR.iterdir()}
 
 def test_static_files_present():
     assert SERVED == {f'/static/{name}' for name in [
-        'index.html', 'app.css', 'app.js', 'fonts.css', 'open-props.min.css',
+        'index.html', 'app.css', 'app.js', 'fonts.css', 'open-props.min.css', 'jellyfin.js',
         'atkinson-hyperlegible-next-latin-wght-normal.woff2', 'bricolage-grotesque-latin-wght-normal.woff2']}
 
 
@@ -30,7 +30,7 @@ def test_index_is_csp_clean():
 
 
 def test_own_css_and_js_reference_nothing_external():
-    for name in ['app.css', 'fonts.css', 'app.js']:
+    for name in ['app.css', 'fonts.css', 'app.js', 'jellyfin.js']:
         text = (STATIC_DIR / name).read_text()
         assert 'http://' not in text and 'https://' not in text, name
     for ref in re.findall(r'url\(([^)]+)\)', (STATIC_DIR / 'fonts.css').read_text()):
@@ -43,3 +43,19 @@ def test_js_never_injects_html():
     js = (STATIC_DIR / 'app.js').read_text()
     code = '\n'.join(line.split('//')[0] for line in js.splitlines())  # hors commentaires
     assert 'innerHTML' not in code and 'insertAdjacentHTML' not in code and 'eval(' not in code
+
+
+def test_jellyfin_script_opens_the_assistant_in_place():
+    """jellyfin.js est chargé par Jellyfin web, pas par notre page : il empêche l'ouverture dans un navigateur externe."""
+    js = (STATIC_DIR / 'jellyfin.js').read_text()
+    assert 'jellyfin.js' not in (STATIC_DIR / 'index.html').read_text()
+    assert "addEventListener('click'" in js and js.rstrip().endswith('}, true);')  # phase de capture : avant Jellyfin web
+    assert 'stopImmediatePropagation' in js and 'location.assign' in js
+    assert 'link.origin !== location.origin' in js  # jamais vers une autre adresse que celle de Jellyfin
+    assert 'innerHTML' not in js and 'localStorage' not in js and 'fetch(' not in js  # il ne touche à rien d'autre
+
+
+def test_android_back_button_returns_to_jellyfin():
+    # l'application Android appelle window.NavigationHelper.goBack() à l'appui sur « retour »
+    js = (STATIC_DIR / 'app.js').read_text()
+    assert re.search(r"window\.NavigationHelper = \{\s*goBack", js)

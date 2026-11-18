@@ -234,3 +234,11 @@ les liens du menu Jellyfin ne l'envoient pas). La garantie réelle est qu'il fau
 - Application mobile Jellyfin : le lien s'ouvre dans le navigateur du téléphone, qui n'a pas la session de
   l'application. Il faut s'y connecter une fois à Jellyfin web.
 - Non vérifié sans compte de test : que Jellyfin 12.4 accepte l'en-tête réduit à `Token=` sur `/Users/Me`.
+
+**Correctif du 2026-11-18 (applications mobiles)** : dans l'application Android, le lien du menu s'ouvrait dans le
+navigateur du téléphone. Cause : Jellyfin web donne `target="_blank"` aux liens de menu et, quand l'application ne
+sait pas ouvrir d'onglet, appelle `shell.openUrl`, donc le navigateur externe. Parade : `static/jellyfin.js`, chargé
+par Jellyfin web, intercepte le clic en phase de capture et navigue sur place. La balise est ajoutée à l'`index.html`
+de Jellyfin par un script `custom-cont-init.d` du pod (les snippets de l'Ingress sont désactivés sur le cluster).
+Le WebView de l'application garde `jellyfin_credentials` dans son stockage : la connexion automatique s'applique.
+Non testé sur un vrai téléphone ; déduit du code de `jellyfin-android` et vérifié dans Firefox.
