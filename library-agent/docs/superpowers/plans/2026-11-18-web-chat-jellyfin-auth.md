@@ -1604,7 +1604,7 @@ index c67a354..e1a68b7 100644
 - [ ] **Step 4: Vérifier que les nouveaux tests échouent**
 
 Run: `uv run pytest -q tests/test_server.py`
-Expected: échecs, `AttributeError: module 'library_agent.server' has no attribute 'api_login'` (et `make_handler` qui reçoit un argument de trop)
+Expected: échecs, `AttributeError: module 'library_agent.server' has no attribute 'api_login'` pour les tests de l'API, et `TypeError: make_handler() missing 1 required positional argument: 'schedule'` pour les tests HTTP
 
 - [ ] **Step 5: Réécrire `server.py`**
 
@@ -2299,7 +2299,7 @@ Expected: `200`, `401`, puis l'erreur d'origine. Sans le bloc `__main__`, la pre
 - [ ] **Step 11: Commit**
 
 ````bash
-git add -A src tests docs/messenger-setup.html
+git add -A src tests   # la suppression de docs/messenger-setup.html est déjà indexée par git rm
 git commit -m "feat(library-agent)!: replace Messenger webhook with web chat and Jellyfin login"
 ````
 
@@ -3019,7 +3019,7 @@ curl -s -o /dev/null -w 'healthz %{http_code}\n' $B/healthz
 curl -s -o /dev/null -w 'me      %{http_code}\n' $B/api/me
 curl -s -X POST $B/api/login -H 'Content-Type: application/json' -d '{"username":"x","password":"y"}'; echo
 curl -s -X POST $B/api/login -H 'Content-Type: application/json' -H "Origin: $B" -d '{"username":"compte-inexistant","password":"y"}'; echo
-curl -sI $B/ | grep -i -E 'content-security-policy|strict-transport'
+curl -s -D - -o /dev/null $B/ | grep -i -E 'content-security-policy|strict-transport'   # GET : le serveur ne répond pas à HEAD
 ````
 
 Expected: `page 200`, `metrics 404`, `healthz 404`, `me 401`, `{"error": "Origine refusée."}`, `{"error": "Identifiant ou mot de passe incorrect."}`, puis les en-têtes CSP et HSTS.
