@@ -67,6 +67,16 @@ def test_delete_user_sessions_ignores_case(tmp_path):
     st.close()
 
 
+def test_delete_user_sessions_ignores_case_of_accented_names(tmp_path):
+    # lower() de SQLite ne connaît que l'ASCII : « Éloïse » et « éloïse » doivent pourtant désigner le même compte
+    st = Store(tmp_path / 'state.db')
+    st.create_session('h1', 'id-1', 'Éloïse', time.time() + 3600)
+    st.create_session('h2', 'id-2', 'Eloise', time.time() + 3600)
+    assert st.delete_user_sessions('éloïse') == 1
+    assert st.get_session('h1') is None and st.get_session('h2') == ('id-2', 'Eloise')
+    st.close()
+
+
 def test_purge_drops_expired_sessions_only(tmp_path):
     st = Store(tmp_path / 'state.db')
     st.create_session('old', 'id-1', 'Marie', expires_at=10.0)

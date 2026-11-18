@@ -69,8 +69,12 @@ class Store:
 
     def delete_user_sessions(self, user_name: str) -> int:
         """Ferme toutes les sessions d'un identifiant (insensible à la casse) ; rend le nombre fermé."""
+        wanted = user_name.lower()  # en Python : lower() de SQLite ne connaît que l'ASCII (« Éloïse »)
         with self.db:
-            return self.db.execute('DELETE FROM sessions WHERE lower(user_name)=lower(?)', (user_name,)).rowcount
+            hashes = [(row['token_hash'],) for row in self.db.execute('SELECT token_hash, user_name FROM sessions')
+                      if row['user_name'].lower() == wanted]
+            self.db.executemany('DELETE FROM sessions WHERE token_hash=?', hashes)
+        return len(hashes)
 
     # ---------- conversations ----------
 
