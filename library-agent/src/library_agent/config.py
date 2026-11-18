@@ -23,6 +23,14 @@ class Settings(BaseSettings):
     messenger_graph_base_url: str = 'https://graph.facebook.com/v21.0'
     messenger_allowed_sender_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)  # CSV PSID ; vide = tous les membres du groupe
     webhook_path: str = '/webhook'
+
+    # Chat web : identité vérifiée par Jellyfin, session propre à l'agent (aucun secret à configurer)
+    jellyfin_url: str = 'http://jellyfin.jellyfin.svc.cluster.local:8096'
+    public_origin: str = 'http://localhost:8080'  # origine exacte attendue sur les POST ; https => cookie Secure
+    allowed_users: Annotated[list[str], NoDecode] = Field(default_factory=list)  # CSV d'identifiants Jellyfin ; vide = tout compte actif
+    session_ttl_days: int = 30
+    login_max_failures: int = 5  # par identifiant ; le seuil par IP est 4 fois plus large
+    login_window_s: float = 900.0
     http_port: int = 8080
 
     # *arr / Jellyseerr (URLs internes cluster en défaut)
@@ -54,6 +62,21 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [i.strip() for i in v.split(',') if i.strip()]
         return v
+
+    @field_validator('allowed_users', mode='before')
+    @classmethod
+    def _split_users(cls, v: object) -> object:
+        """CSV -> liste en minuscules (Jellyfin compare les identifiants sans tenir compte de la casse)."""
+        if isinstance(v, str):
+            v = v.split(',')
+        if isinstance(v, list):
+            return [str(i).strip().lower() for i in v if str(i).strip()]
+        return v
+
+    @field_validator('public_origin')
+    @classmethod
+    def _no_trailing_slash(cls, v: str) -> str:
+        return v.rstrip('/')
 
     @property
     def db_path(self) -> Path:

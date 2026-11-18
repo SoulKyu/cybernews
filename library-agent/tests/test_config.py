@@ -41,3 +41,23 @@ def test_env_override(monkeypatch):
 def test_partial_messenger_secrets_disable(kw):
     base = dict(messenger_page_access_token='t')
     assert not Settings(**{**base, **kw}).messenger_enabled
+
+
+def test_web_chat_defaults():
+    s = Settings()
+    assert s.jellyfin_url == 'http://jellyfin.jellyfin.svc.cluster.local:8096'
+    assert s.public_origin == 'http://localhost:8080'
+    assert s.allowed_users == []
+    assert s.session_ttl_days == 30
+    assert (s.login_max_failures, s.login_window_s) == (5, 900.0)
+
+
+def test_allowed_users_csv_is_lowercased(monkeypatch):
+    monkeypatch.setenv('ALLOWED_USERS', ' Marie , PAUL ,,')
+    assert Settings().allowed_users == ['marie', 'paul']
+    assert Settings(allowed_users=['Éloïse ']).allowed_users == ['éloïse']
+
+
+def test_public_origin_trailing_slash_removed(monkeypatch):
+    monkeypatch.setenv('PUBLIC_ORIGIN', 'https://library-agent.public.soulkyu.net/')
+    assert Settings().public_origin == 'https://library-agent.public.soulkyu.net'
