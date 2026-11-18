@@ -1,0 +1,439 @@
+"""Serveur HTTP (stdlib) : page de chat + API JSON (/api/*) + /metrics + /healthz + /livez.
+
+Le thread HTTP ne touche jamais à SQLite (la connexion appartient au thread de la boucle asyncio) :
+il valide la requête (origine, type, taille), soumet une coroutine api_* à la boucle et attend son Reply.
+Toute la logique (session, limites, audit, LLM) s'exécute donc sur la boucle, sans verrou.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import secrets
+import signal
+import threading
+import time
+from collections.abc import Callable, Coroutine
+from concurrent.futures import CancelledError
+from dataclasses import dataclass
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import httpx
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic_ai import Agent
+from pydantic_ai.messages import TextPart, UserPromptPart
+
+from . import metrics as M
+from .agent import AgentDeps, build_agent
+from .arr import ArrClients
+from .config import Settings
+from .jellyfin import JellyfinError, authenticate
+from .limits import LoginLimiter, RateLimiter
+from .models import mistral_responses
+from .store import Store
+
+log = logging.getLogger('library_agent.server')
+
+MAX_BODY_BYTES = 16_384
+MAX_TEXT_CHARS = 4000
+HISTORY_VIEW_MESSAGES = 40
+IP_FAILURE_FACTOR = 4  # une IP peut être partagée (foyer, NAT) : seuil plus large que par identifiant
+STATIC_DIR = Path(__file__).parent / 'static'
+STATIC_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.woff2': 'font/woff2',
+}
+SECURITY_HEADERS = {
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+                               "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+}
+
+
+def load_static() -> dict[str, tuple[bytes, str]]:
+    """Fichiers servis, lus une fois au démarrage. La recherche se fait par clé exacte :
+    aucun chemin n'est construit à partir de la requête."""
+    return {f'/static/{p.name}': (p.read_bytes(), STATIC_TYPES[p.suffix])
+            for p in sorted(STATIC_DIR.iterdir()) if p.suffix in STATIC_TYPES}
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@dataclass
+class Reply:
+    status: int
+    body: dict[str, Any]
+    set_token: str | None = None  # nouveau jeton de session -> Set-Cookie
+    clear_cookie: bool = False
+
+
+class App:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.store = Store(settings.db_path)
+        self.client = httpx.AsyncClient(timeout=settings.fetch_timeout_s)
+        self.clients = ArrClients.from_settings(settings, self.client)
+        self.rate = RateLimiter(settings.user_cooldown_s, settings.global_per_minute)
+        self.login_users = LoginLimiter(settings.login_max_failures, settings.login_window_s)
+        self.login_ips = LoginLimiter(settings.login_max_failures * IP_FAILURE_FACTOR, settings.login_window_s)
+        self.static = load_static()
+        self.sem = asyncio.Semaphore(settings.max_concurrent)
+        self.thread_locks: dict[str, asyncio.Lock] = {}
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def lock_for(self, thread_id: str) -> asyncio.Lock:
+        lock = self.thread_locks.get(thread_id)
+        if lock is None:
+            lock = self.thread_locks[thread_id] = asyncio.Lock()
+            if len(self.thread_locks) > 1000:  # borne mémoire
+                self.thread_locks = {k: v for k, v in self.thread_locks.items() if not v.locked()}
+        return lock
+
+    async def close(self) -> None:
+        await self.client.aclose()
+        self.store.close()
+
+    # ---------- budget tokens/jour persisté (un crash ne remet pas le compteur à zéro) ----------
+
+    def tokens_today(self) -> int:
+        today = time.strftime('%Y-%m-%d')
+        raw = self.store.get_meta(f'llm_tokens:{today}')
+        return int(raw) if raw and raw.isdigit() else 0
+
+    def add_tokens(self, n: int) -> None:
+        today = time.strftime('%Y-%m-%d')
+        self.store.set_meta(f'llm_tokens:{today}', str(self.tokens_today() + n))
+        M.LLM_TOKENS.labels(model=self.settings.agent_model).inc(n)
+
+    def audit(self, sender_id: str, action: str, detail: str) -> None:
+        self.store.audit(sender_id, action, detail)
+        M.AUDIT_ACTIONS.labels(action=action).inc()
+
+
+# ---------- logique de l'API (coroutines exécutées sur la boucle asyncio) ----------
+
+
+def session_user(app: App, token: str | None) -> tuple[str, str] | None:
+    """(user_id, user_name) d'une session valide. La liste d'accès est revérifiée à chaque requête :
+    retirer un nom de ALLOWED_USERS coupe l'accès sans attendre l'expiration."""
+    if not token:
+        return None
+    session = app.store.get_session(hash_token(token))
+    if session is None:
+        return None
+    allowed = app.settings.allowed_users
+    if allowed and session[1].lower() not in allowed:
+        return None
+    return session
+
+
+async def api_me(app: App, token: str | None) -> Reply:
+    user = session_user(app, token)
+    if user is None:
+        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
+    return Reply(200, {'name': user[1]})
+
+
+async def api_login(app: App, ip: str, username: str, password: str) -> Reply:
+    now = time.time()
+    name_key = username.lower()
+    if app.login_ips.blocked(ip, now) or app.login_users.blocked(name_key, now):
+        M.LOGINS.labels(status='rate_limited').inc()
+        return Reply(429, {'error': 'Trop d’essais. Réessaie dans quelques minutes.'})
+    try:
+        user = await authenticate(app.client, app.settings.jellyfin_url, username, password)
+    except JellyfinError as e:
+        log.warning('login: Jellyfin indisponible (%s)', e)
+        M.LOGINS.labels(status='upstream_error').inc()
+        return Reply(503, {'error': 'Connexion impossible pour le moment. Réessaie dans un instant.'})
+    if user is None:
+        app.login_ips.fail(ip, now)
+        app.login_users.fail(name_key, now)
+        M.LOGINS.labels(status='bad_credentials').inc()
+        log.info('login refusé depuis %s', ip)
+        return Reply(401, {'error': 'Identifiant ou mot de passe incorrect.'})
+    allowed = app.settings.allowed_users
+    if allowed and user.name.lower() not in allowed:
+        M.LOGINS.labels(status='denied').inc()
+        app.audit(user.name, 'denied', f'connexion hors liste depuis {ip}')
+        return Reply(403, {'error': 'Ton compte n’a pas accès à l’assistant. Demande à l’administrateur.'})
+    app.login_users.reset(name_key)
+    token = secrets.token_urlsafe(32)
+    app.store.create_session(hash_token(token), user.id, user.name, now + app.settings.session_ttl_days * 86400)
+    M.LOGINS.labels(status='ok').inc()
+    app.audit(user.name, 'login', f'depuis {ip}')
+    return Reply(200, {'name': user.name}, set_token=token)
+
+
+async def api_logout(app: App, token: str | None) -> Reply:
+    if token:
+        app.store.delete_session(hash_token(token))
+    return Reply(200, {}, clear_cookie=True)
+
+
+def history_view(messages: list) -> list[dict[str, str]]:
+    """Historique pydantic-ai -> liste affichable : questions de l'utilisateur et textes de l'agent
+    (les appels d'outils et leurs résultats ne sont pas montrés)."""
+    out: list[dict[str, str]] = []
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                out.append({'role': 'user', 'text': part.content})
+            elif isinstance(part, TextPart) and part.content.strip():
+                out.append({'role': 'agent', 'text': part.content})
+    return out[-HISTORY_VIEW_MESSAGES:]
+
+
+async def api_history(app: App, token: str | None) -> Reply:
+    user = session_user(app, token)
+    if user is None:
+        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
+    return Reply(200, {'messages': history_view(app.store.load_history(f'jf:{user[0]}'))})
+
+
+async def api_chat(app: App, token: str | None, text: str) -> Reply:
+    """Un message : session, rate-limit, appel LLM avec historique. La réponse part dans le corps HTTP."""
+    user = session_user(app, token)
+    if user is None:
+        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
+    user_id, name = user
+    text = text.strip()[:MAX_TEXT_CHARS]
+    if not text:
+        return Reply(400, {'error': 'Écris d’abord ta question.'})
+    if not app.rate.allow(user_id, time.time()):
+        M.MESSAGES.labels(status='rate_limited').inc()
+        return Reply(429, {'error': 'Doucement, attends quelques secondes avant de renvoyer un message.'})
+    app.audit(name, 'message', text[:300])
+    thread_id = f'jf:{user_id}'
+    async with app.sem, app.lock_for(thread_id):  # un utilisateur = un tour à la fois (historique cohérent)
+        try:
+            reply = await run_agent(app, thread_id, name, text)
+            M.MESSAGES.labels(status='ok').inc()
+        except Exception as e:
+            log.warning('échec traitement message de %s: %s', name, type(e).__name__)  # jamais str(e) (peut porter une URL/secret)
+            M.MESSAGES.labels(status='error').inc()
+            M.LLM_ERRORS.labels(status='exception').inc()
+            reply = 'Erreur temporaire côté agent — réessaie dans un instant.'
+    return Reply(200, {'reply': reply})
+
+
+async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
+    s = app.settings
+    if s.max_tokens_per_day and app.tokens_today() >= s.max_tokens_per_day:
+        return 'Budget de tokens atteint pour aujourd\'hui — réessaie demain.'
+    if not s.mistral_api_key:
+        return 'Agent non configuré (MISTRAL_API_KEY absent).'
+    model = mistral_responses(s.agent_model, s)
+    agent: Agent[AgentDeps, str] = build_agent(model)
+    history = app.store.load_history(thread_id)[-(s.context_turns * 2):] or None
+    deps = AgentDeps(clients=app.clients, settings=s,
+                     audit=lambda action, detail: app.audit(sender, action, detail))
+    async with asyncio.timeout(s.agent_timeout_s):
+        result = await agent.run(text, deps=deps, message_history=history)
+    app.add_tokens(result.usage.total_tokens)
+    app.store.save_history(thread_id, result.all_messages())
+    return result.output
+
+
+# ---------- HTTP ----------
+
+
+def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]):
+    """submit(coro) exécute une coroutine api_* sur la boucle asyncio et rend son Reply (testable)."""
+    s = app.settings
+    secure = s.public_origin.startswith('https://')
+    cookie_name = '__Host-la' if secure else 'la'  # le préfixe __Host- exige Secure (donc https)
+    cookie_attrs = 'Path=/; HttpOnly; SameSite=Strict' + ('; Secure' if secure else '')
+
+    class _Handler(BaseHTTPRequestHandler):
+        timeout = 30  # un client muet ne garde pas un thread indéfiniment
+
+        def log_message(self, fmt, *args):  # silence les logs d'accès
+            log.debug(fmt, *args)
+
+        def _send(self, status: int, body: bytes, ctype: str = 'text/plain; charset=utf-8',
+                  headers: dict[str, str] | None = None) -> None:
+            self.send_response(status)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            for key, value in {**SECURITY_HEADERS, **(headers or {})}.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, reply: Reply) -> None:
+            headers = {'Cache-Control': 'no-store'}
+            if reply.set_token:
+                headers['Set-Cookie'] = (f'{cookie_name}={reply.set_token}; {cookie_attrs}; '
+                                         f'Max-Age={s.session_ttl_days * 86400}')
+            elif reply.clear_cookie:
+                headers['Set-Cookie'] = f'{cookie_name}=; {cookie_attrs}; Max-Age=0'
+            self._send(reply.status, json.dumps(reply.body).encode(), 'application/json', headers)
+
+        def _token(self) -> str | None:
+            try:
+                morsel = SimpleCookie(self.headers.get('Cookie', '')).get(cookie_name)
+            except CookieError:
+                return None
+            return morsel.value if morsel else None
+
+        def _api(self, coro: Coroutine[Any, Any, Reply]) -> None:
+            if app.loop is None:  # garde-fou : le serveur ne démarre qu'après la boucle
+                coro.close()
+                self._json(Reply(503, {'error': 'Service en cours de démarrage.'}))
+                return
+            try:
+                self._json(submit(coro))
+            except TimeoutError:
+                self._json(Reply(504, {'error': 'Délai dépassé. Réessaie dans un instant.'}))
+            except CancelledError:  # arrêt du pod pendant l'attente
+                self._json(Reply(503, {'error': 'Redémarrage en cours. Réessaie dans un instant.'}))
+            except Exception as e:
+                log.warning('api: échec interne (%s)', type(e).__name__)
+                self._json(Reply(500, {'error': 'Erreur interne.'}))
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = self.path.split('?', 1)[0]
+            if path == '/':
+                path = '/static/index.html'
+            if path in app.static:
+                body, ctype = app.static[path]
+                cache = 'no-store' if path.endswith('.html') else 'public, max-age=3600'
+                self._send(200, body, ctype, {'Cache-Control': cache})
+            elif path == '/api/me':
+                self._api(api_me(app, self._token()))
+            elif path == '/api/history':
+                self._api(api_history(app, self._token()))
+            elif path == '/livez':
+                self._send(200, b'ok')
+            elif path == '/healthz':
+                if M.heartbeat_age() < 120:
+                    self._send(200, b'ok')
+                else:
+                    self._send(503, b'stale')
+            elif path == '/metrics':
+                self._send(200, generate_latest(), CONTENT_TYPE_LATEST)
+            else:
+                self._send(404, b'not found')
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = self.path.split('?', 1)[0]
+            if path not in ('/api/login', '/api/chat', '/api/logout'):
+                self._send(404, b'not found')
+                return
+            # Anti-CSRF : un autre site (ou un autre sous-domaine) ne peut ni forger Origin ni poster du JSON sans préflight
+            if self.headers.get('Origin') != s.public_origin:
+                self._json(Reply(403, {'error': 'Origine refusée.'}))
+                return
+            if not (self.headers.get('Content-Type') or '').startswith('application/json'):
+                self._json(Reply(415, {'error': 'JSON attendu.'}))
+                return
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                length = -1
+            if length < 0:
+                self._json(Reply(400, {'error': 'Requête invalide.'}))
+                return
+            if length > MAX_BODY_BYTES:
+                self._json(Reply(413, {'error': 'Message trop long.'}))
+                return
+            try:
+                data = json.loads(self.rfile.read(length) or b'{}')
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                self._json(Reply(400, {'error': 'Requête invalide.'}))
+                return
+            if path == '/api/login':
+                username, password = data.get('username'), data.get('password')
+                if not (isinstance(username, str) and isinstance(password, str)
+                        and 0 < len(username) <= 128 and 0 < len(password) <= 1024):
+                    self._json(Reply(400, {'error': 'Identifiant et mot de passe requis.'}))
+                    return
+                # X-Real-IP est posé par ingress-nginx, seul client autorisé par la NetworkPolicy
+                ip = self.headers.get('X-Real-IP') or self.client_address[0]
+                self._api(api_login(app, ip, username, password))
+            elif path == '/api/chat':
+                text = data.get('text')
+                if not isinstance(text, str):
+                    self._json(Reply(400, {'error': 'Requête invalide.'}))
+                    return
+                self._api(api_chat(app, self._token(), text))
+            else:
+                self._api(api_logout(app, self._token()))
+
+    return _Handler
+
+
+async def _heartbeat_loop() -> None:
+    while True:
+        M.heartbeat()
+        await asyncio.sleep(30)
+
+
+async def _purge_loop(app: App) -> None:
+    while True:
+        await asyncio.sleep(3600)  # purge horaire, pas à chaque heartbeat
+        app.store.purge(app.settings.history_retention_days, app.settings.audit_retention_days)
+
+
+def serve(settings: Settings) -> None:
+    """Point d'entrée : boucle asyncio (LLM, SQLite) + serveur HTTP dans des threads, même port.
+
+    Le serveur HTTP ne démarre qu'une fois la boucle asyncio en place.
+    SIGTERM (kubelet, stratégie Recreate) : on cesse d'accepter, on laisse 10 s aux réponses en cours,
+    on annule le reste (le navigateur reçoit 503), puis on ferme proprement.
+    """
+    app = App(settings)
+    in_flight: set = set()
+
+    def submit(coro: Coroutine[Any, Any, Reply]) -> Reply:
+        future = asyncio.run_coroutine_threadsafe(coro, app.loop)
+        in_flight.add(future)
+        future.add_done_callback(in_flight.discard)
+        return future.result(timeout=settings.agent_timeout_s + 30)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        app.loop = loop
+        server = ThreadingHTTPServer(('0.0.0.0', settings.http_port), make_handler(app, submit))
+        server.daemon_threads = False  # server_close() attend que les réponses en cours soient écrites
+        threading.Thread(target=server.serve_forever, name='http', daemon=True).start()
+        log.info('chat %s + /metrics + /healthz sur le port %d', settings.public_origin, settings.http_port)
+        M.heartbeat()  # 1er battement immédiat : /healthz ne ment pas avant la 1re boucle
+        hb = asyncio.create_task(_heartbeat_loop())
+        purge = asyncio.create_task(_purge_loop(app))
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, stop.set)
+            except (NotImplementedError, RuntimeError):
+                pass
+        try:
+            await stop.wait()
+        finally:
+            hb.cancel()
+            purge.cancel()
+            server.shutdown()  # cesse d'accepter de nouvelles requêtes
+            pending = list(in_flight)
+            if pending:
+                log.info('shutdown: %d requête(s) en cours (grâce 10 s)', len(pending))
+                await asyncio.wait([asyncio.wrap_future(f) for f in pending], timeout=10)
+                for future in pending:
+                    future.cancel()
+            await asyncio.to_thread(server.server_close)  # joint les threads HTTP (écriture des dernières réponses)
+            await app.close()
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

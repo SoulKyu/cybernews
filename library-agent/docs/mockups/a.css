@@ -1,0 +1,131 @@
+/* Variante A « Le Guichet » — Pico CSS (classless) + Atkinson Hyperlegible Next + Fraunces.
+   Papier clair, encre, un seul accent. La conversation est une transcription, pas des bulles. */
+:root[data-theme="light"] {
+  --paper: #faf6ee;
+  --card: #fffdf8;
+  --ink: #1d1b18;
+  --ink-soft: #55504a;
+  --rule: #d6cdbd;
+  --accent: #0f3d5e;
+  --accent-dark: #0a2b43;
+  --error: #9b1c0a;
+
+  --pico-font-family: 'Atkinson Hyperlegible Next Variable', Verdana, sans-serif;
+  --pico-font-size: 112.5%;
+  --pico-line-height: 1.6;
+  --pico-border-radius: 4px;
+  --pico-background-color: var(--paper);
+  --pico-color: var(--ink);
+  --pico-muted-color: var(--ink-soft);
+  --pico-muted-border-color: var(--rule);
+  --pico-primary: var(--accent);
+  --pico-primary-background: var(--accent);
+  --pico-primary-border: var(--accent);
+  --pico-primary-hover: var(--accent-dark);
+  --pico-primary-hover-background: var(--accent-dark);
+  --pico-primary-hover-border: var(--accent-dark);
+  --pico-primary-inverse: #fff;
+  --pico-primary-focus: rgb(15 61 94 / 35%);
+  --pico-form-element-background-color: #fff;
+  --pico-form-element-border-color: #8a8175;
+  --pico-form-element-active-border-color: var(--accent);
+  --pico-form-element-focus-color: var(--accent);
+}
+
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+body > main { max-width: 40rem; padding: 1.5rem 1.25rem 4rem; }
+
+h1 {
+  margin-bottom: .75rem;
+  font-family: 'Fraunces Variable', Georgia, serif;
+  font-size: clamp(1.9rem, 6vw, 2.6rem);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -.015em;
+  color: var(--ink);
+}
+.lede { font-size: 1.1rem; }
+.fine { font-size: .9rem; color: var(--ink-soft); }
+#demo-note {
+  margin: 0;
+  padding: .5rem 1.25rem;
+  border-bottom: 1px dashed var(--rule);
+  font-size: .85rem;
+  text-align: center;
+  color: var(--ink-soft);
+}
+
+label { font-weight: 700; }
+input, textarea, button { min-height: 3rem; }
+textarea { resize: vertical; }
+
+/* Bouton secondaire : contour, jamais un second aplat de couleur */
+.quiet {
+  width: auto;
+  margin: 0;
+  background: transparent;
+  border: 2px solid var(--accent);
+  color: var(--accent);
+}
+.quiet:hover, .quiet:focus-visible { background: var(--accent); color: #fff; }
+
+.pw { display: flex; gap: .5rem; margin-bottom: var(--pico-spacing); }
+.pw input { flex: 1; margin-bottom: 0; }
+
+.session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+  padding-bottom: .75rem;
+  border-bottom: 1px solid var(--rule);
+}
+.session p { margin: 0; }
+
+.starters { display: grid; gap: .5rem; margin: 1.25rem 0 2rem; }
+.starters .quiet { width: 100%; text-align: left; }
+
+/* Pico habille <article> en carte : on repart de zéro pour la transcription */
+.msg { margin: 0 0 1.25rem; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+.msg-who {
+  margin: 0 0 .2rem;
+  font-size: .8rem;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.msg-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-user .msg-text { font-weight: 700; }
+.msg-agent {
+  padding: 1rem 1.25rem;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-left: 6px solid var(--accent);
+}
+
+#status { font-style: italic; color: var(--ink-soft); }
+#status::before {
+  content: '';
+  display: inline-block;
+  width: .6rem;
+  height: .6rem;
+  margin-right: .6rem;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { #status::before { animation: none; } }
+
+[role="alert"] {
+  padding: .5rem 0 .5rem 1rem;
+  border-left: 6px solid var(--error);
+  font-weight: 700;
+  color: var(--error);
+}
+
+#composer { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); }

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant LA TV</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@knadh/oat@1.1.0/oat.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/atkinson-hyperlegible-next@5.3.0/index.css">
+<link rel="stylesheet" href="c.css">
+</head>
+<body>
+<p id="demo-note" hidden>Maquette : n’importe quel identifiant fonctionne. Mot de passe « faux » pour voir l’erreur.</p>
+<main>
+  <noscript><p>Cette page a besoin de JavaScript pour fonctionner.</p></noscript>
+  <section id="login" hidden>
+    <p class="brand">Assistant LA TV</p>
+    <h1>Un film ou une série pose problème ?</h1>
+    <p class="lede">Connecte-toi avec ton compte <strong>LA TV</strong> : le même identifiant et le même mot de passe que pour regarder tes films.</p>
+    <form id="login-form">
+      <label for="username">Identifiant</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Mot de passe</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="button" id="toggle-pw" class="quiet" aria-pressed="false">Afficher</button>
+      </div>
+      <p id="login-error" role="alert" hidden></p>
+      <button id="login-submit" type="submit">Se connecter</button>
+    </form>
+    <p class="fine">Ton mot de passe est vérifié par LA TV. Il n’est jamais enregistré ici.</p>
+  </section>
+
+  <section id="chat" hidden>
+    <div class="session">
+      <p class="brand">Assistant LA TV</p>
+      <p><span id="who"></span> <button type="button" id="logout" class="quiet">Se déconnecter</button></p>
+    </div>
+    <h1>Dis-nous ce qui ne va pas</h1>
+    <ol class="steps">
+      <li>
+        <label for="title">Quel film ou quelle série ?</label>
+        <input id="title" autocomplete="off" placeholder="Exemple : Dark">
+        <p class="need">Écris d’abord le titre, puis choisis une question.</p>
+      </li>
+      <li>
+        <p id="choice-label" class="step-label">Que veux-tu savoir ?</p>
+        <div class="choices" role="group" aria-labelledby="choice-label">
+          <button type="button" data-send data-prompt="Pourquoi « {titre} » n’est pas disponible ?">Pourquoi ce n’est pas disponible ?</button>
+          <button type="button" data-send data-prompt="Où en est le téléchargement de « {titre} » ?">Où en est le téléchargement ?</button>
+          <button type="button" data-send data-prompt="Peux-tu ajouter « {titre} » à la médiathèque ?">Je voudrais l’ajouter</button>
+        </div>
+      </li>
+    </ol>
+    <p class="aside">Rien de précis ? <button type="button" class="quiet" data-send data-prompt="Est-ce que tous les services fonctionnent ?">Vérifier que tout fonctionne</button></p>
+
+    <div id="log" role="log" aria-live="polite" aria-label="Réponses"></div>
+    <p id="status" role="status" hidden></p>
+    <p id="chat-error" role="alert" hidden></p>
+
+    <form id="composer">
+      <label for="msg">Une précision, ou une autre question ?</label>
+      <textarea id="msg" rows="2" maxlength="4000" required placeholder="Écris ici avec tes mots"></textarea>
+      <button id="send" type="submit" class="quiet">Envoyer</button>
+    </form>
+  </section>
+</main>
+<script src="demo.js"></script>
+<script src="chat.js"></script>
+</body>
+</html>

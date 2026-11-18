@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="fr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant LA TV</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.classless.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/atkinson-hyperlegible-next@5.3.0/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/fraunces@5.3.0/index.css">
+<link rel="stylesheet" href="a.css">
+</head>
+<body>
+<p id="demo-note" hidden>Maquette : n’importe quel identifiant fonctionne. Mot de passe « faux » pour voir l’erreur.</p>
+<main>
+  <noscript><p>Cette page a besoin de JavaScript pour fonctionner.</p></noscript>
+  <section id="login" hidden>
+    <h1>Un souci avec un film ou une série ?</h1>
+    <p class="lede">Connecte-toi avec ton compte <strong>LA TV</strong> : le même identifiant et le même mot de passe que pour regarder tes films.</p>
+    <form id="login-form">
+      <label for="username">Identifiant</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Mot de passe</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="button" id="toggle-pw" class="quiet" aria-pressed="false">Afficher</button>
+      </div>
+      <p id="login-error" role="alert" hidden></p>
+      <button id="login-submit" type="submit">Se connecter</button>
+    </form>
+    <p class="fine">Ton mot de passe est vérifié par LA TV. Il n’est jamais enregistré ici.</p>
+  </section>
+
+  <section id="chat" hidden>
+    <div class="session">
+      <p>Connecté : <strong id="who"></strong></p>
+      <button type="button" id="logout" class="quiet">Se déconnecter</button>
+    </div>
+    <h1>Que se passe-t-il ?</h1>
+    <p class="lede">Écris ta question avec tes mots, ou pars d’un exemple.</p>
+    <div class="starters">
+      <button type="button" class="quiet" data-prompt="Pourquoi ce titre n’est pas encore disponible : ">Un film ou une série n’est pas disponible</button>
+      <button type="button" class="quiet" data-prompt="Peux-tu ajouter ce titre : ">Je voudrais ajouter un film ou une série</button>
+      <button type="button" class="quiet" data-send data-prompt="Est-ce que tous les services fonctionnent ?">Vérifier que tout fonctionne</button>
+    </div>
+    <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+    <p id="status" role="status" hidden></p>
+    <p id="chat-error" role="alert" hidden></p>
+    <form id="composer">
+      <label for="msg">Ta question</label>
+      <textarea id="msg" rows="3" maxlength="4000" required placeholder="Exemple : pourquoi le dernier épisode de Dark n’est pas là ?"></textarea>
+      <button id="send" type="submit">Envoyer</button>
+    </form>
+  </section>
+</main>
+<script src="demo.js"></script>
+<script src="chat.js"></script>
+</body>
+</html>

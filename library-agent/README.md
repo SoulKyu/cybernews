@@ -1,0 +1,89 @@
+# library-agent
+
+Assistant **web** pour le debug et l'acquisition de la médiathèque (séries, films, bientôt ebooks), avec **pydantic-ai** et la **Responses API de Mistral** (`POST /v1/responses`, via la passerelle IA du cluster en prod — même config LLM que cybernews) :
+
+- sert une **page de chat** ; on s'y connecte avec son **compte Jellyfin** (identifiant + mot de passe vérifiés par `AuthenticateByName`, jamais stockés) ;
+- dialogue en langage naturel avec les utilisateurs du serveur : *pourquoi cette série n'est pas téléchargée*, *demande ce film*, *ce média n'est pas dans la bonne langue*, etc. ;
+- a un accès API **lecture + commandes** à **Sonarr, Radarr, Prowlarr, Jellyseerr** (clés en env, injectées par le Vault agent injector depuis `secret/library-agent/*`) ;
+- expose `/metrics` (Prometheus), `/healthz`, `/livez` sur le même port que la page (non routés par l'Ingress) ;
+- état (sessions, historique de conversation, audit, budget tokens/jour persisté) en **SQLite** sur PVC, 1 replica.
+
+## Ce que l'agent sait faire (tools)
+
+| Tool | Rôle |
+|---|---|
+| `status_systemes` | versions/santé de Sonarr, Radarr, Prowlarr, Jellyseerr |
+| `statut_serie` | épisodes manquants, profil qualité/langue, file d'attente, historique d'une série |
+| `statut_film` | idem pour un film Radarr |
+| `file_attente` | queues Sonarr + Radarr (items bloqués, messages d'erreur) |
+| `historique_recent` | derniers grabs/imports/échecs |
+| `sante_indexeurs` | indexeurs Prowlarr + échecs récents |
+| `recherche_jellyseerr` | recherche TMDB sans rien demander |
+| `demande_media` | pose une demande Jellyseerr (idempotent : détecte les doublons) |
+| `relancer_recherche` | commande `SeriesSearch`/`MoviesSearch` (relance manuelle) |
+
+Règles de sécurité : le texte des utilisateurs est traité comme de la **donnée non fiable** (anti prompt-injection dans le system prompt) ; les tools ne lèvent jamais (erreur rendue en texte) ; les actions mutantes (`demande_media`, `relancer_recherche`) sont **audit-loguées** dans SQLite ; aucune suppression/renommage possible (aucun tool pour ça) ; liste optionnelle d'identifiants Jellyfin autorisés (`ALLOWED_USERS`) ; rate-limit par utilisateur + plafond global ; budget de tokens/jour optionnel (`MAX_TOKENS_PER_DAY`, métrique `libraryagent_llm_tokens_total`).
+
+## Layout
+
+```
+library-agent/
+├── pyproject.toml            # deps PyPI uniquement (pydantic-ai-slim[openai], httpx, typer, prometheus-client…)
+├── requirements.txt          # lock hashé (--require-hashes dans le Dockerfile) ; régénérer = commande en en-tête
+├── Dockerfile                # multi-stage, bases épinglées par digest, UID 1000, sans pip au runtime
+├── src/library_agent/
+│   ├── config.py             # settings (env) pydantic-settings
+│   ├── models.py             # mistral_responses() -> OpenAIResponsesModel (identique à cybernews)
+│   ├── arr.py                # client httpx Sonarr/Radarr/Prowlarr/Jellyseerr (X-Api-Key)
+│   ├── agent.py              # fonctions métier pures + Agent pydantic-ai (tools)
+│   ├── jellyfin.py           # authenticate() : vérifie l'identité auprès de Jellyfin, révoque le jeton
+│   ├── limits.py             # rate-limit des messages + verrouillage des échecs de connexion
+│   ├── server.py             # HTTP stdlib : page + /api/* + /metrics + /healthz + boucle asyncio LLM
+│   ├── static/               # index.html, app.css, app.js, Open Props et polices (aucun CDN)
+│   ├── store.py              # SQLite : sessions (empreinte du jeton), conversations (JSON), audit
+│   ├── metrics.py            # compteurs Prometheus + heartbeat
+│   └── cli.py                # library-agent serve | revoke --user <identifiant>
+├── helm/library-agent/       # chart K8s (Deployment, Service, Ingress, PVC, SA, Secret guard)
+└── tests/                    # pytest + respx (aucun appel réseau réel) + tests Helm
+```
+
+## Usage local
+
+```bash
+cd library-agent
+uv sync --group dev
+cp .env.example .env   # MISTRAL_API_KEY + JELLYFIN_URL + clés *arr (ou LLM_BASE_URL vers la passerelle)
+uv run pytest -q
+library-agent serve     # page de chat sur http://localhost:8080
+```
+
+## Chat web et connexion Jellyfin
+
+Conception : `docs/superpowers/specs/2026-11-18-web-chat-jellyfin-auth-design.md` · visuel : `DESIGN.md`.
+
+1. L'utilisateur ouvre `https://library-agent.public.soulkyu.net` (lien « Assistant » dans le menu de Jellyfin) et saisit son identifiant et son mot de passe Jellyfin.
+2. L'agent les vérifie auprès de Jellyfin (`POST /Users/AuthenticateByName`), révoque aussitôt le jeton reçu, puis ouvre sa propre session (cookie `__Host-la`, 30 jours).
+3. `ALLOWED_USERS` (CSV d'identifiants) restreint l'accès ; vide = tout compte Jellyfin actif.
+4. Désactiver un compte dans Jellyfin ne ferme pas une session déjà ouverte : `kubectl -n library-agent exec deploy/library-agent -- library-agent revoke --user <identifiant>`.
+
+## Kubernetes
+
+```bash
+docker build -t <REGISTRY>/library-agent:0.1.0 library-agent/
+docker push <REGISTRY>/library-agent:0.1.0
+# manifests GitOps (namespace, SA, PVC, Deployment avec annotations Vault, Service, Ingress) :
+kubectl apply -f ../kubernetes-applications/library-agent/
+```
+
+Le chart Helm (`helm/library-agent`) déploie via un **Secret K8s** (`library-agent-secrets`, clés requises — fail-fast) pour les environnements sans Vault.
+Le déploiement réel du cluster passe par les **manifests GitOps** (`kubernetes-applications/library-agent/`) avec le **Vault agent injector** (`vault.security.banzaicloud.io/vault-role: library-agent`, valeurs `vault:secret/data/library-agent/<app>#<key>`) — aucun Secret K8s en clair. L'Ingress `library-agent.public.soulkyu.net` ne route que `/`, `/static` et `/api` (TLS cert-manager `scaleway`, corps ≤ 64 Ko, 120 requêtes/min par IP) ; `/metrics` est scrapable depuis les namespaces `openobserve`/`monitoring` (NetworkPolicy). État (`state.db`) sur le PVC `/data`. LLM via la passerelle `agentgateway.ai-gateway.svc.cluster.local:4000/v1` (client `library-agent`, modèles `cyber/*`).
+
+## Sécurité
+
+- Connexion : identité vérifiée par Jellyfin à chaque login ; mot de passe et jeton Jellyfin jamais stockés ni loggués ; 5 échecs par identifiant et 20 par IP sur 15 min, puis 429.
+- Session : jeton aléatoire de 256 bits, seule son empreinte SHA-256 est en base ; cookie `__Host-` `Secure`, `HttpOnly`, `SameSite=Strict`.
+- Anti-CSRF : tout POST exige `Origin` égal à `PUBLIC_ORIGIN` et `Content-Type: application/json` ; corps ≤ 16 Ko.
+- Page : CSP `default-src 'none'` sans `unsafe-inline`, aucun CDN, réponses de l'agent affichées en texte brut (`textContent`).
+- Rate-limit 3 s/utilisateur + 20/min global ; le serveur HTTP ne démarre qu'après la boucle asyncio ; `httpx` en WARNING.
+- Le pod tourne en UID 1000, `readOnlyRootFilesystem`, toutes capabilities droppées, `automountServiceAccountToken: false`.
+- CI (`library-agent-image.yml`) : pytest + helm lint/template + garde-fou secret, build image, **Trivy bloquant** CRITICAL/HIGH corrigeables, smoke test, push ghcr avec provenance SLSA + SBOM. `security.yml` (gitleaks/zizmor) couvre tout le dépôt.

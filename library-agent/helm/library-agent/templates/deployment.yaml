@@ -1,0 +1,122 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "library-agent.fullname" . }}
+  labels:
+    app.kubernetes.io/name: {{ include "library-agent.name" . }}
+spec:
+  replicas: 1  # single pod; RWO PVC forbids more
+  strategy:
+    type: Recreate  # RWO PVC + 1 replica: RollingUpdate would deadlock the rollout
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "library-agent.name" . }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "library-agent.name" . }}
+    spec:
+      serviceAccountName: {{ include "library-agent.fullname" . }}
+      automountServiceAccountToken: false  # the pod only egresses; no K8s API needed (Vault injector reads its own token)
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000  # let UID 1000 write the PVC
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]  # image ENTRYPOINT is library-agent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.httpPort }}
+          livenessProbe:  # dead-man switch — /healthz 503 si la boucle est coincée
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /livez, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          env:
+            - name: MISTRAL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.mistralApiKey }}
+            - name: JELLYFIN_URL
+              value: {{ .Values.jellyfinUrl | quote }}
+            - name: PUBLIC_ORIGIN
+              value: {{ .Values.publicOrigin | default (printf "https://%s" .Values.ingress.host) | quote }}
+            - name: ALLOWED_USERS
+              value: {{ .Values.allowedUsers | quote }}
+            - name: SESSION_TTL_DAYS
+              value: {{ .Values.sessionTtlDays | quote }}
+            {{- if .Values.llmBaseUrl }}
+            - name: LLM_BASE_URL
+              value: {{ .Values.llmBaseUrl | quote }}
+            {{- end }}
+            - name: AGENT_MODEL
+              value: {{ .Values.agentModel | quote }}
+            - name: SONARR_URL
+              value: {{ .Values.arr.sonarrUrl | quote }}
+            - name: SONARR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.sonarrApiKey }}
+            - name: RADARR_URL
+              value: {{ .Values.arr.radarrUrl | quote }}
+            - name: RADARR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.radarrApiKey }}
+            - name: PROWLARR_URL
+              value: {{ .Values.arr.prowlarrUrl | quote }}
+            - name: PROWLARR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.prowlarrApiKey }}
+            - name: JELLYSEERR_URL
+              value: {{ .Values.arr.jellyseerrUrl | quote }}
+            - name: JELLYSEERR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secret.name }}
+                  key: {{ .Values.secret.keys.jellyseerrApiKey }}
+            - name: HTTP_PORT
+              value: {{ .Values.httpPort | quote }}
+            - name: AGENT_TIMEOUT_S
+              value: {{ .Values.agent.timeoutS | quote }}
+            - name: MAX_CONCURRENT
+              value: {{ .Values.agent.maxConcurrent | quote }}
+            - name: CONTEXT_TURNS
+              value: {{ .Values.agent.contextTurns | quote }}
+            - name: MAX_TOKENS_PER_DAY
+              value: {{ .Values.agent.maxTokensPerDay | quote }}
+            - name: HISTORY_RETENTION_DAYS
+              value: {{ .Values.agent.historyRetentionDays | quote }}
+            - name: DATA_DIR
+              value: /data
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+          resources: {{ .Values.resources | toYaml | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "library-agent.fullname" . }}-data
+        - name: tmp
+          emptyDir: {}

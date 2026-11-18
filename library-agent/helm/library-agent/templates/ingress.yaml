@@ -1,0 +1,33 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "library-agent.fullname" . }}
+  labels:
+    app.kubernetes.io/name: {{ include "library-agent.name" . }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer }}
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: 64k        # le serveur refuse au-delà de 16 Ko
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "150"   # /api/chat attend la réponse de l'agent (120 s max)
+    nginx.ingress.kubernetes.io/limit-rpm: "120"            # par IP
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:   # /metrics, /healthz et /livez ne sont pas routés
+          {{- range $path, $type := dict "/" "Exact" "/static" "Prefix" "/api" "Prefix" }}
+          - path: {{ $path }}
+            pathType: {{ $type }}
+            backend:
+              service:
+                name: {{ include "library-agent.fullname" $ }}
+                port:
+                  number: {{ $.Values.httpPort }}
+          {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host }}
+      secretName: {{ .Values.ingress.host }}-tls
+{{- end }}

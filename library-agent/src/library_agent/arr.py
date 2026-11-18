@@ -1,0 +1,73 @@
+"""Client HTTP minimal pour Sonarr / Radarr / Prowlarr / Jellyseerr (API v3/v1, header X-Api-Key).
+
+Les clés arrivent par env (injectées par le Vault agent injector en K8s) : jamais logguées.
+Toutes les méthodes lèvent ArrError (jamais de détail interne) — les outils de l'agent
+les attrapent et rendent une chaîne d'erreur lisible.
+"""
+
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .config import Settings
+
+log = logging.getLogger('library_agent.arr')
+
+
+class ArrError(Exception):
+    def __init__(self, app: str, status: int | None, detail: str) -> None:
+        self.app = app
+        self.status = status
+        super().__init__(f'{app}: HTTP {status} {detail}' if status else f'{app}: {detail}')
+
+
+class ArrClient:
+    """Un app *arr : base_url + X-Api-Key. Une seule responsabilité : GET/POST typés."""
+
+    def __init__(self, app: str, base_url: str, api_key: str, client: httpx.AsyncClient, timeout_s: float) -> None:
+        self.app = app
+        self.base_url = base_url.rstrip('/')
+        self.api_key = api_key
+        self.client = client
+        self.timeout_s = timeout_s
+
+    async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        return await self._request('GET', path, params=params)
+
+    async def post(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        return await self._request('POST', path, json=body)
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        url = f'{self.base_url}{path}'
+        headers = {'X-Api-Key': self.api_key}
+        try:
+            resp = await self.client.request(method, url, headers=headers, timeout=self.timeout_s, **kwargs)
+        except httpx.HTTPError as e:
+            raise ArrError(self.app, None, f'{type(e).__name__} sur {self.base_url}') from e
+        if resp.status_code >= 400:
+            # ne jamais remonter le corps brut (peut contenir des chemins internes) — juste le statut
+            log.warning('%s %s -> %s', method, path, resp.status_code)
+            raise ArrError(self.app, resp.status_code, 'réponse en erreur (voir logs pod)')
+        if not resp.content:
+            return None
+        return resp.json()
+
+
+@dataclass
+class ArrClients:
+    sonarr: ArrClient
+    radarr: ArrClient
+    prowlarr: ArrClient
+    jellyseerr: ArrClient
+
+    @classmethod
+    def from_settings(cls, settings: Settings, client: httpx.AsyncClient) -> 'ArrClients':
+        t = settings.fetch_timeout_s
+        return cls(
+            sonarr=ArrClient('sonarr', settings.sonarr_url, settings.sonarr_api_key, client, t),
+            radarr=ArrClient('radarr', settings.radarr_url, settings.radarr_api_key, client, t),
+            prowlarr=ArrClient('prowlarr', settings.prowlarr_url, settings.prowlarr_api_key, client, t),
+            jellyseerr=ArrClient('jellyseerr', settings.jellyseerr_url, settings.jellyseerr_api_key, client, t),
+        )
