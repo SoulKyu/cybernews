@@ -55,3 +55,15 @@ async def test_post_sends_json():
         out = await c.jellyseerr.post('/api/v1/request', {'mediaType': 'movie', 'mediaId': 550})
     assert out['id'] == 42
     assert route.calls[0].request.headers['X-Api-Key'] == 'jk'
+
+
+@respx.mock
+async def test_query_is_percent_encoded_for_seerr():
+    """Seerr répond 400 si la recherche contient un caractère réservé : « + » pour l'espace, « : », « ' », « ! »…"""
+    route = respx.get(url__startswith='http://jellyseerr.jellyseerr.svc.cluster.local:5055/api/v1/search').mock(
+        return_value=httpx.Response(200, json={'results': []}))
+    c = make_clients()
+    async with c.jellyseerr.client:
+        await c.jellyseerr.get('/api/v1/search', params={'query': "Dune : l'été (2024) !", 'page': 1})
+    sent = str(route.calls[0].request.url)
+    assert sent.endswith('/api/v1/search?query=Dune%20%3A%20l%27%C3%A9t%C3%A9%20%282024%29%20%21&page=1')

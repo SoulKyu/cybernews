@@ -290,14 +290,21 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
                 self._json(Reply(503, {'error': 'Service en cours de démarrage.'}))
                 return
             try:
-                self._json(submit(coro))
+                reply = submit(coro)
             except TimeoutError:
-                self._json(Reply(504, {'error': 'Délai dépassé. Réessaie dans un instant.'}))
+                reply = Reply(504, {'error': 'Délai dépassé. Réessaie dans un instant.'})
             except CancelledError:  # arrêt du pod pendant l'attente
-                self._json(Reply(503, {'error': 'Redémarrage en cours. Réessaie dans un instant.'}))
+                reply = Reply(503, {'error': 'Redémarrage en cours. Réessaie dans un instant.'})
             except Exception as e:
                 log.warning('api: échec interne (%s)', type(e).__name__)
-                self._json(Reply(500, {'error': 'Erreur interne.'}))
+                reply = Reply(500, {'error': 'Erreur interne.'})
+            try:
+                self._json(reply)
+            except OSError:
+                # Téléphone verrouillé ou autre appli pendant l'attente : la réponse est déjà dans l'historique,
+                # la page la retrouve à son retour (app.js, recover).
+                self.close_connection = True
+                log.info('api: client parti avant la réponse')
 
         def do_GET(self) -> None:  # noqa: N802
             raw = self.path.split('?', 1)[0]

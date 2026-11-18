@@ -8,6 +8,7 @@ les attrapent et rendent une chaîne d'erreur lisible.
 import logging
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -34,13 +35,15 @@ class ArrClient:
         self.timeout_s = timeout_s
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return await self._request('GET', path, params=params)
+        # Encodage strict (%20, %3A, %27…) fait ici : httpx écrit l'espace « + », que Seerr refuse (400)
+        query = '?' + urlencode(params, quote_via=quote) if params else ''
+        return await self._request('GET', path, query=query)
 
     async def post(self, path: str, body: dict[str, Any] | None = None) -> Any:
         return await self._request('POST', path, json=body)
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        url = f'{self.base_url}{path}'
+    async def _request(self, method: str, path: str, query: str = '', **kwargs: Any) -> Any:
+        url = f'{self.base_url}{path}{query}'  # la requête n'est jamais logguée (texte de l'utilisateur)
         headers = {'X-Api-Key': self.api_key}
         try:
             resp = await self.client.request(method, url, headers=headers, timeout=self.timeout_s, **kwargs)
