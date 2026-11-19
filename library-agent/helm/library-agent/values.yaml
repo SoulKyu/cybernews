@@ -26,7 +26,7 @@ arr:
   jellyseerrUrl: http://jellyseerr.jellyseerr.svc.cluster.local:5055
 
 agent:
-  timeoutS: 120
+  timeoutS: 180           # une recherche manuelle de versions prend jusqu'à 75 s
   maxConcurrent: 2        # appels LLM simultanés (1 replica)
   contextTurns: 10        # échanges renvoyés au modèle (taille du contexte, pas un quota)
   maxTokensPerDay: 0      # budget tokens/jour tous threads (0 = illimité) ; métrique libraryagent_llm_tokens_total

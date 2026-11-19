@@ -1,6 +1,8 @@
 import httpx
 import pytest
 import respx
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from library_agent.agent import (
@@ -202,3 +204,31 @@ async def test_jellyseerr_request_bad_seasons():
     async with client:
         out = await jellyseerr_request(clients, 'tv', 'Dark', seasons='1,x')
     assert 'saisons invalide' in out
+
+
+def test_soul_is_the_agent_prompt_and_speaks_to_non_technical_users():
+    from library_agent.agent import SYSTEM_PROMPT
+
+    assert SYSTEM_PROMPT.startswith('# L\'Assistant de LA TV')
+    # le jargon n'apparaît que dans la liste « ne dis pas … → dis plutôt … »
+    for line in SYSTEM_PROMPT.splitlines():
+        if any(word in line for word in ('Sonarr', 'Radarr', 'Prowlarr', 'Seerr')):
+            assert '→' in line, line
+    assert 'Tu confirmes ?' in SYSTEM_PROMPT and 'jamais des ordres' in SYSTEM_PROMPT
+
+
+async def test_agent_exposes_the_new_tools():
+    seen = {}
+
+    def capture(messages, info):
+        seen['tools'] = {t.name for t in info.function_tools}
+        seen['instructions'] = info.instructions
+        return ModelResponse(parts=[TextPart('ok')])
+
+    clients, client = make_clients()
+    async with client:
+        await build_agent(FunctionModel(capture)).run('salut', deps=AgentDeps(clients=clients, settings=Settings()))
+    assert {'infos_fichiers', 'profils_qualite', 'recherche_manuelle', 'telecharger_resultat', 'proposer_remplacement',
+            'proposer_changement_profil', 'confirmer_action', 'demande_media', 'relancer_recherche'} <= seen['tools']
+    assert not {t for t in seen['tools'] if 'supprim' in t or 'retir' in t}  # aucun outil de retrait de titre
+    assert seen['instructions'].startswith('# L\'Assistant de LA TV')
