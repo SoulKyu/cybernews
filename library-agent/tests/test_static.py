@@ -10,7 +10,7 @@ SERVED = {f'/static/{p.name}' for p in STATIC_DIR.iterdir()}
 def test_static_files_present():
     assert SERVED == {f'/static/{name}' for name in [
         'index.html', 'app.css', 'app.js', 'fonts.css', 'open-props.min.css', 'jellyfin.js',
-        'atkinson-hyperlegible-next-latin-wght-normal.woff2', 'bricolage-grotesque-latin-wght-normal.woff2']}
+        'inter-latin-wght-normal.woff2']}
 
 
 def test_index_is_csp_clean():
@@ -67,3 +67,16 @@ def test_page_has_a_two_tap_reset_button():
     assert re.search(r'<button type="button" id="reset"[^>]*hidden>Effacer la conversation</button>', html)
     assert "'api/reset'" in js and 'Effacer pour de bon ?' in js  # premier appui : on demande, second : on efface
     assert 'confirm(' not in js  # pas de boîte de dialogue native : l'application Android ne les affiche pas toutes
+
+
+# Charte graphique de LA TV : les couleurs du thème ElegantFin v26.09.05 que Jellyfin charge (DESIGN.md §9).
+ELEGANTFIN = {'#111827', '#1d2635', 'rgba(30, 40, 54, .8)', 'rgba(30, 40, 54, .9)', '#384252', '#47505c', '#9ca3af',
+              '#d1d5db', '#fff', '#3d36b2', '#756fe2', '#2563eb', '#d95454'}
+
+
+def test_every_colour_comes_from_the_jellyfin_theme():
+    css = (STATIC_DIR / 'app.css').read_text()
+    used = set(re.findall(r'#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)', css))
+    assert used and used <= ELEGANTFIN, used - ELEGANTFIN
+    assert "font-family: 'Inter'" in (STATIC_DIR / 'fonts.css').read_text() and "'Inter', sans-serif" in css
+    assert 'content="#1d2635"' in (STATIC_DIR / 'index.html').read_text()  # barre du navigateur : haut du dégradé
