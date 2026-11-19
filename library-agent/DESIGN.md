@@ -1,7 +1,9 @@
 # DESIGN — page de chat de library-agent
 
 Système visuel de la page web qui remplace Messenger. Trois variantes sont maquettées dans
-`docs/mockups/` ; **la variante B « Salle obscure » est retenue** (décision du 2026-11-18). L'architecture et la sécurité sont dans
+`docs/mockups/` ; **la variante B « Salle obscure » est retenue** (décision du 2026-11-18), et depuis le 2026-11-19
+elle porte **la charte graphique de LA TV** (§9), qui prime sur les couleurs et polices décrites aux §2 à §5.
+L'architecture et la sécurité sont dans
 `docs/superpowers/specs/2026-11-18-web-chat-jellyfin-auth-design.md`.
 
 ## 1. Pour qui
@@ -68,7 +70,7 @@ Interligne 1,55 à 1,6. Aucun champ sous 16 px (sinon iOS zoome à la saisie).
 
 - Contraste du texte courant ≥ 7:1 (AAA), des bordures de champ ≥ 3:1. Calculé pour les trois palettes ; à recalculer si une couleur change.
 - Cibles tactiles ≥ 48 px de haut.
-- Anneau de focus visible : 3 px de la couleur d'accent, décalé de 2 px.
+- Anneau de focus visible : 3 px, décalé de 2 px (couleur d'accent dans les maquettes, blanc dans la page livrée, §9).
 - Chaque champ a un libellé visible au-dessus. Le texte d'exemple (placeholder) ne remplace jamais le libellé.
 - `role="log"` + `aria-live="polite"` sur la conversation, `role="status"` sur l'attente, `role="alert"` sur les erreurs.
 - `prefers-reduced-motion` coupe l'animation d'attente.
@@ -191,3 +193,48 @@ Les liens de la page sont relatifs (`static/app.css`, `api/chat`) : elle est ser
   `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`
   (la page ne charge aucune image).
 - Aucun style ni script en ligne dans le HTML, sinon la CSP le bloque.
+
+## 9. Charte graphique de LA TV (2026-11-19)
+
+L'assistant s'ouvre depuis le menu de Jellyfin, à la même adresse : il doit avoir l'air d'en faire partie. Sa
+charte est donc celle de Jellyfin, relevée sur le serveur et non choisie ici :
+
+- `/config/branding.xml` du pod Jellyfin (aussi servi par `GET /Branding/Css`) importe
+  [ElegantFin](https://github.com/lscambo13/ElegantFin) `@main`, version **v26.09.05** au moment du relevé.
+- Le thème n'a qu'un mode sombre (ni `prefers-color-scheme` ni variante claire).
+
+Cette section remplace les couleurs, les polices et les deux premières lignes du tableau du §2 : Inter et l'accent
+indigo viennent de LA TV, la cohérence avec elle passe avant la singularité de la page.
+
+| Élément de la page | Valeur | Variable ElegantFin |
+|---|---|---|
+| Fond | `linear-gradient(0deg, #111827 35%, #1d2635)` | `--backgroundGradient` |
+| Barre du haut, bulle de l'assistant | `rgba(30, 40, 54, .8)`, bord `#47505c` | `--headerColor`, `--borderColor` |
+| Zone de saisie | `rgba(30, 40, 54, .9)` | `--drawerColor` |
+| Champ de saisie | fond `#384252`, bord bleu `#2563eb` au focus | `--selectorBackgroundColor`, `--highlightOutlineColor` |
+| Texte, texte secondaire, titres | `#d1d5db`, `#9ca3af`, `#fff` | `--textColor`, `--dimTextColor`, `--fullContrastColor` |
+| « Envoyer », « Ouvrir LA TV », bulle de l'utilisateur | fond `#3d36b2`, bord `#756fe2`, texte `#fff` | `--btnSubmitColor`, `--btnSubmitBorderColor` |
+| Boutons secondaires | fond `#1d2635`, texte `#fff` | `.raised` : `--lighterGradientPoint` |
+| Point d'attente | `#756fe2` | `--accentHoverColor` |
+| Erreur | barre `#d95454`, texte `#fff` | `--btnDeleteBorderColor` |
+| Rayons | `.5em` champs et boutons, `1em` bulles, `.375em` pointe de bulle | `--smallRadius`, `--largeRadius`, `--smallerRadius` |
+| Bordures | `.06em` | `--borderWidth` |
+| Police | Inter variable, graisse 600 pour titres et boutons | `font-family: Inter, sans-serif` ; `h1, h2 { font-weight: 600 }` |
+
+Toutes les couleurs viennent du thème, mais quatre associations du thème passent sous les seuils du §4. La page
+garde la palette et change l'association :
+
+| Association du thème | Contraste | Dans la page |
+|---|---|---|
+| Accent `#5d55e7` en texte ou en fond de bouton | 2,8:1 en texte, 5,4:1 sous du blanc | Jamais en texte ; les fonds pleins prennent `#3d36b2` (8,9:1 sous du blanc) |
+| Bord des boutons et champs `#47505c` | 1,9:1 | `#9ca3af` (6:1), le bord que le thème donne aux champs au survol ; `#fff` au survol |
+| Texte d'exemple du champ en `#9ca3af` | 4,0:1 | `#d1d5db` (6,9:1) ; le texte saisi est en `#fff` |
+| Focus `#2563eb` seul | 2,9:1 | Anneau blanc de 3 px (le focus des cartes du thème), en plus du bord bleu du champ |
+
+Non repris : les icônes Material Symbols (les boutons portent du texte), le flou d'arrière-plan (rien ne défile
+sous la barre) et la police chargée depuis Google Fonts (la CSP l'interdit ; Inter est auto-hébergée, Fontsource
+5.3.0, OFL-1.1, 48 Ko).
+
+`tests/test_static.py` refuse toute couleur de `app.css` absente de cette palette. Le thème est importé en
+`@main` : s'il change de palette, refaire le relevé (`kubectl -n jellyfin exec … cat /config/branding.xml`, puis
+le bloc `:root` de la feuille importée) et mettre à jour `app.css`, ce tableau et le test.

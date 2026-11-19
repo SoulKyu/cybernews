@@ -1,15 +1,8 @@
-/* Polices auto-hébergées (Fontsource 5.3.0, sous-ensemble latin, OFL-1.1). */
+/* Inter, la police du thème de LA TV (ElegantFin). Auto-hébergée : Fontsource 5.3.0, sous-ensemble latin, OFL-1.1. */
 @font-face {
-  font-family: 'Atkinson Hyperlegible Next Variable';
+  font-family: 'Inter';
   font-style: normal;
   font-display: swap;
-  font-weight: 200 800;
-  src: url(atkinson-hyperlegible-next-latin-wght-normal.woff2) format('woff2-variations');
-}
-@font-face {
-  font-family: 'Bricolage Grotesque Variable';
-  font-style: normal;
-  font-display: swap;
-  font-weight: 200 800;
-  src: url(bricolage-grotesque-latin-wght-normal.woff2) format('woff2-variations');
+  font-weight: 100 900;
+  src: url(inter-latin-wght-normal.woff2) format('woff2-variations');
 }
