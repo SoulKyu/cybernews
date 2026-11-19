@@ -247,3 +247,10 @@ def test_soul_treats_a_request_to_delete_a_defective_file_as_a_replacement():
     assert 'supprimer' in SYSTEM_PROMPT and 'c\'est un remplacement' in SYSTEM_PROMPT
     assert 'dans le même message' in SYSTEM_PROMPT  # qualité + remplacement préparés ensemble, une seule confirmation
     assert 'anciens messages' in SYSTEM_PROMPT  # le style d'avant ne fait pas jurisprudence
+
+
+def test_soul_knows_what_a_report_is():
+    from library_agent.agent import SYSTEM_PROMPT
+    from library_agent.server import REPORT_PREFIX
+
+    assert f'« {REPORT_PREFIX}» vient du bouton' in SYSTEM_PROMPT and 'ne redemande pas de quel titre' in SYSTEM_PROMPT

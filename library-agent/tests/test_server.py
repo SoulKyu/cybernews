@@ -565,3 +565,19 @@ async def test_the_reply_and_the_saved_history_are_free_of_tool_names(tmp_path, 
     assert reply == 'LA TV a relancé la recherche via LA TV.'
     assert S.history_view(app.store.load_history('jf:marie'))[-1] == {'role': 'agent', 'text': reply}
     app.store.close()
+
+
+async def test_a_report_is_audited_as_such(tmp_path, monkeypatch):
+    app = make_app(tmp_path, user_cooldown_s=0)
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+
+    async def fake_run(a, thread_id, sender, text):
+        return 'ok'
+
+    monkeypatch.setattr(S, 'run_agent', fake_run)
+    token = await login(app)
+    assert (await S.api_chat(app, token, 'Signalement : film « Dune » (2021). Souci : image ou son abîmés.')).status == 200
+    assert (await S.api_chat(app, token, 'Dune ne marche pas')).status == 200
+    actions = [row[0] for row in app.store.db.execute("SELECT action FROM audit WHERE action IN ('signalement', 'message')")]
+    assert actions == ['signalement', 'message']
+    app.store.close()

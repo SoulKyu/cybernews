@@ -39,6 +39,7 @@ log = logging.getLogger('library_agent.server')
 
 MAX_BODY_BYTES = 16_384
 MAX_TEXT_CHARS = 4000
+REPORT_PREFIX = 'Signalement : '  # message écrit par l'écran de signalement (static/app.js)
 HISTORY_VIEW_MESSAGES = 40
 STATIC_DIR = Path(__file__).parent / 'static'
 STATIC_TYPES = {
@@ -215,7 +216,7 @@ async def api_chat(app: App, token: str | None, text: str) -> Reply:
     if not app.rate.allow(user_id, time.time()):
         M.MESSAGES.labels(status='rate_limited').inc()
         return Reply(429, {'error': 'Doucement, attends quelques secondes avant de renvoyer un message.'})
-    app.audit(name, 'message', text[:300])
+    app.audit(name, 'signalement' if text.startswith(REPORT_PREFIX) else 'message', text[:300])
     thread_id = f'jf:{user_id}'
     async with app.sem, app.lock_for(thread_id):  # un utilisateur = un tour à la fois (historique cohérent)
         try:

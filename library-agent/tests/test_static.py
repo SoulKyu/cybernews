@@ -49,7 +49,7 @@ def test_jellyfin_script_opens_the_assistant_in_place():
     """jellyfin.js est chargé par Jellyfin web, pas par notre page : il empêche l'ouverture dans un navigateur externe."""
     js = (STATIC_DIR / 'jellyfin.js').read_text()
     assert 'jellyfin.js' not in (STATIC_DIR / 'index.html').read_text()
-    assert "addEventListener('click'" in js and js.rstrip().endswith('}, true);')  # phase de capture : avant Jellyfin web
+    assert "addEventListener('click'" in js and '\n}, true);\n' in js  # phase de capture : avant Jellyfin web
     assert 'stopImmediatePropagation' in js and 'location.assign' in js
     assert 'link.origin !== location.origin' in js  # jamais vers une autre adresse que celle de Jellyfin
     assert 'innerHTML' not in js and 'localStorage' not in js and 'fetch(' not in js  # il ne touche à rien d'autre
@@ -80,3 +80,22 @@ def test_every_colour_comes_from_the_jellyfin_theme():
     assert used and used <= ELEGANTFIN, used - ELEGANTFIN
     assert "font-family: 'Inter'" in (STATIC_DIR / 'fonts.css').read_text() and "'Inter', sans-serif" in css
     assert 'content="#1d2635"' in (STATIC_DIR / 'index.html').read_text()  # barre du navigateur : haut du dégradé
+
+
+def test_jellyfin_script_adds_a_report_button_that_opens_the_assistant_on_that_title():
+    js = (STATIC_DIR / 'jellyfin.js').read_text()
+    assert "'.itemDetailPage:not(.hide) .mainDetailButtons'" in js and "'Signaler'" in js
+    assert 'location.assign(`/assistant/#signaler=${id[1]}`)' in js
+    assert '[0-9a-f]{32}' in js  # seul un identifiant Jellyfin part dans l'adresse, jamais un texte de la page
+
+
+def test_page_has_a_report_screen_sent_as_an_ordinary_message():
+    from library_agent.server import REPORT_PREFIX
+
+    html = (STATIC_DIR / 'index.html').read_text()
+    js = (STATIC_DIR / 'app.js').read_text()
+    assert '<section id="report" hidden>' in html and len(re.findall(r'<input type="radio" name="reason"', html)) == 6
+    assert '<form id="report-form" novalidate>' in html  # pas de bulle de validation native : notre message à la place
+    assert f"const REPORT_PREFIX = '{REPORT_PREFIX}';" in js and 'send(`${REPORT_PREFIX}' in js
+    assert re.search(r"/\^#signaler=\(\[0-9a-f\]\{32\}\)\$/i", js)  # l'identifiant est validé avant d'entrer dans une adresse
+    assert 'fetch(`/Items/${id}`' in js and "Token=\"${jellyfinToken()}\"" in js
