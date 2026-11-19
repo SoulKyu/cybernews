@@ -190,6 +190,19 @@ async def api_history(app: App, token: str | None) -> Reply:
     return Reply(200, {'messages': history_view(app.store.load_history(f'jf:{user[0]}'))})
 
 
+async def api_reset(app: App, token: str | None) -> Reply:
+    """Efface la conversation de l'utilisateur : historique et action en attente. L'audit n'est pas touché."""
+    user = session_user(app, token)
+    if user is None:
+        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
+    thread_id = f'jf:{user[0]}'
+    async with app.lock_for(thread_id):  # après la réponse en cours, qui sinon réécrirait l'historique
+        app.store.delete_history(thread_id)
+        app.states.pop(thread_id, None)
+    app.audit(user[1], 'reset', 'conversation effacée')
+    return Reply(200, {})
+
+
 async def api_chat(app: App, token: str | None, text: str) -> Reply:
     """Un message : session, rate-limit, appel LLM avec historique. La réponse part dans le corps HTTP."""
     user = session_user(app, token)
@@ -343,7 +356,7 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
 
         def do_POST(self) -> None:  # noqa: N802
             path = public_path(self.path.split('?', 1)[0])
-            if path not in ('/api/sso', '/api/chat', '/api/logout'):
+            if path not in ('/api/sso', '/api/chat', '/api/logout', '/api/reset'):
                 self._send(404, b'not found')
                 return
             # Anti-CSRF : un autre site (ou un autre sous-domaine) ne peut ni forger Origin ni poster du JSON sans préflight
@@ -382,6 +395,8 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
                     self._json(Reply(400, {'error': 'Requête invalide.'}))
                     return
                 self._api(api_chat(app, self._token(), text))
+            elif path == '/api/reset':
+                self._api(api_reset(app, self._token()))
             else:
                 self._api(api_logout(app, self._token()))
 

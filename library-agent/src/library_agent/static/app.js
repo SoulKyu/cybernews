@@ -45,11 +45,23 @@ function addMessage(role, text) {
   body.textContent = text;
   item.append(who, body);
   $('log').append(item);
+  syncReset();
   item.scrollIntoView({block: 'end'});
+}
+
+// « Effacer la conversation » : visible dès qu'il y a un message ; le premier appui demande, le second efface.
+let resetArmed = null;
+
+function syncReset() {
+  clearTimeout(resetArmed);
+  resetArmed = null;
+  $('reset').textContent = 'Effacer la conversation';
+  $('reset').hidden = !$('log').children.length;
 }
 
 function setBusy(busy) {
   $('send').disabled = busy;
+  $('reset').disabled = busy; // pas d'effacement pendant qu'une réponse arrive
   clearInterval(waitTimer);
   $('status').hidden = !busy;
   if (!busy) return;
@@ -118,6 +130,7 @@ async function start() {
   if (!session.name) { showLogin(session.error); return; }
   $('who').textContent = session.name;
   $('log').replaceChildren();
+  syncReset();
   show('chat');
   try {
     const {status, data} = await api('GET', 'api/history');
@@ -151,6 +164,29 @@ async function send(text) {
     setBusy(false);
   }
 }
+
+$('reset').addEventListener('click', async () => {
+  if (!resetArmed) {
+    $('reset').textContent = 'Effacer pour de bon ?';
+    resetArmed = setTimeout(syncReset, 4000); // sans second appui, on n'efface rien
+    return;
+  }
+  syncReset();
+  try {
+    const {status} = await api('POST', 'api/reset', {});
+    if (status === 200) {
+      $('log').replaceChildren();
+      setAlert('chat-error', '');
+      syncReset();
+    } else if (status === 401) {
+      start();
+    } else {
+      setAlert('chat-error', GENERIC_ERROR);
+    }
+  } catch {
+    setAlert('chat-error', 'Connexion impossible pour le moment. Réessaie dans un instant.');
+  }
+});
 
 $('composer').addEventListener('submit', (e) => {
   e.preventDefault();

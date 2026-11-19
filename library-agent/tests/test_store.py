@@ -85,3 +85,15 @@ def test_purge_drops_expired_sessions_only(tmp_path):
     assert st.db.execute('SELECT token_hash FROM sessions').fetchall()[0]['token_hash'] == 'live'
     assert st.db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0] == 1
     st.close()
+
+
+def test_delete_history_removes_only_that_thread(tmp_path):
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    st = Store(tmp_path / 'state.db')
+    for thread in ('jf:marie', 'jf:paul'):
+        st.save_history(thread, [ModelRequest(parts=[UserPromptPart('salut')])])
+    st.delete_history('jf:marie')
+    st.delete_history('jf:inconnu')  # ne lève pas
+    assert st.load_history('jf:marie') == [] and len(st.load_history('jf:paul')) == 1
+    st.close()
