@@ -18,7 +18,7 @@ document.addEventListener('click', (event) => {
     if (!row) return;
     let button = row.querySelector('.btnSignaler');
     if (!button) {
-      button = document.createElement('button', {is: 'emby-button'});
+      button = document.createElement('button'); // bouton ordinaire : le createElement de Jellyfin web refuse l'option « is »
       button.type = 'button';
       button.className = 'button-flat detailButton emby-button btnSignaler';
       button.title = 'Signaler un problème';
