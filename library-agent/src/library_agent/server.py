@@ -27,7 +27,7 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import TextPart, UserPromptPart
 
 from . import metrics as M
-from .agent import AgentDeps, build_agent
+from .agent import AgentDeps, build_agent, plain_words
 from .arr import ArrClients
 from .config import Settings
 from .jellyfin import JellyfinError, verify_token
@@ -84,7 +84,7 @@ class App:
         self.static = load_static()
         self.sem = asyncio.Semaphore(settings.max_concurrent)
         self.thread_locks: dict[str, asyncio.Lock] = {}
-        # État de conversation par utilisateur (numéro de tour, action en attente de confirmation, dernière recherche
+        # État de conversation par utilisateur (numéro de tour, actions en attente de confirmation, dernière recherche
         # manuelle). En mémoire : un redémarrage du pod annule les propositions en attente, ce qui est le bon défaut.
         self.states: dict[str, dict[str, Any]] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -245,8 +245,12 @@ async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
     async with asyncio.timeout(s.agent_timeout_s):
         result = await agent.run(text, deps=deps, message_history=history)
     app.add_tokens(result.usage.total_tokens)
-    app.store.save_history(thread_id, result.all_messages())
-    return result.output
+    messages = result.all_messages()
+    for part in messages[-1].parts if messages else []:
+        if isinstance(part, TextPart):  # dans l'historique aussi : le modèle imite ce qu'il se relit dire
+            part.content = plain_words(part.content)
+    app.store.save_history(thread_id, messages)
+    return plain_words(result.output)
 
 
 # ---------- HTTP ----------
