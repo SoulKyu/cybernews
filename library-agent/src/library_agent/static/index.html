@@ -20,10 +20,33 @@
     <a class="button" href="/web/">Ouvrir LA TV</a>
   </section>
 
+  <section id="report" hidden>
+    <h1>Quel est le souci ?</h1>
+    <p class="lede">Tu signales : <strong id="report-title"></strong></p>
+    <form id="report-form" novalidate>
+      <fieldset>
+        <legend class="sr-only">Le souci</legend>
+        <label class="choice"><input type="radio" name="reason" value="pas dans la bonne langue"> Pas dans la bonne langue</label>
+        <label class="choice"><input type="radio" name="reason" value="sous-titres absents ou décalés"> Sous-titres absents ou décalés</label>
+        <label class="choice"><input type="radio" name="reason" value="image ou son abîmés"> Image ou son abîmés</label>
+        <label class="choice"><input type="radio" name="reason" value="ne démarre pas ou s’arrête en cours de route"> Ne démarre pas ou s’arrête</label>
+        <label class="choice"><input type="radio" name="reason" value="ce n’est pas le bon film ou le bon épisode"> Ce n’est pas le bon film ou épisode</label>
+        <label class="choice"><input type="radio" name="reason" value="autre souci"> Autre chose</label>
+      </fieldset>
+      <label for="report-comment">Une précision ? (facultatif)</label>
+      <textarea id="report-comment" rows="2" maxlength="500"></textarea>
+      <p id="report-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="submit">Envoyer le signalement</button>
+        <button type="button" id="report-cancel" class="quiet">Annuler</button>
+      </div>
+    </form>
+  </section>
+
   <section id="chat" hidden>
     <div class="bar">
       <p class="brand">Assistant <span>LA TV</span></p>
-      <a class="button quiet" href="/web/">Retour à LA TV</a>
+      <a id="back" class="button quiet" href="/web/">Retour à LA TV</a>
     </div>
     <div class="scroll">
       <p class="lede">Bonjour <strong id="who"></strong>. Pose ta question, ou pars d’un exemple :</p>

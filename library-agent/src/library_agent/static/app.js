@@ -27,6 +27,7 @@ async function api(method, path, body) {
 function show(view) {
   $('login').hidden = view !== 'login';
   $('chat').hidden = view !== 'chat';
+  $('report').hidden = view !== 'report';
 }
 
 function setAlert(id, text) {
@@ -125,6 +126,62 @@ function showLogin(error) {
   show('login');
 }
 
+// Signalement : le bouton « Signaler » d'une fiche de LA TV (jellyfin.js) ouvre cette page avec #signaler=<identifiant>.
+// On lit la fiche dans Jellyfin, on demande le souci, et le tout part comme un message ordinaire de la conversation.
+const REPORT_PREFIX = 'Signalement : '; // reconnu par le serveur (audit) et par soul.md
+let reportSubject = '';
+
+function languageName(code) {
+  if (!code || code === 'und') return 'langue non précisée';
+  try {
+    return new Intl.DisplayNames(['fr'], {type: 'language'}).of(code) || code;
+  } catch {
+    return code; // code inconnu du navigateur
+  }
+}
+
+function tracks(item, type) {
+  const found = (item.MediaStreams || []).filter((s) => s.Type === type).map((s) => languageName(s.Language));
+  return [...new Set(found)].join(', ') || 'aucun';
+}
+
+// « film « Dune » (2021) », « série « From », saison 1, épisode 3 » ; null si ce n'est ni un film ni une série.
+function describe(item) {
+  const year = item.ProductionYear ? ` (${item.ProductionYear})` : '';
+  const season = (n) => (Number.isInteger(n) ? `, saison ${n}` : '');
+  if (item.Type === 'Movie' && item.Name) return `film « ${item.Name} »${year}`;
+  if (item.Type === 'Series' && item.Name) return `série « ${item.Name} »${year}`;
+  if (item.Type === 'Season' && item.SeriesName) return `série « ${item.SeriesName} »${season(item.IndexNumber)}`;
+  if (item.Type === 'Episode' && item.SeriesName && Number.isInteger(item.IndexNumber)) {
+    return `série « ${item.SeriesName} »${season(item.ParentIndexNumber)}, épisode ${item.IndexNumber}`;
+  }
+  return null;
+}
+
+async function openReport(id) {
+  $('back').href = `/web/#/details?id=${id}`; // « Retour à LA TV » ramène à la fiche d'où l'on vient
+  try {
+    const res = await fetch(`/Items/${id}`, {headers: {Authorization: `MediaBrowser Token="${jellyfinToken()}"`}});
+    const item = res.ok ? await res.json() : {};
+    const label = describe(item);
+    if (!label) throw new Error('fiche illisible');
+    const hasFile = (item.MediaStreams || []).length > 0; // une série ou une saison n'a pas de fichier à elle
+    reportSubject = `${label}.${hasFile ? ` Dans le fichier, audio : ${tracks(item, 'Audio')} ; sous-titres : ${tracks(item, 'Subtitle')}.` : ''}`;
+    $('report-title').textContent = label;
+    $('report-form').reset();
+    setAlert('report-error', '');
+    show('report');
+  } catch {
+    closeReport();
+    setAlert('chat-error', 'Je n’ai pas retrouvé ce titre. Décris-moi ton souci ici, en donnant son nom.');
+  }
+}
+
+function closeReport() {
+  history.replaceState(null, '', location.pathname); // recharger la page ne rouvre pas le signalement
+  show('chat');
+}
+
 async function start() {
   const session = await connect();
   if (!session.name) { showLogin(session.error); return; }
@@ -136,6 +193,8 @@ async function start() {
     const {status, data} = await api('GET', 'api/history');
     if (status === 200) (data.messages || []).forEach((m) => addMessage(m.role, m.text));
   } catch { /* l'historique est un confort : la conversation reste utilisable sans lui */ }
+  const reported = /^#signaler=([0-9a-f]{32})$/i.exec(location.hash);
+  if (reported) openReport(reported[1]);
 }
 
 async function send(text) {
@@ -188,6 +247,18 @@ $('reset').addEventListener('click', async () => {
   }
 });
 
+$('report-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const reason = new FormData(e.target).get('reason');
+  if (!reason) { setAlert('report-error', 'Choisis d’abord le souci.'); return; }
+  const comment = $('report-comment').value.trim();
+  closeReport();
+  send(`${REPORT_PREFIX}${reportSubject} Souci : ${reason}.${comment ? ` Précision : ${comment}` : ''}`);
+});
+
+$('report-form').addEventListener('change', () => setAlert('report-error', ''));
+$('report-cancel').addEventListener('click', closeReport);
+
 $('composer').addEventListener('submit', (e) => {
   e.preventDefault();
   send($('msg').value);
@@ -215,7 +286,7 @@ document.querySelectorAll('[data-prompt]').forEach((button) => {
 // Dans l'application Android de Jellyfin, la touche « retour » appelle cette fonction (celle de Jellyfin web
 // n'existe pas sur cette page).
 window.NavigationHelper = {
-  goBack() { location.assign('/web/'); },
+  goBack() { location.assign($('back').getAttribute('href')); },
 };
 
 start();

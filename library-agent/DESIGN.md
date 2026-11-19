@@ -238,3 +238,26 @@ sous la barre) et la police chargée depuis Google Fonts (la CSP l'interdit ; In
 `tests/test_static.py` refuse toute couleur de `app.css` absente de cette palette. Le thème est importé en
 `@main` : s'il change de palette, refaire le relevé (`kubectl -n jellyfin exec … cat /config/branding.xml`, puis
 le bloc `:root` de la feuille importée) et mettre à jour `app.css`, ce tableau et le test.
+
+## 10. Signalement depuis une fiche de LA TV (2026-11-19)
+
+Parcours : fiche d'un film, d'une série, d'une saison ou d'un épisode dans LA TV → bouton « Signaler » → écran
+« Quel est le souci ? » de l'assistant → la conversation, où l'assistant vérifie et propose la correction.
+
+| Élément | Rôle |
+|---|---|
+| `.btnSignaler` (dans Jellyfin, posé par `jellyfin.js`) | Drapeau + « Signaler », dans la rangée de boutons de la fiche ; caché quand la fiche n'a rien à lire |
+| `#report` | Écran de signalement, ouvert par `#signaler=<identifiant>` dans l'adresse |
+| `#report-title` | Le titre signalé, lu dans Jellyfin : « série « From », saison 1, épisode 3 » |
+| `input[name=reason]` | Six soucis au choix ; `value` est le texte envoyé à l'assistant |
+| `#report-comment` | Précision facultative, 500 caractères |
+| `#report-error` | « Choisis d'abord le souci. » (pas de bulle de validation native) |
+| `#back` | « Retour à LA TV » : ramène à la fiche signalée |
+
+L'écran est une page de l'assistant et non une fenêtre dans Jellyfin : la correction demande une confirmation au
+message suivant, et le script injecté dans Jellyfin reste minuscule (il ne lit ni jeton ni contenu de la page).
+Le bouton prend le style des boutons de fiche du thème, avec un libellé écrit (§2).
+
+Essayé dans Firefox piloté (fiche factice aux feuilles de style de Jellyfin et du thème, faux serveur) : bouton,
+ouverture, choix obligatoire, envoi, repli si la fiche est introuvable. Non essayé dans le vrai Jellyfin connecté
+ni dans les applications mobiles.

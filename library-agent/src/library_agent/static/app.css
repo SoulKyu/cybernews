@@ -97,8 +97,32 @@ button:disabled { opacity: .5; cursor: wait; }
 @media (hover: hover) { .quiet:hover { border-color: var(--strong); } }
 
 /* Connexion : centrée quand l'écran est grand, en haut et défilable quand il est petit */
-#login { width: 100%; max-width: 28rem; margin: auto; padding: var(--size-5) var(--pad-right) var(--size-5) var(--pad-left); }
+#login, #report { width: 100%; max-width: 28rem; margin: auto; padding: var(--size-5) var(--pad-right) var(--size-5) var(--pad-left); }
 #login .button { display: flex; margin-top: var(--size-5); }
+
+/* Signalement : un souci à choisir, une précision facultative */
+fieldset { margin: 0 0 var(--size-3); padding: 0; border: 0; }
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--size-3);
+  min-height: 3rem;
+  margin-bottom: var(--size-2);
+  padding: var(--size-2) var(--size-3);
+  background: var(--bg-high);
+  border: var(--border) solid var(--edge);
+  border-radius: var(--radius);
+  color: var(--strong);
+  font-weight: 400;
+  cursor: pointer;
+}
+.choice:has(:checked) { background: var(--primary); border-color: var(--accent); }
+.choice input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--strong); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--size-2); margin-top: var(--size-3); }
+.actions button { flex: 1 1 auto; }
+/* resserré : sur un téléphone, « Envoyer le signalement » doit se voir sans faire défiler */
+#report { padding-top: var(--size-3); padding-bottom: var(--size-3); }
+#report h1 { margin-top: 0; font-size: clamp(1.5rem, 6vw, 2rem); }
 
 /* Conversation : barre, zone défilante, saisie. Seule la zone du milieu défile. */
 #chat:not([hidden]) { display: grid; flex: 1; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
