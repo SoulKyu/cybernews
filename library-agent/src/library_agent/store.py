@@ -96,6 +96,10 @@ class Store:
                 (thread_id, payload, now or time.time()),
             )
 
+    def delete_history(self, thread_id: str) -> None:
+        with self.db:
+            self.db.execute('DELETE FROM conversations WHERE thread_id=?', (thread_id,))
+
     # ---------- audit ----------
 
     def audit(self, sender_id: str, action: str, detail: str, now: float | None = None) -> None:

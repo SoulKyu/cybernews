@@ -59,3 +59,11 @@ def test_android_back_button_returns_to_jellyfin():
     # l'application Android appelle window.NavigationHelper.goBack() à l'appui sur « retour »
     js = (STATIC_DIR / 'app.js').read_text()
     assert re.search(r"window\.NavigationHelper = \{\s*goBack", js)
+
+
+def test_page_has_a_two_tap_reset_button():
+    html = (STATIC_DIR / 'index.html').read_text()
+    js = (STATIC_DIR / 'app.js').read_text()
+    assert re.search(r'<button type="button" id="reset"[^>]*hidden>Effacer la conversation</button>', html)
+    assert "'api/reset'" in js and 'Effacer pour de bon ?' in js  # premier appui : on demande, second : on efface
+    assert 'confirm(' not in js  # pas de boîte de dialogue native : l'application Android ne les affiche pas toutes

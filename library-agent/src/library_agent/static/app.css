@@ -137,6 +137,8 @@ button:disabled { opacity: .5; cursor: wait; }
 
 [role="alert"] { margin: var(--size-3) 0; padding-left: var(--size-3); border-left: 4px solid var(--error); font-weight: 700; color: var(--error); }
 
+#reset { display: block; min-height: 2.75rem; margin: var(--size-5) 0 0 auto; padding: 0 var(--size-3); font-size: .9rem; }
+
 #composer {
   position: relative;
   display: flex;

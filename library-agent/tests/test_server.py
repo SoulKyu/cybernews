@@ -492,3 +492,53 @@ async def test_each_message_is_a_new_turn_of_the_users_own_conversation_state(tm
     assert seen[0][1] == seen[1][1] != seen[2][1]  # même état d'un message à l'autre, jamais partagé entre utilisateurs
     assert app.states['jf:marie']['action'] == {'kept': 'deux'} and app.states['jf:paul']['action'] == {'kept': 'un'}
     app.store.close()
+
+
+async def test_reset_erases_the_users_own_history_and_pending_action(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    token = await login(app)
+    for thread in ('jf:id-1', 'jf:autre'):
+        app.store.save_history(thread, [ModelRequest(parts=[UserPromptPart('une question')])])
+        app.states[thread] = {'turn': 4, 'action': {'kind': 'remplacement'}}
+    reply = await S.api_reset(app, token)
+    assert reply.status == 200 and reply.body == {}
+    assert (await S.api_history(app, token)).body == {'messages': []}
+    assert 'jf:id-1' not in app.states  # une action proposée ne survit pas à l'effacement
+    assert len(app.store.load_history('jf:autre')) == 1 and app.states['jf:autre']['turn'] == 4  # jamais celle d'un autre
+    assert app.store.db.execute("SELECT COUNT(*) FROM audit WHERE action='reset'").fetchone()[0] == 1  # l'audit, lui, reste
+    assert (await S.api_reset(app, 'jeton-invente')).status == 401
+    app.store.close()
+
+
+async def test_reset_waits_for_the_answer_in_progress(tmp_path, monkeypatch):
+    """Sans cela, la réponse en cours réécrirait l'historique juste après l'effacement."""
+    app = make_app(tmp_path)
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    token = await login(app)
+    order = []
+
+    async def slow_run(a, thread_id, sender, text):
+        await asyncio.sleep(0.2)
+        a.store.save_history(thread_id, [ModelRequest(parts=[UserPromptPart(text)])])
+        order.append('réponse enregistrée')
+        return 'ok'
+
+    monkeypatch.setattr(S, 'run_agent', slow_run)
+    chat = asyncio.create_task(S.api_chat(app, token, 'salut'))
+    await asyncio.sleep(0.05)
+    await S.api_reset(app, token)
+    order.append('effacement')
+    await chat
+    assert order == ['réponse enregistrée', 'effacement'] and app.store.load_history('jf:id-1') == []
+    app.store.close()
+
+
+def test_reset_over_http(srv, monkeypatch):
+    app, port = srv
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    pair = _post(port, '/api/sso', {'token': 'jf-token'})[2]['Set-Cookie'].split(';')[0]
+    assert _post(port, '/api/reset', {})[0] == 401  # sans cookie
+    assert _post(port, '/api/reset', {}, cookie=pair, origin='http://evil.test')[0] == 403
+    status, body, _ = _post(port, '/api/reset', {}, cookie=pair)
+    assert status == 200 and json.loads(body) == {}
