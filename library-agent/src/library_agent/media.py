@@ -26,6 +26,26 @@ async def _find(clients: ArrClients, media_type: str, title: str) -> dict[str, A
     return await (find_movie(clients, title) if media_type == 'movie' else find_series(clients, title))
 
 
+async def _find_exact(clients: ArrClients, media_type: str, title: str, year: int = 0) -> tuple[dict[str, Any] | None, str]:
+    """Pour ce qui modifie : le titre exact, et un seul. Sinon (None, message listant les candidats) : on ne remplace
+    jamais « à peu près le bon titre », ni le mauvais des deux films du même nom."""
+    client, path = (clients.radarr, '/api/v3/movie') if media_type == 'movie' else (clients.sonarr, '/api/v3/series')
+    items = await client.get(path)
+    wanted = _norm(title)
+    exact = [i for i in items if wanted and wanted in {_norm(str(i.get(k, ''))) for k in ('title', 'originalTitle')}]
+    if year:
+        exact = [i for i in exact if i.get('year') == year]
+    if len(exact) == 1:
+        return exact[0], ''
+    near = exact or [i for i in items if wanted and wanted in _norm(str(i.get('title', '')))]
+    listed = '; '.join(f'{i.get("title")} ({i.get("year")})' for i in near[:6])
+    if exact:
+        return None, f'plusieurs titres s\'appellent « {title} » : {listed}. Demander à l\'utilisateur lequel, puis préciser l\'année.'
+    if near:
+        return None, f'aucun titre ne s\'appelle exactement « {title} ». Titres proches : {listed}. Demander à l\'utilisateur lequel.'
+    return None, f'« {title} » est introuvable dans la médiathèque'
+
+
 def _langs(item: dict[str, Any]) -> str:
     return ', '.join(lang.get('name', '?') for lang in item.get('languages') or []) or 'inconnue'
 
@@ -140,7 +160,8 @@ async def manual_search(clients: ArrClients, media_type: str, title: str, season
         lines.append(f'{n}. {str(r.get("title"))[:110]} | {state} | qualité: {_quality(r)} | langue(s): {_langs(r)} '
                      f'| taille: {_gb(r.get("size"))} | partages: {r.get("seeders", "?")} | âge: {r.get("age", "?")} j'
                      + (' | saison complète' if r.get('fullSeason') else ''))
-        releases.append({'app': app, 'guid': r.get('guid'), 'indexerId': r.get('indexerId'), 'title': str(r.get('title'))[:110]})
+        releases.append({'app': app, 'guid': r.get('guid'), 'indexerId': r.get('indexerId'), 'title': str(r.get('title'))[:110],
+                         'media_id': item['id'], 'season': season if app == 'sonarr' else 0})
     return '\n'.join(lines), releases
 
 
@@ -175,14 +196,14 @@ def _grabbed_ids(history: list[dict[str, Any]], episode_ids: set[int] | None = N
 
 
 async def plan_replacement(clients: ArrClients, media_type: str, title: str, season: int = 0,
-                           episode: int = 0) -> tuple[str, dict[str, Any] | None]:
+                           episode: int = 0, year: int = 0) -> tuple[str, dict[str, Any] | None]:
     """Prépare le remplacement des fichiers d'un film, d'une saison ou d'un épisode. Ne modifie rien."""
     media_type = media_type.lower()
     if media_type not in ('movie', 'tv'):
         return BAD_TYPE, None
-    item = await _find(clients, media_type, title)
+    item, problem = await _find_exact(clients, media_type, title, year)
     if not item:
-        return f'« {title} » est introuvable dans la médiathèque : rien à remplacer', None
+        return problem, None
     if media_type == 'movie':
         files = await clients.radarr.get('/api/v3/moviefile', params={'movieId': item['id']})
         if not files:
@@ -190,13 +211,13 @@ async def plan_replacement(clients: ArrClients, media_type: str, title: str, sea
         history = await clients.radarr.get('/api/v3/history/movie', params={'movieId': item['id']})
         data = {'app': 'radarr', 'id': item['id'], 'title': item.get('title'),
                 'file_ids': [f['id'] for f in files], 'failed_ids': _grabbed_ids(history)}
-        what = f'film « {item.get("title")} »'
+        what = f'film « {item.get("title")} » ({item.get("year")})'
     else:
         if season < 1:
             return 'pour une série, préciser la saison à remplacer (et éventuellement l\'épisode)', None
-        episodes = await clients.sonarr.get('/api/v3/episode', params={'seriesId': item['id'], 'seasonNumber': season})
-        episodes = [e for e in episodes if e.get('seasonNumber') == season and (not episode or e.get('episodeNumber') == episode)]
-        episodes = [e for e in episodes if e.get('episodeFileId')]
+        season_episodes = await clients.sonarr.get('/api/v3/episode', params={'seriesId': item['id'], 'seasonNumber': season})
+        season_episodes = [e for e in season_episodes if e.get('seasonNumber') == season and e.get('episodeFileId')]
+        episodes = [e for e in season_episodes if not episode or e.get('episodeNumber') == episode]
         if not episodes:
             return (f'« {item.get("title")} » : aucun fichier pour la saison {season}'
                     + (f', épisode {episode}' if episode else '') + ' : rien à remplacer'), None
@@ -204,7 +225,8 @@ async def plan_replacement(clients: ArrClients, media_type: str, title: str, sea
         all_files = await clients.sonarr.get('/api/v3/episodefile', params={'seriesId': item['id']})
         files = [f for f in all_files if f.get('id') in file_ids]
         history = await clients.sonarr.get('/api/v3/history/series', params={'seriesId': item['id'], 'seasonNumber': season})
-        episode_ids = sorted(e['id'] for e in episodes)
+        # un fichier peut couvrir deux épisodes : tous ceux qu'il emporte sont à rechercher
+        episode_ids = sorted(e['id'] for e in season_episodes if e.get('episodeFileId') in file_ids)
         data = {'app': 'sonarr', 'id': item['id'], 'title': item.get('title'), 'season': season,
                 'episode_ids': episode_ids, 'whole_season': not episode,
                 'file_ids': file_ids, 'failed_ids': _grabbed_ids(history, set(episode_ids))}
@@ -260,15 +282,15 @@ async def execute_replacement(clients: ArrClients, data: dict[str, Any], release
 # ---------- profil de qualité ----------
 
 
-async def plan_profile_change(clients: ArrClients, media_type: str, title: str,
-                              profile: str) -> tuple[str, dict[str, Any] | None]:
+async def plan_profile_change(clients: ArrClients, media_type: str, title: str, profile: str,
+                              year: int = 0) -> tuple[str, dict[str, Any] | None]:
     """Prépare le changement de profil de qualité d'un film ou d'une série. Ne modifie rien."""
     media_type = media_type.lower()
     if media_type not in ('movie', 'tv'):
         return BAD_TYPE, None
-    item = await _find(clients, media_type, title)
+    item, problem = await _find_exact(clients, media_type, title, year)
     if not item:
-        return f'« {title} » est introuvable dans la médiathèque', None
+        return problem, None
     client = clients.radarr if media_type == 'movie' else clients.sonarr
     profiles = await client.get('/api/v3/qualityprofile')
     wanted = _norm(profile)

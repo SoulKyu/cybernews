@@ -376,3 +376,64 @@ async def test_profile_change_goes_through_the_same_confirmation():
         await agent.run('oui', deps=deps)
     assert json.loads(editor.calls[0].request.content) == {'movieIds': [7], 'qualityProfileId': 2}
     assert audit == ['changement_profil']
+
+
+# ---------- on ne remplace jamais « à peu près le bon titre » ----------
+
+
+@respx.mock
+async def test_destructive_plans_need_an_exact_title_and_a_year_when_ambiguous():
+    movies = [{**MOVIE, 'id': 7, 'title': 'Dune', 'year': 2021}, {**MOVIE, 'id': 8, 'title': 'Dune', 'year': 1984},
+              {**MOVIE, 'id': 9, 'title': 'Aliens', 'year': 1986}, {**MOVIE, 'id': 10, 'title': 'Alien: Romulus', 'year': 2024}]
+    respx.get(f'{RADARR}/api/v3/movie').mock(return_value=httpx.Response(200, json=movies))
+    respx.get(url__startswith=f'{RADARR}/api/v3/moviefile').mock(return_value=httpx.Response(200, json=[MOVIE_FILE]))
+    respx.get(url__startswith=f'{RADARR}/api/v3/history/movie').mock(return_value=httpx.Response(200, json=[]))
+    respx.get(f'{RADARR}/api/v3/qualityprofile').mock(return_value=httpx.Response(200, json=PROFILES))
+    clients, client = make_clients()
+    async with client:
+        near, none = await media.plan_replacement(clients, 'movie', 'Alien')  # aucun « Alien » exact : deux titres voisins
+        assert none is None and 'Aliens (1986)' in near and 'Alien: Romulus (2024)' in near
+        twice, none = await media.plan_replacement(clients, 'movie', 'Dune')  # deux films du même nom
+        assert none is None and '1984' in twice and '2021' in twice and 'année' in twice
+        _, old = await media.plan_replacement(clients, 'movie', 'dune', year=1984)
+        assert old['id'] == 8
+        _, none = await media.plan_profile_change(clients, 'movie', 'Alien', 'Ultra-HD')
+        assert none is None
+        _, exact = await media.plan_profile_change(clients, 'movie', 'aliens', 'Ultra-HD')
+        assert exact['id'] == 9
+
+
+@respx.mock
+async def test_replacing_one_episode_of_a_double_episode_file_searches_both():
+    episodes = [{**EPISODES[0], 'episodeFileId': 310}, {**EPISODES[1], 'episodeFileId': 310}, EPISODES[2]]
+    respx.get(f'{SONARR}/api/v3/series').mock(return_value=httpx.Response(200, json=[SERIES]))
+    respx.get(url__startswith=f'{SONARR}/api/v3/episodefile').mock(return_value=httpx.Response(200, json=EPISODE_FILES))
+    respx.get(url__startswith=f'{SONARR}/api/v3/episode?').mock(return_value=httpx.Response(200, json=episodes))
+    respx.get(url__startswith=f'{SONARR}/api/v3/history/series').mock(return_value=httpx.Response(200, json=SERIES_HISTORY))
+    clients, client = make_clients()
+    async with client:
+        _, data = await media.plan_replacement(clients, 'tv', 'Dark', season=1, episode=1)
+    assert data['file_ids'] == [310] and data['episode_ids'] == [31, 32]  # le fichier supprimé couvre les deux épisodes
+
+
+@respx.mock
+async def test_a_chosen_release_must_belong_to_the_content_being_replaced():
+    mock_radarr()
+    mock_sonarr()
+    season2 = {'id': 41, 'seasonNumber': 2, 'episodeNumber': 1, 'episodeFileId': 410, 'hasFile': True}
+    respx.get(url__startswith=f'{SONARR}/api/v3/episode?').mock(return_value=httpx.Response(200, json=[*EPISODES, season2]))
+    respx.get(url__startswith=f'{RADARR}/api/v3/release').mock(return_value=httpx.Response(200, json=RELEASES))
+    respx.get(url__startswith=f'{SONARR}/api/v3/release').mock(return_value=httpx.Response(200, json=[{**RELEASES[2], 'fullSeason': True}]))
+    clients, client = make_clients()
+    state = {'turn': 1}
+    deps = AgentDeps(clients=clients, settings=Settings(), state=state)
+    async with client:
+        agent = build_agent(scripted(
+            [('recherche_manuelle', {'type_media': 'tv', 'titre': 'Dark', 'saison': 2})],
+            [('proposer_remplacement', {'type_media': 'tv', 'titre': 'Dark', 'saison': 1, 'numero_resultat': 1})],
+            [('proposer_remplacement', {'type_media': 'movie', 'titre': 'Dune', 'numero_resultat': 1})],
+            [('proposer_remplacement', {'type_media': 'tv', 'titre': 'Dark', 'saison': 2, 'numero_resultat': 1})], 'Tu confirmes ?'))
+        result = await agent.run('remplace', deps=deps)
+    returns = tool_returns(result)
+    assert 'ne correspond pas' in returns[1] and 'ne correspond pas' in returns[2]  # autre saison, puis autre titre
+    assert 'RIEN N’EST ENCORE FAIT' in returns[3] and state['action']['release']['guid'] == 'g-fr'

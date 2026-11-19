@@ -441,33 +441,37 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
 
     @agent.tool
     async def proposer_remplacement(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0,
-                                    episode: int = 0, numero_resultat: int = 0) -> str:
+                                    episode: int = 0, numero_resultat: int = 0, annee: int = 0) -> str:
         """PRÉPARE le remplacement d'un contenu défectueux (mauvaise langue, illisible, mauvais format) : les fichiers
         actuels seront supprimés et une autre version téléchargée. Ne fait rien tant que l'utilisateur n'a pas confirmé.
         Film : type_media='movie'. Série : type_media='tv' avec `saison` (saison entière) et `episode` optionnel.
         `numero_resultat` : version de la dernière recherche_manuelle à télécharger à la place ; 0 = écarter la version
-        actuelle et laisser la recherche automatique en trouver une autre."""
+        actuelle et laisser la recherche automatique en trouver une autre.
+        `titre` doit être le titre exact ; `annee` départage deux titres identiques."""
         release = None
         if numero_resultat:
             release = _release(ctx, numero_resultat)
             if isinstance(release, str):
                 return release
         try:
-            summary, data = await media.plan_replacement(ctx.deps.clients, type_media, titre, saison, episode)
+            summary, data = await media.plan_replacement(ctx.deps.clients, type_media, titre, saison, episode, annee)
         except Exception as e:  # un tool ne lève jamais
             return _failure(e)
         if data is not None and release is not None:
-            if release['app'] != data['app']:
-                return 'la version choisie ne correspond pas à ce type de média : refaire recherche_manuelle'
+            if (release['app'], release['media_id'], release['season']) != (data['app'], data['id'], data.get('season', 0)):
+                return ('la version choisie ne correspond pas à ce contenu (autre titre ou autre saison) : '
+                        'refaire recherche_manuelle pour ce contenu précis')
             summary += f'\nVersion qui sera téléchargée à la place : « {release["title"]} ».'
         return _propose(ctx, 'remplacement', summary, data, release)
 
     @agent.tool
-    async def proposer_changement_profil(ctx: RunContext[AgentDeps], type_media: str, titre: str, profil: str) -> str:
+    async def proposer_changement_profil(ctx: RunContext[AgentDeps], type_media: str, titre: str, profil: str,
+                                         annee: int = 0) -> str:
         """PRÉPARE le changement du profil de qualité d'un film ('movie') ou d'une série ('tv'). `profil` : nom d'un
-        profil existant (voir profils_qualite). Ne fait rien tant que l'utilisateur n'a pas confirmé."""
+        profil existant (voir profils_qualite). Ne fait rien tant que l'utilisateur n'a pas confirmé.
+        `titre` doit être le titre exact ; `annee` départage deux titres identiques."""
         try:
-            summary, data = await media.plan_profile_change(ctx.deps.clients, type_media, titre, profil)
+            summary, data = await media.plan_profile_change(ctx.deps.clients, type_media, titre, profil, annee)
         except Exception as e:  # un tool ne lève jamais
             return _failure(e)
         return _propose(ctx, 'changement_profil', summary, data)
