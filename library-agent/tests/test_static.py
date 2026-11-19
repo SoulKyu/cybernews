@@ -86,6 +86,8 @@ def test_jellyfin_script_adds_a_report_button_that_opens_the_assistant_on_that_t
     js = (STATIC_DIR / 'jellyfin.js').read_text()
     assert "'.itemDetailPage:not(.hide) .mainDetailButtons'" in js and "'Signaler'" in js
     assert 'location.assign(`/assistant/#signaler=${id[1]}`)' in js
+    # Jellyfin web remplace document.createElement par celui de son polyfill, qui plante sur l'option {is: ...}
+    assert "document.createElement('button');" in js and '{is:' not in js
     assert '[0-9a-f]{32}' in js  # seul un identifiant Jellyfin part dans l'adresse, jamais un texte de la page
 
 
