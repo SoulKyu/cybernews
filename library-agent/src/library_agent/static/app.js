@@ -141,6 +141,7 @@ async function send(text) {
       ({status, data} = await api('POST', 'api/chat', {text}));
     }
     if (status === 200) addMessage('agent', data.reply);
+    else if (status >= 502) throw new Error('relais'); // le relais a coupé avant la fin : la réponse arrivera dans l'historique
     else setAlert('chat-error', data.error || GENERIC_ERROR);
   } catch {
     const reply = await recover(text);

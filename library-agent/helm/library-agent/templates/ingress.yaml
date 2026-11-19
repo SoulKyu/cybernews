@@ -9,7 +9,7 @@ metadata:
     cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer }}
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
     nginx.ingress.kubernetes.io/proxy-body-size: 64k        # le serveur refuse au-delà de 16 Ko
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "150"   # /api/chat attend la réponse de l'agent (120 s max)
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "240"   # /api/chat attend la réponse de l'agent (180 s max)
     nginx.ingress.kubernetes.io/limit-rpm: "120"            # par IP
 spec:
   ingressClassName: {{ .Values.ingress.className }}

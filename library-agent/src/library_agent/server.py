@@ -84,6 +84,9 @@ class App:
         self.static = load_static()
         self.sem = asyncio.Semaphore(settings.max_concurrent)
         self.thread_locks: dict[str, asyncio.Lock] = {}
+        # État de conversation par utilisateur (numéro de tour, action en attente de confirmation, dernière recherche
+        # manuelle). En mémoire : un redémarrage du pod annule les propositions en attente, ce qui est le bon défaut.
+        self.states: dict[str, dict[str, Any]] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def lock_for(self, thread_id: str) -> asyncio.Lock:
@@ -222,7 +225,9 @@ async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
     model = mistral_responses(s.agent_model, s)
     agent: Agent[AgentDeps, str] = build_agent(model)
     history = app.store.load_history(thread_id)[-(s.context_turns * 2):] or None
-    deps = AgentDeps(clients=app.clients, settings=s,
+    state = app.states.setdefault(thread_id, {'turn': 0})
+    state['turn'] += 1  # une action proposée à un tour ne peut être confirmée qu'au tour suivant (agent.py)
+    deps = AgentDeps(clients=app.clients, settings=s, state=state,
                      audit=lambda action, detail: app.audit(sender, action, detail))
     async with asyncio.timeout(s.agent_timeout_s):
         result = await agent.run(text, deps=deps, message_history=history)

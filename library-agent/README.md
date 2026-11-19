@@ -21,8 +21,26 @@ Assistant **web** pour le debug et l'acquisition de la médiathèque (séries, f
 | `recherche_jellyseerr` | recherche TMDB sans rien demander |
 | `demande_media` | pose une demande Jellyseerr (idempotent : détecte les doublons) |
 | `relancer_recherche` | commande `SeriesSearch`/`MoviesSearch` (relance manuelle) |
+| `infos_fichiers` | langue(s), pistes audio, sous-titres, qualité, format et taille des fichiers présents |
+| `profils_qualite` | profils de qualité existants et profil actuel d'un titre |
+| `recherche_manuelle` | recherche interactive : versions disponibles pour un film, une saison ou un épisode |
+| `telecharger_resultat` | télécharge une version choisie dans la dernière recherche manuelle |
+| `proposer_remplacement` | prépare le remplacement d'un film, d'un épisode ou d'une saison (suppression + autre version) |
+| `proposer_changement_profil` | prépare le changement de profil de qualité d'un film ou d'une série |
+| `confirmer_action` | exécute l'action préparée, uniquement au message suivant de l'utilisateur |
 
-Règles de sécurité : le texte des utilisateurs est traité comme de la **donnée non fiable** (anti prompt-injection dans le system prompt) ; les tools ne lèvent jamais (erreur rendue en texte) ; les actions mutantes (`demande_media`, `relancer_recherche`) sont **audit-loguées** dans SQLite ; aucune suppression/renommage possible (aucun tool pour ça) ; liste optionnelle d'identifiants Jellyfin autorisés (`ALLOWED_USERS`) ; rate-limit par utilisateur + plafond global ; budget de tokens/jour optionnel (`MAX_TOKENS_PER_DAY`, métrique `libraryagent_llm_tokens_total`).
+**Personnalité** : `src/library_agent/soul.md` est le prompt de l'assistant (ton, vocabulaire sans jargon, questions de
+clarification, règles de confirmation). C'est le fichier à retoucher pour changer sa façon de parler ; il part dans l'image.
+
+**Remplacement** : pour qu'une autre version arrive vraiment, l'ancienne est marquée en échec dans l'historique
+(liste de blocage), les fichiers sont supprimés, puis une recherche est relancée ; ou bien une version choisie à la
+main est téléchargée à la place. Aucun outil ne retire un titre de la médiathèque.
+
+**Confirmation en deux tours, imposée par le code** : `confirmer_action` refuse d'agir dans le message où l'action a été
+préparée, et la proposition ne vaut que pour le message suivant. De même, une version ne se télécharge pas dans le
+message où elle vient d'être listée. Un texte piégé lu par le modèle ne peut donc pas faire proposer et exécuter d'un coup.
+
+Règles de sécurité : le texte des utilisateurs est traité comme de la **donnée non fiable** (anti prompt-injection dans le system prompt) ; les tools ne lèvent jamais (erreur rendue en texte) ; les actions mutantes (demande, relance, téléchargement d'une version, remplacement, changement de profil) sont **audit-loguées** dans SQLite ; un fichier ne peut être supprimé que pour être remplacé, après confirmation ; aucun retrait de titre ni renommage (aucun tool pour ça) ; liste optionnelle d'identifiants Jellyfin autorisés (`ALLOWED_USERS`) ; rate-limit par utilisateur + plafond global ; budget de tokens/jour optionnel (`MAX_TOKENS_PER_DAY`, métrique `libraryagent_llm_tokens_total`).
 
 ## Layout
 
@@ -35,7 +53,9 @@ library-agent/
 │   ├── config.py             # settings (env) pydantic-settings
 │   ├── models.py             # mistral_responses() -> OpenAIResponsesModel (identique à cybernews)
 │   ├── arr.py                # client httpx Sonarr/Radarr/Prowlarr/Jellyseerr (X-Api-Key)
-│   ├── agent.py              # fonctions métier pures + Agent pydantic-ai (tools)
+│   ├── agent.py              # fonctions métier pures + Agent pydantic-ai (tools, garde-fou de confirmation)
+│   ├── media.py              # fichiers et langues, recherche manuelle, remplacement, profils de qualité
+│   ├── soul.md               # prompt de l'assistant : ton, vocabulaire, règles
 │   ├── jellyfin.py           # verify_token() : demande à Jellyfin à qui appartient un jeton de session
 │   ├── limits.py             # rate-limit des messages
 │   ├── server.py             # HTTP stdlib : page + /api/* + /metrics + /healthz + boucle asyncio LLM

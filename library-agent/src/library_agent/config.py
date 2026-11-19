@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     # Runtime
     data_dir: Path = Path('data')
     fetch_timeout_s: float = 15.0
-    agent_timeout_s: float = 120.0
+    agent_timeout_s: float = 180.0  # une recherche manuelle de versions prend à elle seule jusqu'à 75 s
     max_concurrent: int = 2  # appels LLM simultanés (1 replica)
     context_turns: int = 10  # échanges renvoyés au modèle (taille du contexte, pas un quota)
     max_tokens_per_day: int = 0  # budget tokens/jour tous threads (0 = illimité) ; métrique libraryagent_llm_tokens_total

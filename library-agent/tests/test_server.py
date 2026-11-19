@@ -463,3 +463,32 @@ def test_client_gone_before_the_reply_is_not_an_error(srv, monkeypatch, caplog):
     assert app.unhandled == []
     assert 'échec interne' not in caplog.text
     assert _req(port, 'GET', '/api/history', headers={'Cookie': pair})[0] == 200  # le serveur répond toujours
+
+
+async def test_each_message_is_a_new_turn_of_the_users_own_conversation_state(tmp_path, monkeypatch):
+    """Le garde-fou de confirmation repose sur ce compteur : il avance à chaque message, par utilisateur."""
+    app = make_app(tmp_path)
+    seen = []
+
+    class FakeAgent:
+        async def run(self, text, deps, message_history):
+            seen.append((deps.state['turn'], id(deps.state)))
+            deps.state['action'] = {'kept': text}
+
+            class Result:
+                output = 'ok'
+                usage = type('U', (), {'total_tokens': 1})()
+
+                def all_messages(self):
+                    return []
+            return Result()
+
+    monkeypatch.setattr(S, 'build_agent', lambda model: FakeAgent())
+    monkeypatch.setattr(S, 'mistral_responses', lambda name, settings: None)
+    await S.run_agent(app, 'jf:marie', 'Marie', 'un')
+    await S.run_agent(app, 'jf:marie', 'Marie', 'deux')
+    await S.run_agent(app, 'jf:paul', 'Paul', 'un')
+    assert [turn for turn, _ in seen] == [1, 2, 1]
+    assert seen[0][1] == seen[1][1] != seen[2][1]  # même état d'un message à l'autre, jamais partagé entre utilisateurs
+    assert app.states['jf:marie']['action'] == {'kept': 'deux'} and app.states['jf:paul']['action'] == {'kept': 'un'}
+    app.store.close()

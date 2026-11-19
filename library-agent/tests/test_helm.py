@@ -49,7 +49,7 @@ def test_helm_template_if_available():
     ingress = next(d for d in docs if d['kind'] == 'Ingress')
     routed = {p['path']: p['pathType'] for p in ingress['spec']['rules'][0]['http']['paths']}
     assert routed == {'/': 'Exact', '/static': 'Prefix', '/api': 'Prefix'}
-    assert ingress['metadata']['annotations']['nginx.ingress.kubernetes.io/proxy-read-timeout'] == '150'
+    assert ingress['metadata']['annotations']['nginx.ingress.kubernetes.io/proxy-read-timeout'] == '240'
     assert env['BASE_PATH']['value'] == ''
 
 

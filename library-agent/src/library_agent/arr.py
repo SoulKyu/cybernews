@@ -25,7 +25,7 @@ class ArrError(Exception):
 
 
 class ArrClient:
-    """Un app *arr : base_url + X-Api-Key. Une seule responsabilité : GET/POST typés."""
+    """Un app *arr : base_url + X-Api-Key. Une seule responsabilité : GET/POST/PUT/DELETE typés."""
 
     def __init__(self, app: str, base_url: str, api_key: str, client: httpx.AsyncClient, timeout_s: float) -> None:
         self.app = app
@@ -34,19 +34,25 @@ class ArrClient:
         self.client = client
         self.timeout_s = timeout_s
 
-    async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    async def get(self, path: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         # Encodage strict (%20, %3A, %27…) fait ici : httpx écrit l'espace « + », que Seerr refuse (400)
         query = '?' + urlencode(params, quote_via=quote) if params else ''
-        return await self._request('GET', path, query=query)
+        return await self._request('GET', path, query=query, timeout=timeout)
 
-    async def post(self, path: str, body: dict[str, Any] | None = None) -> Any:
-        return await self._request('POST', path, json=body)
+    async def post(self, path: str, body: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
+        return await self._request('POST', path, timeout=timeout, json=body)
 
-    async def _request(self, method: str, path: str, query: str = '', **kwargs: Any) -> Any:
+    async def put(self, path: str, body: dict[str, Any]) -> Any:
+        return await self._request('PUT', path, json=body)
+
+    async def delete(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        return await self._request('DELETE', path, **({'json': body} if body is not None else {}))
+
+    async def _request(self, method: str, path: str, query: str = '', timeout: float | None = None, **kwargs: Any) -> Any:
         url = f'{self.base_url}{path}{query}'  # la requête n'est jamais logguée (texte de l'utilisateur)
         headers = {'X-Api-Key': self.api_key}
         try:
-            resp = await self.client.request(method, url, headers=headers, timeout=self.timeout_s, **kwargs)
+            resp = await self.client.request(method, url, headers=headers, timeout=timeout or self.timeout_s, **kwargs)
         except httpx.HTTPError as e:
             raise ArrError(self.app, None, f'{type(e).__name__} sur {self.base_url}') from e
         if resp.status_code >= 400:
