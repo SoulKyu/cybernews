@@ -232,3 +232,18 @@ async def test_agent_exposes_the_new_tools():
             'proposer_changement_profil', 'confirmer_action', 'demande_media', 'relancer_recherche'} <= seen['tools']
     assert not {t for t in seen['tools'] if 'supprim' in t or 'retir' in t}  # aucun outil de retrait de titre
     assert seen['instructions'].startswith('# L\'Assistant de LA TV')
+
+
+def test_tool_names_never_reach_the_user():
+    from library_agent.agent import plain_words
+
+    said = plain_words('Sonarr cherche via Prowlarr, RADARR aussi ; ouvre Jellyfin ou Jellyseerr. Un sonar ? Non.')
+    assert said == 'LA TV cherche via LA TV, LA TV aussi ; ouvre LA TV ou LA TV. Un sonar ? Non.'
+
+
+def test_soul_treats_a_request_to_delete_a_defective_file_as_a_replacement():
+    from library_agent.agent import SYSTEM_PROMPT
+
+    assert 'supprimer' in SYSTEM_PROMPT and 'c\'est un remplacement' in SYSTEM_PROMPT
+    assert 'dans le même message' in SYSTEM_PROMPT  # qualité + remplacement préparés ensemble, une seule confirmation
+    assert 'anciens messages' in SYSTEM_PROMPT  # le style d'avant ne fait pas jurisprudence

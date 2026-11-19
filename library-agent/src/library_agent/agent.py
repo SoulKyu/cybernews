@@ -24,6 +24,12 @@ from .config import Settings
 SYSTEM_PROMPT = (Path(__file__).parent / 'soul.md').read_text(encoding='utf-8')
 
 _NON_ALNUM = re.compile(r'[^a-z0-9]+')
+_TOOL_NAMES = re.compile(r'\b(?:Sonarr|Radarr|Prowlarr|Jellyseerr|Overseerr|Seerr|Jellyfin)\b', re.IGNORECASE)
+
+
+def plain_words(text: str) -> str:
+    """Filet de sécurité derrière soul.md : aucun nom de logiciel n'arrive à l'utilisateur, qui ne connaît que LA TV."""
+    return _TOOL_NAMES.sub('LA TV', text)
 
 
 def norm_title(s: str) -> str:
@@ -304,11 +310,12 @@ class AgentDeps:
     settings: Settings
     audit: Any = None  # callable(action: str, detail: str) — renseigné par le serveur (SQLite + métrique)
     # État de la conversation, gardé par le serveur d'un message à l'autre : 'turn' (numéro du message en cours),
-    # 'action' (action proposée, en attente de confirmation), 'releases' (dernière recherche manuelle).
+    # 'actions' (actions proposées, en attente de confirmation), 'releases' (dernière recherche manuelle).
     state: dict[str, Any] = field(default_factory=lambda: {'turn': 1})
 
 
 ACTION_TTL_S = 900  # une proposition non confirmée s'éteint ; elle ne vaut de toute façon que pour le message suivant
+MAX_ACTIONS = 4  # actions préparées dans un même message et confirmées d'un seul oui, toutes sur le même titre
 RELEASES_TTL_S = 1200  # les applications gardent leurs résultats de recherche 30 min : au-delà, la version n'existe plus
 
 
@@ -434,9 +441,24 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
 
     def _propose(ctx: RunContext[AgentDeps], kind: str, summary: str, data: dict[str, Any] | None,
                  release: dict[str, Any] | None = None) -> str:
-        if data is not None:
-            ctx.deps.state['action'] = {'kind': kind, 'data': data, 'release': release,
-                                        'turn': ctx.deps.state.get('turn', 1), 'expires': time.time() + ACTION_TTL_S}
+        """Met l'action en attente. Celles préparées dans le même message s'ajoutent et se confirment ensemble,
+        dans l'ordre ; une proposition faite dans un nouveau message remplace les précédentes."""
+        if data is None:
+            return summary
+        state, turn = ctx.deps.state, ctx.deps.state.get('turn', 1)
+        pending = state.get('actions')
+        if not pending or pending['turn'] != turn:
+            pending = state['actions'] = {'turn': turn, 'expires': time.time() + ACTION_TTL_S, 'items': []}
+        items = pending['items']
+        if items and (items[0]['data']['app'], items[0]['data']['id']) != (data['app'], data['id']):
+            return (f'REFUSÉ : une confirmation ne porte que sur un seul titre, et « {items[0]["data"]["title"]} » '
+                    'est déjà en attente. Fais confirmer celui-là, puis propose l\'autre.')
+        if len(items) >= MAX_ACTIONS:
+            return f'REFUSÉ : {MAX_ACTIONS} actions sont déjà en attente de confirmation.'
+        items.append({'kind': kind, 'data': data, 'release': release})
+        if len(items) > 1:
+            summary += (f'\n{len(items)} actions sont maintenant en attente pour « {data["title"]} » : un seul oui de '
+                        'l\'utilisateur les exécutera toutes, dans l\'ordre où tu les as préparées.')
         return summary
 
     @agent.tool
@@ -478,25 +500,31 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
 
     @agent.tool
     async def confirmer_action(ctx: RunContext[AgentDeps]) -> str:
-        """EXÉCUTE l'action préparée par proposer_remplacement ou proposer_changement_profil. À appeler uniquement
-        quand le dernier message de l'utilisateur répond clairement oui à la demande de confirmation."""
+        """EXÉCUTE, dans l'ordre, les actions préparées par proposer_remplacement et proposer_changement_profil.
+        À appeler uniquement quand le dernier message de l'utilisateur répond clairement oui à la demande de confirmation."""
         state = ctx.deps.state
-        action = state.get('action')
-        if not action:
+        pending = state.get('actions')
+        if not pending:
             return 'aucune action en attente de confirmation'
         turn = state.get('turn', 1)
-        if action['turn'] == turn:
+        if pending['turn'] == turn:
             # Garde-fou : jamais proposer et exécuter dans le même message, quoi que dise le texte lu par le modèle
             return ('REFUSÉ : l\'action vient d\'être préparée. Explique-la à l\'utilisateur et attends sa réponse ; '
                     'elle ne s\'exécutera que s\'il confirme dans son prochain message.')
-        del state['action']
-        if turn != action['turn'] + 1 or time.time() > action['expires']:
+        del state['actions']
+        if turn != pending['turn'] + 1 or time.time() > pending['expires']:
             return 'proposition expirée (l\'utilisateur n\'a pas confirmé dans le message suivant) : la proposer de nouveau'
-        if action['kind'] == 'remplacement':
-            out = await _run(media.execute_replacement, ctx.deps.clients, action['data'], action['release'])
-        else:
-            out = await _run(media.execute_profile_change, ctx.deps.clients, action['data'])
-        _audit(ctx, action['kind'], f'{action["data"]["title"]} -> {out[:300]}')
-        return out
+        done = []
+        for action in pending['items']:
+            if action['kind'] == 'remplacement':
+                out = await _run(media.execute_replacement, ctx.deps.clients, action['data'], action['release'])
+            else:
+                out = await _run(media.execute_profile_change, ctx.deps.clients, action['data'])
+            _audit(ctx, action['kind'], f'{action["data"]["title"]} -> {out[:300]}')
+            done.append(out)
+            if out.startswith('erreur'):  # la suite dépendait de cette étape : on s'arrête et on le dit
+                done.append('les actions suivantes n\'ont PAS été exécutées')
+                break
+        return '\n'.join(done)
 
     return agent

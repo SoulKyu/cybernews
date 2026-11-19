@@ -542,3 +542,26 @@ def test_reset_over_http(srv, monkeypatch):
     assert _post(port, '/api/reset', {}, cookie=pair, origin='http://evil.test')[0] == 403
     status, body, _ = _post(port, '/api/reset', {}, cookie=pair)
     assert status == 200 and json.loads(body) == {}
+
+
+async def test_the_reply_and_the_saved_history_are_free_of_tool_names(tmp_path, monkeypatch):
+    """Sinon l'assistant relit ses propres « Sonarr » au message suivant et recommence."""
+    app = make_app(tmp_path)
+    final = ModelResponse(parts=[TextPart('Sonarr a relancé la recherche via Prowlarr.')])
+
+    class FakeAgent:
+        async def run(self, text, deps, message_history):
+            class Result:
+                output = 'Sonarr a relancé la recherche via Prowlarr.'
+                usage = type('U', (), {'total_tokens': 1})()
+
+                def all_messages(self):
+                    return [ModelRequest(parts=[UserPromptPart(text)]), final]
+            return Result()
+
+    monkeypatch.setattr(S, 'build_agent', lambda model: FakeAgent())
+    monkeypatch.setattr(S, 'mistral_responses', lambda name, settings: None)
+    reply = await S.run_agent(app, 'jf:marie', 'Marie', 'où en est Dark ?')
+    assert reply == 'LA TV a relancé la recherche via LA TV.'
+    assert S.history_view(app.store.load_history('jf:marie'))[-1] == {'role': 'agent', 'text': reply}
+    app.store.close()

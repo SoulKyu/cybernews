@@ -436,4 +436,48 @@ async def test_a_chosen_release_must_belong_to_the_content_being_replaced():
         result = await agent.run('remplace', deps=deps)
     returns = tool_returns(result)
     assert 'ne correspond pas' in returns[1] and 'ne correspond pas' in returns[2]  # autre saison, puis autre titre
-    assert 'RIEN N’EST ENCORE FAIT' in returns[3] and state['action']['release']['guid'] == 'g-fr'
+    assert 'RIEN N’EST ENCORE FAIT' in returns[3] and state['actions']['items'][0]['release']['guid'] == 'g-fr'
+
+
+@respx.mock
+async def test_one_confirmation_runs_every_action_prepared_in_that_message_in_order():
+    """« Passe la série en français et remplace la saison 1 » : deux actions préparées ensemble, un seul oui,
+    et la qualité change AVANT que la nouvelle recherche parte."""
+    mock_sonarr()
+    respx.put(f'{SONARR}/api/v3/series/editor').mock(return_value=httpx.Response(202, json=[]))
+    respx.post(url__startswith=f'{SONARR}/api/v3/history/failed/').mock(return_value=httpx.Response(200))
+    respx.delete(f'{SONARR}/api/v3/episodefile/bulk').mock(return_value=httpx.Response(200))
+    respx.post(f'{SONARR}/api/v3/command').mock(return_value=httpx.Response(201, json={'id': 1}))
+    clients, client = make_clients()
+    audit, state = [], {'turn': 1}
+    deps = AgentDeps(clients=clients, settings=Settings(), audit=lambda a, d: audit.append(a), state=state)
+    async with client:
+        agent = build_agent(scripted(
+            [('proposer_changement_profil', {'type_media': 'tv', 'titre': 'Dark', 'profil': 'Ultra-HD'}),
+             ('proposer_remplacement', {'type_media': 'tv', 'titre': 'Dark', 'saison': 1})], 'Tu confirmes ?',
+            [('confirmer_action', {})], 'C’est fait.'))
+        first = await agent.run('passe Dark en 4K et remplace la saison 1', deps=deps)
+        assert '2 actions' in tool_returns(first)[1] and all(c.request.method == 'GET' for c in respx.calls)
+        state['turn'] = 2
+        second = await agent.run('oui', deps=deps)
+    calls = [f'{c.request.method} {c.request.url.path}' for c in respx.calls if c.request.method != 'GET']
+    assert calls == ['PUT /api/v3/series/editor', 'POST /api/v3/history/failed/790', 'POST /api/v3/history/failed/791',
+                     'DELETE /api/v3/episodefile/bulk', 'POST /api/v3/command']
+    assert audit == ['changement_profil', 'remplacement'] and 'actions' not in state
+    assert 'changé pour Ultra-HD' in tool_returns(second)[0] and 'supprimé' in tool_returns(second)[0]
+
+
+@respx.mock
+async def test_one_confirmation_never_covers_two_titles():
+    mock_radarr()
+    mock_sonarr()
+    clients, client = make_clients()
+    state = {'turn': 1}
+    deps = AgentDeps(clients=clients, settings=Settings(), state=state)
+    async with client:
+        agent = build_agent(scripted(
+            [('proposer_remplacement', {'type_media': 'tv', 'titre': 'Dark', 'saison': 1}),
+             ('proposer_remplacement', {'type_media': 'movie', 'titre': 'Dune'})], 'Tu confirmes ?'))
+        result = await agent.run('remplace tout', deps=deps)
+    assert 'REFUSÉ' in tool_returns(result)[1] and 'un seul titre' in tool_returns(result)[1]
+    assert [a['data']['title'] for a in state['actions']['items']] == ['Dark']
