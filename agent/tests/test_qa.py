@@ -559,6 +559,21 @@ async def test_web_search_keeps_https_results_only_and_clips_them(settings):
     assert seen[0].url.host == 'searxng.test' and seen[0].url.params['format'] == 'json' and seen[0].url.params['q'] == 'Plex PHP'
 
 
+async def test_web_search_puts_knowledge_cards_first(settings):
+    """Fiches Wikipédia / Wikidata (infoboxes de SearXNG) : c'est là que se trouve « écrit en PHP »."""
+    settings.search_url = SEARX
+    payload = {**RESULTS, 'infoboxes': [
+        {'infobox': 'Nextcloud', 'id': 'https://en.wikipedia.org/wiki/Nextcloud', 'content': 'Self-hosted platform.', 'engine': 'wikidata',
+         'attributes': [{'label': 'Programmed in', 'value': 'PHP, JavaScript'}, {'label': 'Logo', 'value': None}]},
+        {'infobox': 'Sans lien', 'id': None, 'content': 'ignorée : pas de source'},
+    ]}
+    async with searx_client(payload) as client:
+        results = await qa.web_search('Nextcloud', settings, client)
+    assert results[0] == {'title': 'Nextcloud', 'url': 'https://en.wikipedia.org/wiki/Nextcloud',
+                          'snippet': 'Self-hosted platform. Programmed in: PHP, JavaScript'}
+    assert [r['url'] for r in results[1:]] == ['https://fr.wikipedia.org/wiki/Plex', 'https://forums.example/t/1']
+
+
 async def test_search_offer_is_in_the_prompt_only_when_search_is_configured(store, settings, report_json):
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
     calls = []

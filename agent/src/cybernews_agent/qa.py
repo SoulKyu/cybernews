@@ -231,8 +231,13 @@ async def web_search(query: str, settings: Settings, client: httpx.AsyncClient) 
                             params={'q': query, 'format': 'json', 'categories': 'general'},
                             headers={'X-Real-IP': '127.0.0.1'})  # SearXNG journalise une erreur sans cet en-tête
     resp.raise_for_status()
-    results = [{'title': _clip(r.get('title'), 120), 'url': str(r['url']), 'snippet': _clip(r.get('content'), 300)}
-               for r in resp.json().get('results', []) if str(r.get('url') or '').startswith('https://') and len(str(r['url'])) <= 300]
+    data = resp.json()
+    # fiches Wikipédia / Wikidata d'abord : résumé et attributs (« Programmed in: PHP »), puis les résultats des moteurs
+    cards = [{'title': c.get('infobox'), 'url': c.get('id'), 'content': ' '.join(
+        [str(c.get('content') or '')] + [f'{a["label"]}: {a["value"]}' for a in c.get('attributes') or [] if a.get('label') and a.get('value')])}
+        for c in data.get('infoboxes', [])]
+    results = [{'title': _clip(r.get('title'), 120), 'url': str(r['url']), 'snippet': _clip(r.get('content'), 400 if r in cards else 300)}
+               for r in cards + data.get('results', []) if str(r.get('url') or '').startswith('https://') and len(str(r['url'])) <= 300]
     return results[:settings.search_max_results]
 
 
