@@ -142,12 +142,13 @@ async def manual_search(clients: ArrClients, media_type: str, title: str, season
         app, client = 'sonarr', clients.sonarr
         params = {'seriesId': item['id'], 'seasonNumber': season}
         label = f'série « {item.get("title")} », saison {season}'
+        episode_ids: list[int] = []
         if episode:
             episodes = await client.get('/api/v3/episode', params={'seriesId': item['id'], 'seasonNumber': season})
             match = next((e for e in episodes if e.get('seasonNumber') == season and e.get('episodeNumber') == episode), None)
             if not match:
                 return f'« {item.get("title")} » : épisode {episode} de la saison {season} inconnu', []
-            params, label = {'episodeId': match['id']}, f'{label}, épisode {episode}'
+            params, label, episode_ids = {'episodeId': match['id']}, f'{label}, épisode {episode}', [match['id']]
     found = await client.get('/api/v3/release', params=params, timeout=SEARCH_TIMEOUT_S)
     # ordre de préférence de l'application (releaseWeight croissant), versions refusées à la fin
     found = sorted(found or [], key=lambda r: (bool(r.get('rejected')), r.get('releaseWeight') or 0))[:MAX_RELEASES]
@@ -161,7 +162,9 @@ async def manual_search(clients: ArrClients, media_type: str, title: str, season
                      f'| taille: {_gb(r.get("size"))} | partages: {r.get("seeders", "?")} | âge: {r.get("age", "?")} j'
                      + (' | saison complète' if r.get('fullSeason') else ''))
         releases.append({'app': app, 'guid': r.get('guid'), 'indexerId': r.get('indexerId'), 'title': str(r.get('title'))[:110],
-                         'media_id': item['id'], 'season': season if app == 'sonarr' else 0})
+                         'media_id': item['id'], 'season': season if app == 'sonarr' else 0,
+                         # pour le suivi (followup.py) : quoi surveiller une fois la version envoyée au téléchargement
+                         'item_title': item.get('title'), 'episode_ids': episode_ids if app == 'sonarr' else []})
     return '\n'.join(lines), releases
 
 

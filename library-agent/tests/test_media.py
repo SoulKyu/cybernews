@@ -450,7 +450,9 @@ async def test_one_confirmation_runs_every_action_prepared_in_that_message_in_or
     respx.post(f'{SONARR}/api/v3/command').mock(return_value=httpx.Response(201, json={'id': 1}))
     clients, client = make_clients()
     audit, state = [], {'turn': 1}
-    deps = AgentDeps(clients=clients, settings=Settings(), audit=lambda a, d: audit.append(a), state=state)
+    followed = []
+    deps = AgentDeps(clients=clients, settings=Settings(), audit=lambda a, d: audit.append(a), state=state,
+                     follow=lambda label, ref: followed.append((label, ref['app'], ref['season'], bool(ref['episode_ids']))))
     async with client:
         agent = build_agent(scripted(
             [('proposer_changement_profil', {'type_media': 'tv', 'titre': 'Dark', 'profil': 'Ultra-HD'}),
@@ -464,6 +466,7 @@ async def test_one_confirmation_runs_every_action_prepared_in_that_message_in_or
     assert calls == ['PUT /api/v3/series/editor', 'POST /api/v3/history/failed/790', 'POST /api/v3/history/failed/791',
                      'DELETE /api/v3/episodefile/bulk', 'POST /api/v3/command']
     assert audit == ['changement_profil', 'remplacement'] and 'actions' not in state
+    assert followed == [('Dark, saison 1', 'sonarr', 1, True)]  # le remplacement est suivi jusqu'à son arrivée, pas le réglage
     assert 'changé pour Ultra-HD' in tool_returns(second)[0] and 'supprimé' in tool_returns(second)[0]
 
 

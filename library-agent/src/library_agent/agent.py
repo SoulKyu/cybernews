@@ -235,8 +235,10 @@ async def jellyseerr_search(clients: ArrClients, query: str) -> str:
     return '\n'.join(lines)
 
 
-async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, seasons: str = 'all') -> str:
+async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, seasons: str = 'all',
+                             on_request: Any = None) -> str:
     """Cherche sur Jellyseerr puis pose la demande (idempotent : si déjà demandé, le dit).
+    `on_request(titre, référence)` est appelé quand une demande existe à la sortie, pour le suivi (followup.py).
 
     Ne pose JAMAIS de demande sur un match ambigu : sans correspondance (exacte ou substring),
     rend la liste des candidats pour que l'utilisateur précise.
@@ -262,6 +264,10 @@ async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, s
                           for r in results[:5])
         return f'aucun match sûr pour « {title} » — NE RIEN demandé. Candidats: {cands}. Précise le titre exact.'
     media_id = best.get('id')
+
+    def requested() -> None:
+        if on_request is not None:
+            on_request(str(best.get('title') or best.get('name')), {'app': 'seerr', 'type': media_type, 'tmdb': media_id})
     # dédup : pagine les demandes existantes (take=200 ne suffit pas au-delà)
     seen: set[tuple[str, int]] = set()
     for skip in range(0, 1000, 200):
@@ -270,6 +276,7 @@ async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, s
         for req in page:
             mi = req.get('media', {})
             if mi.get('mediaType') == media_type and mi.get('tmdbId') == media_id:
+                requested()
                 return (f'« {best.get("title") or best.get("name")} » est DÉJÀ demandé sur Jellyseerr '
                         f'(request id={req.get("id")}, statut={req.get("status")}, '
                         f'demandé par {req.get("requestedBy", {}).get("displayName", "?")})')
@@ -280,6 +287,7 @@ async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, s
     if media_type == 'tv':
         body['seasons'] = 'all' if season_list is None else season_list
     created = await clients.jellyseerr.post('/api/v1/request', body)
+    requested()
     return (f'demande posée sur Jellyseerr: « {best.get("title") or best.get("name")} » ({media_type}, mediaId={media_id}) '
             f'-> request id={created.get("id")}, statut={created.get("status")}')
 
@@ -310,6 +318,7 @@ class AgentDeps:
     clients: ArrClients
     settings: Settings
     audit: Any = None  # callable(action: str, detail: str) — renseigné par le serveur (SQLite + métrique)
+    follow: Any = None  # callable(label: str, ref: dict) — demande à suivre jusqu'à son arrivée (followup.py)
     # État de la conversation, gardé par le serveur d'un message à l'autre : 'turn' (numéro du message en cours),
     # 'actions' (actions proposées, en attente de confirmation), 'releases' (dernière recherche manuelle),
     # 'step' (ce que l'agent fait en ce moment, montré à l'utilisateur pendant l'attente).
@@ -388,7 +397,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
     @tool('Je pose la demande…')
     async def demande_media(ctx: RunContext[AgentDeps], type_media: str, titre: str, saisons: str = 'all') -> str:
         """Pose une demande de film ('movie') ou série ('tv') sur Jellyseerr. saisons: 'all' ou '1,2,3'."""
-        out = await _run(jellyseerr_request, ctx.deps.clients, type_media, titre, saisons)
+        out = await _run(jellyseerr_request, ctx.deps.clients, type_media, titre, saisons, ctx.deps.follow)
         _audit(ctx, 'demande_media', f'{type_media} {titre} saisons={saisons} -> {out[:300]}')
         return out
 
@@ -482,6 +491,11 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
                     'Présente la liste à l\'utilisateur et attends son choix.')
         out = await _run(media.grab_release, ctx.deps.clients, release)
         _audit(ctx, 'telecharger_resultat', f'{release["title"]} -> {out[:300]}')
+        if ctx.deps.follow is not None and not out.startswith('erreur'):
+            season = f', saison {release["season"]}' if release['app'] == 'sonarr' else ''
+            ctx.deps.follow(f'{release.get("item_title") or release["title"]}{season}',
+                            {'app': release['app'], 'id': release['media_id'], 'season': release['season'],
+                             'episode_ids': release.get('episode_ids') or []})
         return out
 
     def _propose(ctx: RunContext[AgentDeps], kind: str, summary: str, data: dict[str, Any] | None,
@@ -566,6 +580,10 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
             else:
                 out = await _run(media.execute_profile_change, ctx.deps.clients, action['data'])
             _audit(ctx, action['kind'], f'{action["data"]["title"]} -> {out[:300]}')
+            data = action['data']
+            if action['kind'] == 'remplacement' and ctx.deps.follow is not None and not out.startswith('erreur'):
+                ctx.deps.follow(data['title'] + (f', saison {data["season"]}' if data['app'] == 'sonarr' else ''),
+                                {k: data[k] for k in ('app', 'id', 'season', 'episode_ids') if k in data})
             done.append(out)
             if out.startswith('erreur'):  # la suite dépendait de cette étape : on s'arrête et on le dit
                 done.append('les actions suivantes n\'ont PAS été exécutées')

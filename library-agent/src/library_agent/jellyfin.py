@@ -21,6 +21,7 @@ class JellyfinError(Exception):
 class JellyfinUser:
     id: str
     name: str
+    admin: bool = False  # administrateur de Jellyfin : seul à voir la vue de suivi de l'assistant
 
 
 async def verify_token(client: httpx.AsyncClient, base_url: str, token: str) -> JellyfinUser | None:
@@ -39,8 +40,9 @@ async def verify_token(client: httpx.AsyncClient, base_url: str, token: str) -> 
         raise JellyfinError(f'HTTP {resp.status_code}')
     try:
         data = resp.json()
-        user = JellyfinUser(id=str(data['Id']), name=str(data['Name']))
-        disabled = bool(data.get('Policy', {}).get('IsDisabled', False))
+        policy = data.get('Policy', {})
+        user = JellyfinUser(id=str(data['Id']), name=str(data['Name']), admin=policy.get('IsAdministrator') is True)
+        disabled = bool(policy.get('IsDisabled', False))
         if not (user.id and user.name):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):

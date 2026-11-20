@@ -97,3 +97,36 @@ def test_delete_history_removes_only_that_thread(tmp_path):
     st.delete_history('jf:inconnu')  # ne lève pas
     assert st.load_history('jf:marie') == [] and len(st.load_history('jf:paul')) == 1
     st.close()
+
+
+def test_followups_one_per_title_until_done_or_too_old(tmp_path):
+    store = Store(tmp_path / 's.db')
+    ref = {'app': 'radarr', 'id': 3}
+    store.add_followup('jf:1', 'Marie', 'Dune', ref, now=1000.0)
+    store.add_followup('jf:1', 'Marie', 'Dune', dict(reversed(ref.items())), now=2000.0)  # redemandé : repart de maintenant
+    store.add_followup('jf:2', 'Paul', 'Dark, saison 1', {'app': 'sonarr', 'id': 7, 'season': 1}, now=2500.0)
+    mine = store.open_followups('jf:1', now=3000.0)
+    assert [(f['label'], f['created_at'], f['ref']) for f in mine] == [('Dune', 2000.0, ref)]
+    assert [f['user_name'] for f in store.open_followups(now=3000.0)] == ['Paul', 'Marie']  # tout le monde, pour l'admin
+    store.close_followup(mine[0]['id'])
+    assert store.open_followups('jf:1', now=3000.0) == []
+    assert store.open_followups('jf:2', now=2500.0 + 15 * 86400) == []  # trop vieux : on n'en parle plus
+    store.close()
+
+
+def test_admin_overview_counts_people_and_keeps_messages_private(tmp_path):
+    store = Store(tmp_path / 's.db')
+    now = 10_000_000.0
+    for who, action, detail in (('Marie', 'login', 'sso'), ('Marie', 'message', 'texte privé'), ('Marie', 'signalement', 'From S1'),
+                                ('Marie', 'remplacement', 'From -> ok'), ('Paul', 'message', 'autre texte privé')):
+        store.audit(who, action, detail, now=now - 60)
+    store.set_meta('llm_tokens:2027-01-15', '1234')
+    store.add_followup('jf:1', 'Marie', 'From, saison 1', {'app': 'sonarr', 'id': 6, 'season': 1}, now=now - 30)
+    view = store.admin_overview(now=now)
+    people = {p['name']: (p['messages'], p['reports'], p['actions']) for p in view['people']}
+    assert people == {'Marie': (1, 1, 1), 'Paul': (1, 0, 0)}
+    assert [(e['name'], e['action']) for e in view['events']] == [('Marie', 'remplacement'), ('Marie', 'signalement')]
+    assert 'privé' not in str(view)  # le texte des messages ne sort pas
+    assert view['tokens'] == [{'day': '2027-01-15', 'tokens': '1234'}]
+    assert view['pending'] == [{'name': 'Marie', 'label': 'From, saison 1', 'since': now - 30}]
+    store.close()

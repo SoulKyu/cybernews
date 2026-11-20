@@ -11,6 +11,8 @@ const WAIT_HINTS = [
 ];
 const GENERIC_ERROR = 'Ça n’a pas marché. Réessaie dans un instant.';
 let waitTimer = null;
+let stepTimer = null;
+let liveStep = null; // ce que l'agent fait en ce moment, d'après le serveur (api/status)
 
 async function api(method, path, body) {
   const res = await fetch(path, { // chemins relatifs : la page vit sous un préfixe (/assistant/)
@@ -28,7 +30,18 @@ function show(view) {
   $('login').hidden = view !== 'login';
   $('chat').hidden = view !== 'chat';
   $('report').hidden = view !== 'report';
+  $('admin').hidden = view !== 'admin';
 }
+
+function fill(id, lines, empty) {
+  $(id).replaceChildren(...(lines.length ? lines : [empty]).map((text) => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
+}
+
+const when = (seconds) => new Date(seconds * 1000).toLocaleString('fr-FR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 
 function setAlert(id, text) {
   $(id).textContent = text || '';
@@ -64,12 +77,20 @@ function setBusy(busy) {
   $('send').disabled = busy;
   $('reset').disabled = busy; // pas d'effacement pendant qu'une réponse arrive
   clearInterval(waitTimer);
+  clearInterval(stepTimer);
+  liveStep = null;
   $('status').hidden = !busy;
   if (!busy) return;
   const started = Date.now();
+  stepTimer = setInterval(async () => {
+    try {
+      const {status, data} = await api('GET', 'api/status');
+      liveStep = status === 200 ? data.step : null;
+    } catch { /* hors ligne : on garde le message d'attente ordinaire */ }
+  }, 2000);
   const tick = () => {
     const elapsed = (Date.now() - started) / 1000;
-    const hint = WAIT_HINTS.filter(([after]) => elapsed >= after).pop()[1];
+    const hint = liveStep || WAIT_HINTS.filter(([after]) => elapsed >= after).pop()[1];
     if ($('status').textContent !== hint) $('status').textContent = hint; // pas de ré-annonce inutile au lecteur d'écran
   };
   tick();
@@ -98,7 +119,7 @@ async function connect() {
       return {error: ''};
     }
     const {status, data} = await api('POST', 'api/sso', {token});
-    if (status === 200) return {name: data.name};
+    if (status === 200) return {name: data.name, admin: data.admin === true};
     return {error: status === 401 ? '' : (data.error || GENERIC_ERROR)};
   } catch {
     return {error: 'Connexion impossible pour le moment. Réessaie dans un instant.'};
@@ -182,10 +203,43 @@ function closeReport() {
   show('chat');
 }
 
+// « Tes demandes » : où en est ce que tu as demandé ou fait remplacer. Lu à l'ouverture et après chaque réponse.
+async function loadFollowups() {
+  try {
+    const {status, data} = await api('GET', 'api/followups');
+    const items = (status === 200 && data.items) || [];
+    fill('followup-list', items.map((item) => `${item.state === 'done' ? '✓ ' : ''}${item.label} : ${item.detail}`), '');
+    $('followups').hidden = !items.length;
+  } catch { /* un confort : la conversation marche sans */ }
+}
+
+const ACTIONS = {
+  signalement: 'Signalement', remplacement: 'Remplacement', changement_profil: 'Changement de qualité',
+  telecharger_resultat: 'Version choisie', demande_media: 'Demande', relancer_recherche: 'Recherche relancée',
+  sous_titres: 'Sous-titres ajoutés', recalage_sous_titres: 'Sous-titres recalés', denied: 'Accès refusé',
+};
+
+// Vue réservée à l'administrateur : le serveur revérifie le droit auprès de LA TV à chaque ouverture.
+async function openAdmin() {
+  show('admin');
+  setAlert('admin-error', '');
+  try {
+    const {status, data} = await api('POST', 'api/admin', {token: jellyfinToken() || '-'});
+    if (status !== 200) { setAlert('admin-error', data.error || GENERIC_ERROR); return; }
+    fill('admin-people', data.people.map((p) => `${p.name} : ${p.messages} message(s), ${p.reports} signalement(s), ${p.actions} action(s). Vu le ${when(p.last)}`), 'Personne pour l’instant.');
+    fill('admin-events', data.events.map((e) => `${when(e.ts)} · ${e.name} · ${ACTIONS[e.action] || e.action} : ${e.detail.replace(/^Signalement : /, '')}`), 'Rien pour l’instant.');
+    fill('admin-pending', data.pending.map((p) => `${p.name} attend ${p.label} depuis le ${when(p.since)}`), 'Rien en attente.');
+    fill('admin-tokens', data.tokens.map((t) => `${t.day} : ${Number(t.tokens).toLocaleString('fr-FR')} tokens`), 'Aucune mesure.');
+  } catch {
+    setAlert('admin-error', 'Connexion impossible pour le moment. Réessaie dans un instant.');
+  }
+}
+
 async function start() {
   const session = await connect();
   if (!session.name) { showLogin(session.error); return; }
   $('who').textContent = session.name;
+  $('admin-open').hidden = !session.admin;
   $('log').replaceChildren();
   syncReset();
   show('chat');
@@ -193,6 +247,7 @@ async function start() {
     const {status, data} = await api('GET', 'api/history');
     if (status === 200) (data.messages || []).forEach((m) => addMessage(m.role, m.text));
   } catch { /* l'historique est un confort : la conversation reste utilisable sans lui */ }
+  loadFollowups();
   const reported = /^#signaler=([0-9a-f]{32})$/i.exec(location.hash);
   if (reported) openReport(reported[1]);
 }
@@ -221,6 +276,7 @@ async function send(text) {
     else setAlert('chat-error', 'Connexion perdue, et je n’ai pas retrouvé la réponse. Repose ta question.');
   } finally {
     setBusy(false);
+    loadFollowups(); // la réponse a pu lancer une demande ou un remplacement
   }
 }
 
@@ -258,6 +314,8 @@ $('report-form').addEventListener('submit', (e) => {
 
 $('report-form').addEventListener('change', () => setAlert('report-error', ''));
 $('report-cancel').addEventListener('click', closeReport);
+$('admin-open').addEventListener('click', openAdmin);
+$('admin-close').addEventListener('click', () => show('chat'));
 
 $('composer').addEventListener('submit', (e) => {
   e.preventDefault();
