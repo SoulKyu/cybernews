@@ -1,7 +1,7 @@
 import httpx
 import pytest
 import respx
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 
@@ -239,6 +239,7 @@ def test_tool_names_never_reach_the_user():
 
     said = plain_words('Sonarr cherche via Prowlarr, RADARR aussi ; ouvre Jellyfin ou Jellyseerr. Un sonar ? Non.')
     assert said == 'LA TV cherche via LA TV, LA TV aussi ; ouvre LA TV ou LA TV. Un sonar ? Non.'
+    assert plain_words('Bazarr et qBittorrent') == 'LA TV et LA TV'
 
 
 def test_soul_treats_a_request_to_delete_a_defective_file_as_a_replacement():
@@ -254,3 +255,26 @@ def test_soul_knows_what_a_report_is():
     from library_agent.server import REPORT_PREFIX
 
     assert f'« {REPORT_PREFIX}» vient du bouton' in SYSTEM_PROMPT and 'ne redemande pas de quel titre' in SYSTEM_PROMPT
+
+
+async def test_new_tools_are_declared_with_their_arguments_and_say_what_they_are_doing():
+    """Les outils passent par un décorateur maison : le modèle doit toujours voir leurs arguments et leur description."""
+    seen = {}
+
+    def model(messages, info):
+        seen['tools'] = {t.name: t for t in info.function_tools}
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart('telechargements', {'titre': 'Dune'})])
+        return ModelResponse(parts=[TextPart('ok')])
+
+    clients, client = make_clients()
+    deps = AgentDeps(clients=clients, settings=Settings())
+    async with client:
+        result = await build_agent(FunctionModel(model)).run('où en est Dune ?', deps=deps)
+    assert {'telechargements', 'sous_titres', 'chercher_sous_titres', 'recaler_sous_titres'} <= set(seen['tools'])
+    schema = seen['tools']['chercher_sous_titres'].parameters_json_schema
+    assert set(schema['properties']) == {'type_media', 'titre', 'saison', 'episode', 'langue'} and schema['required'] == ['type_media', 'titre']
+    assert 'AJOUTE' in seen['tools']['chercher_sous_titres'].description
+    assert deps.state['step'] == 'Je regarde les téléchargements…'  # montré à l'utilisateur pendant l'attente
+    returned = [p.content for m in result.new_messages() for p in m.parts if isinstance(p, ToolReturnPart)]
+    assert returned == ['suivi des téléchargements non configuré (QBITTORRENT_URL / QBITTORRENT_API_KEY)']
