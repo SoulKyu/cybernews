@@ -427,7 +427,8 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
     async def chercher_sous_titres(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0, episode: int = 0,
                                    langue: str = 'fr') -> str:
         """Cherche et AJOUTE les sous-titres manquants (langue : code à deux lettres, 'fr' par défaut) pour un film,
-        un épisode ou une saison entière (`saison` obligatoire pour une série). Ne supprime rien."""
+        un épisode ou une saison entière (`saison` obligatoire pour une série). Ne supprime rien.
+        Le titre est ensuite surveillé : les sous-titres manquants de ses autres épisodes arriveront d'eux-mêmes."""
         out = await _run(subtitles.fetch_subtitles, ctx.deps.clients, type_media, titre, saison, episode, langue)
         _audit(ctx, 'sous_titres', f'{type_media} {titre} S{saison}E{episode} {langue} -> {out[:300]}')
         return out

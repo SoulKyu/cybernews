@@ -40,22 +40,63 @@ async def test_report_lists_languages_and_where_they_are():
     assert 'saison 1 : 2 épisode(s), 1 avec sous-titres français' in series and 'saison 2 : 1 épisode(s), 0 avec' in series
 
 
+def mock_bazarr_profile(profile_id):
+    """La série 7 telle que Bazarr la connaît (avec ou sans profil de langue), et les profils existants."""
+    respx.get(url__startswith=f'{BAZARR}/api/series').mock(return_value=httpx.Response(200, json={'data': [{'sonarrSeriesId': 7, 'profileId': profile_id}]}))
+    respx.get(f'{BAZARR}/api/system/languages/profiles').mock(return_value=httpx.Response(200, json=[
+        {'profileId': 4, 'name': 'English', 'items': [{'language': 'en'}]}, {'profileId': 1, 'name': 'French', 'items': [{'language': 'fr'}]}]))
+    return respx.post(url__startswith=f'{BAZARR}/api/series').mock(return_value=httpx.Response(204))
+
+
 @respx.mock
-async def test_fetch_downloads_only_what_is_missing_and_reports_what_bazarr_shows_afterwards():
+async def test_fetch_gives_the_title_a_language_profile_then_downloads_only_what_is_missing(monkeypatch):
+    monkeypatch.setattr(subtitles, 'POLL_S', 0)
     mock_library()
+    assign = mock_bazarr_profile(None)  # sans profil, la recherche de Bazarr plante : on lui en donne un
     before = {'data': [episode(1, [EN_EMBEDDED]), episode(2, [FR_FILE]), episode(3, [])]}
     after = {'data': [episode(1, [EN_EMBEDDED, FR_FILE]), episode(2, [FR_FILE]), episode(3, [])]}
     respx.get(url__startswith=f'{BAZARR}/api/episodes').mock(side_effect=[httpx.Response(200, json=before), httpx.Response(200, json=after)])
-    download = respx.patch(url__startswith=f'{BAZARR}/api/episodes/subtitles').mock(
-        side_effect=lambda request: httpx.Response(204 if b'episodeid=701' in request.url.query else 500))
+    download = respx.patch(url__startswith=f'{BAZARR}/api/episodes/subtitles').mock(return_value=httpx.Response(204))
+    jobs = respx.get(f'{BAZARR}/api/system/jobs').mock(side_effect=[  # la file de Bazarr travaille encore, puis a fini
+        httpx.Response(200, json={'data': [{'status': 'running'}, {'status': 'completed'}]}),
+        httpx.Response(200, json={'data': [{'status': 'failed'}, {'status': 'completed'}]})])
     async with httpx.AsyncClient() as client:
         out = await subtitles.fetch_subtitles(clients(client), 'tv', 'Dark', 1)
         assert 'préciser la saison' in await subtitles.fetch_subtitles(clients(client), 'tv', 'Dark')
+    assert assign.calls[0].request.url.query == b'seriesid=7&profileid=1'  # le profil qui contient le français
     asked = sorted(c.request.url.query.decode() for c in download.calls)
     assert asked == ['seriesid=7&episodeid=701&language=fr&forced=False&hi=False',
                      'seriesid=7&episodeid=703&language=fr&forced=False&hi=False']  # l'épisode 2 les a déjà
+    assert jobs.call_count == 2
     assert out == ('série « Dark », saison 1 : sous-titres en français ajoutés pour 1 sur 2 ; rien pour : S01E03 '
                    '(aucun sous-titre trouvé chez les fournisseurs)')
+
+
+@respx.mock
+async def test_fetch_keeps_an_existing_profile_and_says_when_bazarr_is_still_working(monkeypatch):
+    monkeypatch.setattr(subtitles, 'POLL_S', 0)
+    monkeypatch.setattr(subtitles, 'SETTLE_TIMEOUT_S', 0)
+    mock_library()
+    assign = mock_bazarr_profile(1)
+    respx.get(url__startswith=f'{BAZARR}/api/episodes').mock(return_value=httpx.Response(200, json={'data': [episode(1, [])]}))
+    respx.patch(url__startswith=f'{BAZARR}/api/episodes/subtitles').mock(return_value=httpx.Response(204))
+    respx.get(f'{BAZARR}/api/system/jobs').mock(return_value=httpx.Response(200, json={'data': [{'status': 'running'}]}))
+    async with httpx.AsyncClient() as client:
+        out = await subtitles.fetch_subtitles(clients(client), 'tv', 'Dark', 1, 1)
+        assert 'aucun profil de langue pour le es' not in out
+    assert not assign.called
+    assert out.endswith('ajoutés pour 0 sur 1 ; rien pour : S01E01 (recherche encore en cours, revérifier dans quelques minutes)')
+
+
+@respx.mock
+async def test_fetch_refuses_a_language_bazarr_has_no_profile_for():
+    mock_library()
+    assign = mock_bazarr_profile(None)
+    respx.get(url__startswith=f'{BAZARR}/api/episodes').mock(return_value=httpx.Response(200, json={'data': [episode(1, [])]}))
+    download = respx.patch(url__startswith=f'{BAZARR}/api/episodes/subtitles').mock(return_value=httpx.Response(204))
+    async with httpx.AsyncClient() as client:
+        out = await subtitles.fetch_subtitles(clients(client), 'tv', 'Dark', 1, 1, 'es')
+    assert 'aucun profil de langue pour le espagnol' in out and not assign.called and not download.called
 
 
 @respx.mock
@@ -66,7 +107,7 @@ async def test_sync_targets_the_subtitle_file_of_one_title():
     respx.get(url__startswith=f'{BAZARR}/api/episodes').mock(return_value=httpx.Response(200, json={'data': [episode(1, [EN_EMBEDDED])]}))
     sync = respx.patch(url__startswith=f'{BAZARR}/api/subtitles').mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
-        assert await subtitles.sync_subtitles(clients(client), 'movie', 'Dune') == 'film « Dune » : sous-titres en français recalés sur la vidéo'
+        assert (await subtitles.sync_subtitles(clients(client), 'movie', 'Dune')).startswith('film « Dune » : recalage des sous-titres en français lancé')
         assert 'intégrés à la vidéo ne peuvent pas' in await subtitles.sync_subtitles(clients(client), 'tv', 'Dark', 1, 1, 'en')
         assert 'préciser la saison et l\'épisode' in await subtitles.sync_subtitles(clients(client), 'tv', 'Dark', 1)
     assert sync.call_count == 1

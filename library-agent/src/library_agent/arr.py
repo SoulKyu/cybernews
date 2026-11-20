@@ -41,8 +41,10 @@ class ArrClient:
         query = '?' + urlencode(params, quote_via=quote) if params else ''
         return await self._request('GET', path, query=query, timeout=timeout)
 
-    async def post(self, path: str, body: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
-        return await self._request('POST', path, timeout=timeout, json=body)
+    async def post(self, path: str, body: dict[str, Any] | None = None, timeout: float | None = None,
+                   params: dict[str, Any] | None = None) -> Any:
+        query = '?' + urlencode(params, quote_via=quote) if params else ''
+        return await self._request('POST', path, query=query, timeout=timeout, json=body)
 
     async def put(self, path: str, body: dict[str, Any]) -> Any:
         return await self._request('PUT', path, json=body)
