@@ -518,3 +518,116 @@ def test_concurrency_slot_is_per_event_loop():
     finally:
         for loop in loops:
             loop.close()
+
+
+# --- recherche web sur confirmation (SearXNG interne) ---
+
+SEARX = 'http://searxng.test:8080'
+RESULTS = {'results': [
+    {'title': 'Plex Media Server', 'url': 'https://fr.wikipedia.org/wiki/Plex', 'content': 'Écrit en C++ et Python.'},
+    {'title': 'En clair', 'url': 'http://plain.example/plex', 'content': 'ignoré : pas https'},
+    {'title': 'Forum ' + 'x' * 300, 'url': 'https://forums.example/t/1', 'content': 'y' * 900},
+]}
+
+
+def searx_client(payload=RESULTS, seen: list | None = None) -> httpx.AsyncClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        return httpx.Response(200, json=payload)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize('reply, text, query', [
+    ('Le rapport ne le dit pas.\n[[recherche: Plex Media Server PHP]]', 'Le rapport ne le dit pas.', 'Plex Media Server PHP'),
+    ('Réponse complète.', 'Réponse complète.', None),
+    ('Voir.\n[[recherche: https://evil.example/?d=secret]]', 'Voir.', None),   # une URL n'est pas une requête
+    ('Voir.\n[[recherche: ' + 'a' * 200 + ']]', 'Voir.', None),                 # trop longue : proposition retirée
+])
+def test_split_proposal(reply, text, query):
+    assert qa.split_proposal(reply) == (text, query)
+
+
+async def test_web_search_keeps_https_results_only_and_clips_them(settings):
+    settings.search_url, settings.search_max_results = SEARX, 5
+    seen = []
+    async with searx_client(seen=seen) as client:
+        results = await qa.web_search('Plex PHP', settings, client)
+    assert [r['url'] for r in results] == ['https://fr.wikipedia.org/wiki/Plex', 'https://forums.example/t/1']
+    assert len(results[1]['title']) <= 120 and len(results[1]['snippet']) <= 300
+    assert seen[0].url.host == 'searxng.test' and seen[0].url.params['format'] == 'json' and seen[0].url.params['q'] == 'Plex PHP'
+
+
+async def test_search_offer_is_in_the_prompt_only_when_search_is_configured(store, settings, report_json):
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    calls = []
+    await ask(store, settings, msg(), echo_model(calls))
+    settings.search_url = SEARX
+    await ask(store, settings, msg(), echo_model(calls))
+    off, on = (c[0][-1].instructions for c in calls)
+    assert '[[recherche:' not in off and '[[recherche:' in on
+
+
+async def test_answer_with_search_cites_only_the_results_and_saves_the_turn(store, settings, report_json):
+    settings.search_url = SEARX
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    await ask(store, settings, msg(content='Et pour Plex ?'))
+    calls = []
+
+    def fn(messages, info):
+        calls.append(messages)
+        return ModelResponse(parts=[TextPart('D\'après [1], Plex est en C++. Détails : https://evil.example/x\n[[recherche: encore]]')])
+
+    async with searx_client() as client:
+        reply = await qa.answer_with_search(ALERT_ID, 'Plex PHP', 'u-1', store, settings, FunctionModel(fn), client=client)
+    assert 'evil.example' not in reply and '[[recherche' not in reply
+    assert '[1] <https://fr.wikipedia.org/wiki/Plex>' in reply and 'forums.example' not in reply   # seules les sources citées
+    instructions = calls[0][-1].instructions
+    assert 'RCE FortiOS SSL-VPN' in instructions and 'Écrit en C++ et Python.' in instructions and 'plain.example' not in instructions
+    assert len(calls[0]) == 3                      # le tour précédent du fil + la demande de recherche
+    assert store.qa_thread(ALERT_ID)['turns'] == 2
+
+
+async def test_answer_with_search_without_result_makes_no_llm_call(store, settings, report_json):
+    settings.search_url = SEARX
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    calls = []
+    async with searx_client({'results': []}) as client:
+        reply = await qa.answer_with_search(ALERT_ID, 'rien', 'u-1', store, settings, echo_model(calls), client=client)
+    assert 'Aucun résultat' in reply and calls == []
+
+
+async def test_on_message_posts_the_answer_then_the_search_offer(store, settings, report_json, monkeypatch):
+    from cybernews_agent.bot import Bot, SearchOffer
+
+    settings.search_url = SEARX
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    client = Bot(settings, store, qa=True)
+    client.qa_model = FunctionModel(lambda m, i: ModelResponse(parts=[TextPart('Pas dans le rapport.\n[[recherche: Plex PHP]]')]))
+    monkeypatch.setattr(Bot, 'user', property(lambda self: type('U', (), {'id': int(BOT_ID)})()))
+    message, sent = _discord_message()
+    await client.on_message(message)
+    assert sent[1][1] == 'Pas dans le rapport.'
+    offer = sent[2]
+    assert 'Plex PHP' in offer[1] and isinstance(offer[2]['view'], SearchOffer)
+    assert offer[2]['view'].author_id == 7 and offer[2]['view'].query == 'Plex PHP'
+
+
+async def test_search_offer_can_only_be_used_by_the_asker_in_this_guild(store, settings):
+    from types import SimpleNamespace
+
+    from cybernews_agent.bot import Bot, SearchOffer
+
+    view = SearchOffer(Bot(settings, store, qa=False), thread_id=ALERT_ID, author_id=7, query='Plex PHP')
+    said = []
+
+    async def send_message(text, **kw):
+        said.append((text, kw))
+
+    def click(user_id, guild_id=GUILD):
+        return SimpleNamespace(guild_id=int(guild_id), user=SimpleNamespace(id=user_id), response=SimpleNamespace(send_message=send_message))
+
+    assert await view.interaction_check(click(7)) is True
+    assert await view.interaction_check(click(8)) is False and said[0][1]['ephemeral'] is True
+    assert await view.interaction_check(click(7, guild_id='999')) is False and len(said) == 1   # autre serveur : silence

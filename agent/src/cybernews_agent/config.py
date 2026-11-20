@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     qa_history_retention_days: int = 30  # 0 = historique conservé indéfiniment (ancres comprises)
     qa_max_concurrent: int = 3  # appels LLM simultanés tous threads confondus (débit, pas volume)
     qa_timeout_s: float = 120.0
+    # Recherche web du Q&A, proposée par le modèle et lancée par l'auteur de la question : URL d'un SearXNG interne
+    search_url: str = ''  # SEARCH_URL, ex. http://searxng.searxng.svc:8080 ; vide = jamais proposée
+    search_max_results: int = 5
+    search_timeout_s: float = 20.0
 
     @field_validator('whitelist_mode')
     @classmethod

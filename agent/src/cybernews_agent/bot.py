@@ -724,12 +724,63 @@ class Bot(discord.Client):
             return  # aucun appel Discord pour les messages qui ne nous concernent pas
         async with message.channel.typing():
             reply = await qa_mod.handle_thread_message(msg, self.store, self.settings, self.qa_model, bot_user_id=bot_id)
-        for part in qa_mod.split_reply(reply or ''):
-            try:
+        text, query = qa_mod.split_proposal(reply or '') if self.settings.search_url else (reply or '', None)
+        try:
+            for part in qa_mod.split_reply(text):
                 await message.channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+            if query:
+                offer = SearchOffer(self, thread_id=msg.channel_id, author_id=message.author.id, query=query)
+                offer.message = await message.channel.send(offer.text('Je peux chercher sur le web'), view=offer,
+                                                           allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.exception('réponse Q&A non postée (thread %s)', msg.channel_id)
+
+
+class SearchOffer(discord.ui.View):
+    """Recherche web proposée sous une réponse : seul l'auteur de la question peut la lancer, une fois, pendant 5 minutes.
+    La requête exécutée est celle affichée. Une autre instance sur le même token ne connaît pas cette vue : elle ignore le clic.
+    shortcut: l'état vit en mémoire, un redémarrage du pod laisse des boutons inertes ; vue persistante si ça gêne."""
+
+    def __init__(self, bot: 'Bot', *, thread_id: str, author_id: int, query: str) -> None:
+        super().__init__(timeout=300)
+        self.bot, self.thread_id, self.author_id, self.query = bot, thread_id, author_id, query
+        self.message: discord.Message | None = None
+
+    def text(self, lead: str) -> str:
+        return f'🔎 {lead} : « {discord.utils.escape_markdown(self.query)} »'
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if str(interaction.guild_id) != str(self.bot.settings.discord_guild_id):
+            return False
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message('Seul l\'auteur de la question peut lancer cette recherche.', ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label='Chercher', style=discord.ButtonStyle.primary)
+    async def search(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content=self.text('Recherche web lancée'), view=None)
+        async with interaction.channel.typing():
+            reply = await qa_mod.answer_with_search(self.thread_id, self.query, str(interaction.user.id), self.bot.store,
+                                                    self.bot.settings, self.bot.qa_model)
+        try:
+            for part in qa_mod.split_reply(reply):
+                await interaction.channel.send(part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+        except discord.HTTPException:
+            log.exception('réponse après recherche non postée (thread %s)', self.thread_id)
+
+    @discord.ui.button(label='Non merci', style=discord.ButtonStyle.secondary)
+    async def decline(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content=self.text('Recherche web non lancée'), view=None)
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(content=self.text('Proposition de recherche expirée'), view=None)
             except discord.HTTPException:
-                log.exception('réponse Q&A non postée (thread %s)', msg.channel_id)
-                return
+                pass
 
 
 _THREAD_TYPES = frozenset({discord.ChannelType.public_thread, discord.ChannelType.private_thread,

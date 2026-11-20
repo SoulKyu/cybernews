@@ -174,6 +174,15 @@ livraison (même Q&A désactivé). Seules les alertes postées avant cette versi
 Au démarrage, le bot rejoint aussi les threads actifs ouverts pendant une coupure (pas ceux archivés
 entre-temps : poster un nouveau message ne suffit pas, il faut ouvrir un nouveau thread).
 
+**Recherche web sur confirmation** (`SEARCH_URL`, vide = désactivée) : quand ni le rapport ni ses connaissances ne
+suffisent, le bot propose une requête sous sa réponse, avec deux boutons. Seul l'auteur de la question peut la
+lancer, pendant 5 minutes ; la requête exécutée est celle affichée. Elle part vers un SearXNG interne (hôte fixé
+par l'opérateur) : le bot ne lit que titres et extraits, jamais une page, et le modèle ne fournit jamais d'URL.
+La réponse est ensuite rédigée sans outil ; les liens du modèle sont retirés et les sources citées ajoutées par
+le code. Limites : les extraits restent du contenu non fiable (étiqueté comme tel), les moteurs voient l'IP du
+cluster, et un redémarrage du pod rend inertes les boutons en attente. Chaque recherche est journalisée
+(`recherche web : fil=… auteur=… requête=… sources=…`).
+
 Mise en place :
 1. Portail Discord → *Bot* → *Privileged Gateway Intents* → activer **Message Content Intent**.
    Sans lui, le bot loggue une erreur et repasse en slash commands seules (il ne boucle pas).
