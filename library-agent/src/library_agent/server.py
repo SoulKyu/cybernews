@@ -26,6 +26,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic_ai import Agent
 from pydantic_ai.messages import TextPart, UserPromptPart
 
+from . import followup
 from . import metrics as M
 from .agent import AgentDeps, build_agent, plain_words
 from .arr import ArrClients
@@ -162,7 +163,7 @@ async def api_sso(app: App, old_token: str | None, jellyfin_token: str) -> Reply
                              time.time() + app.settings.session_ttl_days * 86400)
     M.LOGINS.labels(status='ok').inc()
     app.audit(user.name, 'login', 'sso')
-    return Reply(200, {'name': user.name}, set_token=token)
+    return Reply(200, {'name': user.name, 'admin': user.admin}, set_token=token)
 
 
 async def api_logout(app: App, token: str | None) -> Reply:
@@ -189,6 +190,45 @@ async def api_history(app: App, token: str | None) -> Reply:
     if user is None:
         return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
     return Reply(200, {'messages': history_view(app.store.load_history(f'jf:{user[0]}'))})
+
+
+async def api_status(app: App, token: str | None) -> Reply:
+    """Ce que l'agent fait en ce moment pour cet utilisateur (phrase de l'outil en cours), ou rien."""
+    user = session_user(app, token)
+    if user is None:
+        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
+    return Reply(200, {'step': app.states.get(f'jf:{user[0]}', {}).get('step')})
+
+
+async def api_followups(app: App, token: str | None) -> Reply:
+    """Où en sont les demandes de l'utilisateur. Ce qui est arrivé est annoncé une fois, puis oublié."""
+    user = session_user(app, token)
+    if user is None:
+        return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
+    rows = app.store.open_followups(f'jf:{user[0]}')
+    states = await asyncio.gather(*(followup.progress(app.clients, row['ref'], row['created_at']) for row in rows),
+                                  return_exceptions=True)
+    items = []
+    for row, state in zip(rows, states, strict=True):
+        if isinstance(state, BaseException):  # application injoignable : on n'affirme rien sur cette demande
+            log.warning('suivi: état illisible (%s)', type(state).__name__)
+            continue
+        if state[0] == followup.DONE:
+            app.store.close_followup(row['id'])
+        items.append({'label': row['label'], 'state': state[0], 'detail': state[1]})
+    return Reply(200, {'items': items})
+
+
+async def api_admin(app: App, jellyfin_token: str) -> Reply:
+    """Vue de suivi, réservée aux administrateurs de Jellyfin. Le droit est redemandé à Jellyfin à chaque fois,
+    avec le jeton de la session Jellyfin du navigateur : il n'est jamais mémorisé ici."""
+    try:
+        user = await verify_token(app.client, app.settings.jellyfin_url, jellyfin_token)
+    except JellyfinError:
+        return Reply(503, {'error': 'Connexion impossible pour le moment. Réessaie dans un instant.'})
+    if user is None or not user.admin:
+        return Reply(403, {'error': 'Réservé à l’administrateur de LA TV.'})
+    return Reply(200, app.store.admin_overview())
 
 
 async def api_reset(app: App, token: str | None) -> Reply:
@@ -242,9 +282,13 @@ async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
     state = app.states.setdefault(thread_id, {'turn': 0})
     state['turn'] += 1  # une action proposée à un tour ne peut être confirmée qu'au tour suivant (agent.py)
     deps = AgentDeps(clients=app.clients, settings=s, state=state,
-                     audit=lambda action, detail: app.audit(sender, action, detail))
-    async with asyncio.timeout(s.agent_timeout_s):
-        result = await agent.run(text, deps=deps, message_history=history)
+                     audit=lambda action, detail: app.audit(sender, action, detail),
+                     follow=lambda label, ref: app.store.add_followup(thread_id, sender, label, ref))
+    try:
+        async with asyncio.timeout(s.agent_timeout_s):
+            result = await agent.run(text, deps=deps, message_history=history)
+    finally:
+        state.pop('step', None)  # plus rien en cours : la page revient à son message d'attente ordinaire
     app.add_tokens(result.usage.total_tokens)
     messages = result.all_messages()
     for part in messages[-1].parts if messages else []:
@@ -356,12 +400,16 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
                 self._send(200, body, ctype, {'Cache-Control': cache})
             elif path == '/api/history':
                 self._api(api_history(app, self._token()))
+            elif path == '/api/status':
+                self._api(api_status(app, self._token()))
+            elif path == '/api/followups':
+                self._api(api_followups(app, self._token()))
             else:
                 self._send(404, b'not found')
 
         def do_POST(self) -> None:  # noqa: N802
             path = public_path(self.path.split('?', 1)[0])
-            if path not in ('/api/sso', '/api/chat', '/api/logout', '/api/reset'):
+            if path not in ('/api/sso', '/api/chat', '/api/logout', '/api/reset', '/api/admin'):
                 self._send(404, b'not found')
                 return
             # Anti-CSRF : un autre site (ou un autre sous-domaine) ne peut ni forger Origin ni poster du JSON sans préflight
@@ -388,12 +436,12 @@ def make_handler(app: App, submit: Callable[[Coroutine[Any, Any, Reply]], Reply]
             if not isinstance(data, dict):
                 self._json(Reply(400, {'error': 'Requête invalide.'}))
                 return
-            if path == '/api/sso':
+            if path in ('/api/sso', '/api/admin'):
                 jellyfin_token = data.get('token')
                 if not (isinstance(jellyfin_token, str) and 0 < len(jellyfin_token) <= 256):
                     self._json(Reply(400, {'error': 'Requête invalide.'}))
                     return
-                self._api(api_sso(app, self._token(), jellyfin_token))
+                self._api(api_sso(app, self._token(), jellyfin_token) if path == '/api/sso' else api_admin(app, jellyfin_token))
             elif path == '/api/chat':
                 text = data.get('text')
                 if not isinstance(text, str):

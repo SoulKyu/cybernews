@@ -28,6 +28,10 @@ Assistant **web** pour le debug et l'acquisition de la médiathèque (séries, f
 | `proposer_remplacement` | prépare le remplacement d'un film, d'un épisode ou d'une saison (suppression + autre version) |
 | `proposer_changement_profil` | prépare le changement de profil de qualité d'un film ou d'une série |
 | `confirmer_action` | exécute l'action préparée, uniquement au message suivant de l'utilisateur |
+| `telechargements` | état réel des téléchargements sur qBittorrent : avancement, vitesse, temps restant, blocage (lecture seule) |
+| `sous_titres` | sous-titres présents (Bazarr) : langue, fichier séparé ou intégré |
+| `chercher_sous_titres` | cherche et ajoute les sous-titres manquants d'un film, d'un épisode ou d'une saison |
+| `recaler_sous_titres` | recale sur la vidéo un fichier de sous-titres décalé |
 
 **Personnalité** : `src/library_agent/soul.md` est le prompt de l'assistant (ton, vocabulaire sans jargon, questions de
 clarification, règles de confirmation). C'est le fichier à retoucher pour changer sa façon de parler ; il part dans l'image.
@@ -90,6 +94,10 @@ La page est servie **à la même adresse que Jellyfin web**, sous `/assistant/` 
 
 - `ALLOWED_USERS` (CSV d'identifiants) restreint l'accès ; vide = tout compte Jellyfin actif.
 - « Effacer la conversation » (`POST api/reset`, deux appuis) supprime l'historique de l'utilisateur et toute action en attente ; l'audit est conservé.
+- « Tes demandes » (`GET api/followups`) : ce que l'utilisateur a demandé ou fait remplacer, et où ça en est (arrivé, en cours, toujours en recherche). Lu dans Sonarr, Radarr et Jellyseerr sans passer par le modèle ; une demande arrivée est annoncée une fois, une demande sans suite disparaît après 14 jours.
+- Pendant l'attente, la page demande toutes les 2 s ce que fait l'agent (`GET api/status`) et affiche la phrase de l'outil en cours.
+- « Suivi de l'assistant » (`POST api/admin`) : réservé aux administrateurs de Jellyfin, revérifié auprès de Jellyfin à chaque ouverture. Qui utilise l'assistant, signalements et actions, demandes en attente, tokens par jour. Le texte des messages ordinaires n'y figure pas.
+- Bazarr et qBittorrent sont facultatifs (`BAZARR_API_KEY`, `QBITTORRENT_URL` + `QBITTORRENT_API_KEY`) : sans eux les outils correspondants répondent « non configuré ».
 - Fermer les sessions d'un utilisateur : `kubectl -n library-agent exec deploy/library-agent -- library-agent revoke --user <identifiant>`.
 - Applications mobiles Jellyfin : le lien du menu porte `target="_blank"`, que Jellyfin web confie au navigateur du téléphone (sans session). `static/jellyfin.js`, chargé par Jellyfin web (balise ajoutée à son `index.html` au démarrage du pod, voir `kubernetes-applications/jellyfin/`), ouvre le lien sur place ; la touche « retour » d'Android revient à Jellyfin.
 - Signalement : `static/jellyfin.js` ajoute aussi un bouton « Signaler » sur la fiche d'un film, d'une série, d'une saison ou d'un épisode. Il ouvre `/assistant/#signaler=<identifiant Jellyfin>` ; la page lit la fiche (`GET /Items/{id}` avec la session Jellyfin du navigateur), demande le souci, puis envoie un message ordinaire commençant par « Signalement : » (audité `signalement`). Absent des applications natives (Android TV, Swiftfin…), qui n'affichent pas Jellyfin web.

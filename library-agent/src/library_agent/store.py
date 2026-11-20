@@ -1,5 +1,5 @@
 """SQLite : sessions web (empreinte du jeton), historique de conversation par thread (JSON pydantic-ai),
-audit des actions mutantes. Un seul fichier state.db sur le PVC (1 replica RWO).
+audit des actions mutantes, demandes à suivre. Un seul fichier state.db sur le PVC (1 replica RWO).
 """
 
 import json
@@ -32,7 +32,18 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
+CREATE TABLE IF NOT EXISTS followups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  label TEXT NOT NULL,
+  ref_json TEXT NOT NULL,
+  done_at REAL
+);
 """
+FOLLOWUP_DAYS = 14  # au-delà, une demande qui n'aboutit pas n'est plus montrée
+QUIET_ACTIONS = ('login', 'message', 'reset')  # absents de la vue de l'administrateur (le texte des messages reste privé)
 
 
 class Store:
@@ -107,6 +118,49 @@ class Store:
             self.db.execute('INSERT INTO audit (ts, sender_id, action, detail) VALUES (?, ?, ?, ?)',
                             (now or time.time(), sender_id, action, detail[:2000]))
 
+    # ---------- demandes à suivre (followup.py dit où elles en sont) ----------
+
+    def add_followup(self, thread_id: str, user_name: str, label: str, ref: dict, now: float | None = None) -> None:
+        """Une demande par titre et par personne : la refaire repart de maintenant."""
+        ref_json = json.dumps(ref, sort_keys=True)
+        with self.db:
+            self.db.execute('DELETE FROM followups WHERE thread_id=? AND ref_json=? AND done_at IS NULL', (thread_id, ref_json))
+            self.db.execute('INSERT INTO followups (thread_id, user_name, created_at, label, ref_json) VALUES (?, ?, ?, ?, ?)',
+                            (thread_id, user_name, now or time.time(), label[:200], ref_json))
+
+    def open_followups(self, thread_id: str | None = None, now: float | None = None) -> list[dict]:
+        """Demandes pas encore arrivées, les plus récentes d'abord ; celles de tout le monde si thread_id est None."""
+        cutoff = (now or time.time()) - FOLLOWUP_DAYS * 86400
+        rows = self.db.execute(
+            'SELECT id, user_name, created_at, label, ref_json FROM followups WHERE done_at IS NULL AND created_at > ? '
+            'AND (? IS NULL OR thread_id = ?) ORDER BY created_at DESC LIMIT ?',
+            (cutoff, thread_id, thread_id, 8 if thread_id else 50)).fetchall()
+        return [{**dict(row), 'ref': json.loads(row['ref_json'])} for row in rows]
+
+    def close_followup(self, followup_id: int, now: float | None = None) -> None:
+        with self.db:
+            self.db.execute('UPDATE followups SET done_at=? WHERE id=?', (now or time.time(), followup_id))
+
+    # ---------- vue de l'administrateur ----------
+
+    def admin_overview(self, now: float | None = None) -> dict:
+        """Qui utilise l'assistant, ce qui a été signalé et fait, ce qui est attendu, et ce que ça consomme."""
+        now = now or time.time()
+        marks = ','.join('?' * len(QUIET_ACTIONS))
+        people = self.db.execute(
+            "SELECT sender_id AS name, SUM(action='message') AS messages, SUM(action='signalement') AS reports, "
+            f"SUM(action NOT IN ('signalement', 'denied', {marks})) AS actions, MAX(ts) AS last FROM audit "
+            'WHERE ts > ? GROUP BY sender_id ORDER BY last DESC', (*QUIET_ACTIONS, now - 30 * 86400)).fetchall()
+        events = self.db.execute(
+            f'SELECT ts, sender_id AS name, action, substr(detail, 1, 240) AS detail FROM audit '
+            f'WHERE action NOT IN ({marks}) ORDER BY ts DESC LIMIT 40', QUIET_ACTIONS).fetchall()
+        tokens = self.db.execute("SELECT substr(key, 12) AS day, value AS tokens FROM meta WHERE key LIKE 'llm_tokens:%' "
+                                 'ORDER BY key DESC LIMIT 14').fetchall()
+        return {'people': [dict(r) for r in people], 'events': [dict(r) for r in events],
+                'tokens': [dict(r) for r in tokens],
+                'pending': [{'name': f['user_name'], 'label': f['label'], 'since': f['created_at']}
+                            for f in self.open_followups(now=now)]}
+
     # ---------- meta (compteurs persistants, ex. budget tokens/jour) ----------
 
     def get_meta(self, key: str) -> str | None:
@@ -125,6 +179,7 @@ class Store:
         now = now or time.time()
         with self.db:
             self.db.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
+            self.db.execute('DELETE FROM followups WHERE created_at < ?', (now - 30 * 86400,))
             if retention_days > 0:
                 cutoff = now - retention_days * 86400
                 self.db.execute('DELETE FROM conversations WHERE updated_at < ?', (cutoff,))

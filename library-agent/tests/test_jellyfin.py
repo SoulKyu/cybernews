@@ -66,3 +66,13 @@ async def test_network_error_never_leaks_the_token(caplog):
         with pytest.raises(JellyfinError) as err:
             await verify_token(client, BASE, 'deadbeef00')
     assert 'deadbeef00' not in str(err.value) and 'deadbeef00' not in caplog.text
+
+
+@respx.mock
+async def test_admin_flag_comes_from_the_jellyfin_policy():
+    respx.get(f'{BASE}/Users/Me').mock(return_value=httpx.Response(200, json={**ME, 'Policy': {'IsAdministrator': True}}))
+    async with httpx.AsyncClient() as client:
+        assert (await verify_token(client, BASE, 'tok')).admin is True
+    respx.get(f'{BASE}/Users/Me').mock(return_value=httpx.Response(200, json={**ME, 'Policy': {'IsAdministrator': 'true'}}))
+    async with httpx.AsyncClient() as client:
+        assert (await verify_token(client, BASE, 'tok')).admin is False  # seulement le booléen de Jellyfin

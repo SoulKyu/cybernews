@@ -101,3 +101,12 @@ def test_page_has_a_report_screen_sent_as_an_ordinary_message():
     assert f"const REPORT_PREFIX = '{REPORT_PREFIX}';" in js and 'send(`${REPORT_PREFIX}' in js
     assert re.search(r"/\^#signaler=\(\[0-9a-f\]\{32\}\)\$/i", js)  # l'identifiant est validé avant d'entrer dans une adresse
     assert 'fetch(`/Items/${id}`' in js and "Token=\"${jellyfinToken()}\"" in js
+
+
+def test_page_has_followups_live_step_and_admin_view():
+    html = (STATIC_DIR / 'index.html').read_text()
+    js = (STATIC_DIR / 'app.js').read_text()
+    assert '<section id="followups" hidden>' in html and "'api/followups'" in js
+    assert "'api/status'" in js and 'liveStep ||' in js  # la phrase de l'outil en cours remplace le message d'attente
+    assert '<section id="admin" hidden>' in html and '<button type="button" id="admin-open" class="quiet" hidden>' in html
+    assert "api('POST', 'api/admin', {token: jellyfinToken()" in js  # le droit est revérifié par le serveur à chaque ouverture

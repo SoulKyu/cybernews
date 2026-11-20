@@ -60,6 +60,10 @@ h1 {
   overflow-wrap: anywhere;
 }
 .lede strong { color: var(--strong); font-weight: 600; }
+h2 { margin: var(--size-4) 0 var(--size-2); color: var(--strong); font-size: 1.1rem; font-weight: 600; }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: var(--size-2) 0; border-top: var(--border) solid var(--line); overflow-wrap: anywhere; }
+li:first-child { border-top: 0; }
 
 label { display: block; margin-bottom: var(--size-1); font-weight: 600; }
 textarea {
@@ -97,7 +101,7 @@ button:disabled { opacity: .5; cursor: wait; }
 @media (hover: hover) { .quiet:hover { border-color: var(--strong); } }
 
 /* Connexion : centrée quand l'écran est grand, en haut et défilable quand il est petit */
-#login, #report { width: 100%; max-width: 28rem; margin: auto; padding: var(--size-5) var(--pad-right) var(--size-5) var(--pad-left); }
+#login, #report, #admin { width: 100%; max-width: 28rem; margin: auto; padding: var(--size-5) var(--pad-right) var(--size-5) var(--pad-left); }
 #login .button { display: flex; margin-top: var(--size-5); }
 
 /* Signalement : un souci à choisir, une précision facultative */
@@ -145,6 +149,10 @@ fieldset { margin: 0 0 var(--size-3); padding: 0; border: 0; }
 .starters { display: flex; flex-wrap: wrap; gap: var(--size-2); margin-bottom: var(--size-5); }
 .starters button { flex: 1 1 auto; }
 
+/* « Tes demandes » : ce que la personne attend, et où ça en est */
+#followups { margin-bottom: var(--size-4); padding: var(--size-1) var(--size-3); background: var(--panel); border: var(--border) solid var(--line); border-radius: var(--radius-card); }
+#followups h2 { margin-top: var(--size-2); }
+
 #log { display: flex; flex-direction: column; gap: var(--size-3); }
 .msg { position: relative; max-width: min(88%, 34rem); padding: var(--size-2) var(--size-3); border: var(--border) solid var(--line); border-radius: var(--radius-card); } /* relative : garde .msg-who dans la zone défilante */
 .msg-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -168,7 +176,11 @@ fieldset { margin: 0 0 var(--size-3); padding: 0; border: 0; }
 
 [role="alert"] { margin: var(--size-3) 0; padding-left: var(--size-3); border-left: 4px solid var(--error); font-weight: 600; color: var(--strong); }
 
-#reset { display: block; min-height: 2.75rem; margin: var(--size-5) 0 0 auto; padding: 0 var(--size-3); font-size: .9rem; }
+#reset, #admin-open { display: block; min-height: 2.75rem; margin: var(--size-5) 0 0 auto; padding: 0 var(--size-3); font-size: .9rem; }
+#admin-open { margin-top: var(--size-2); }
+#admin { max-width: 46rem; padding-top: var(--size-3); }
+#admin h1 { margin-top: 0; font-size: clamp(1.5rem, 6vw, 2rem); }
+#admin-close { margin-top: var(--size-5); }
 
 #composer {
   position: relative;

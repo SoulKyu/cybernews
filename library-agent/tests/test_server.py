@@ -56,7 +56,7 @@ async def test_sso_creates_session_storing_only_the_hash(tmp_path, monkeypatch):
     verify = fake_auth(MARIE)
     monkeypatch.setattr(S, 'verify_token', verify)
     reply = await S.api_sso(app, None, 'jf-token')
-    assert reply.status == 200 and reply.body == {'name': 'Marie'} and len(reply.set_token) >= 43
+    assert reply.status == 200 and reply.body == {'name': 'Marie', 'admin': False} and len(reply.set_token) >= 43
     assert verify.calls == ['jf-token']
     rows = app.store.db.execute('SELECT * FROM sessions').fetchall()
     assert len(rows) == 1 and rows[0]['token_hash'] == S.hash_token(reply.set_token)
@@ -363,7 +363,7 @@ def test_sso_cookie_history_logout_roundtrip(srv, monkeypatch):
     assert _req(port, 'GET', '/api/history')[0] == 401
     assert _req(port, 'GET', '/api/me')[0] == 404 and _post(port, '/api/login', {})[0] == 404  # routes retirées
     status, body, headers = _post(port, '/api/sso', {'token': 'jf-token'})
-    assert status == 200 and json.loads(body) == {'name': 'Marie'} and headers['Cache-Control'] == 'no-store'
+    assert status == 200 and json.loads(body) == {'name': 'Marie', 'admin': False} and headers['Cache-Control'] == 'no-store'
     cookie = headers['Set-Cookie']
     assert cookie.startswith('la=') and 'HttpOnly' in cookie and 'SameSite=Strict' in cookie and 'Path=/;' in cookie
     assert f'Max-Age={30 * 86400}' in cookie and 'Secure' not in cookie  # origine http de test
@@ -580,4 +580,72 @@ async def test_a_report_is_audited_as_such(tmp_path, monkeypatch):
     assert (await S.api_chat(app, token, 'Dune ne marche pas')).status == 200
     actions = [row[0] for row in app.store.db.execute("SELECT action FROM audit WHERE action IN ('signalement', 'message')")]
     assert actions == ['signalement', 'message']
+    app.store.close()
+
+
+async def test_followups_are_announced_once_when_done_and_unreadable_ones_are_skipped(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    token = await login(app)
+    for label, ref in (('Dune', {'app': 'radarr', 'id': 1}), ('Dark, saison 1', {'app': 'sonarr', 'id': 2, 'season': 1}),
+                       ('Tenet', {'app': 'radarr', 'id': 3})):
+        app.store.add_followup('jf:id-1', 'Marie', label, ref)
+    app.store.add_followup('jf:id-2', 'Paul', 'Alien', {'app': 'radarr', 'id': 4})
+
+    async def fake_progress(clients, ref, since):
+        if ref['id'] == 3:
+            raise RuntimeError('application injoignable')
+        return ('done', 'c’est arrivé') if ref['id'] == 1 else ('active', '2 épisode(s) sur 3 arrivé(s)')
+
+    monkeypatch.setattr(S.followup, 'progress', fake_progress)
+    first = (await S.api_followups(app, token)).body['items']
+    assert sorted((i['label'], i['state']) for i in first) == [('Dark, saison 1', 'active'), ('Dune', 'done')]  # ni Tenet, ni Alien
+    second = (await S.api_followups(app, token)).body['items']
+    assert [i['label'] for i in second] == ['Dark, saison 1']  # Dune a été annoncé, on n'en reparle pas
+    assert (await S.api_followups(app, 'jeton-invente')).status == 401
+    app.store.close()
+
+
+async def test_status_tells_what_the_agent_is_doing_only_while_it_works(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    token = await login(app)
+    seen = []
+
+    class FakeAgent:
+        async def run(self, text, deps, message_history):
+            deps.state['step'] = 'Je regarde les fichiers…'  # ce que fait un outil en démarrant
+            deps.follow('Dune', {'app': 'radarr', 'id': 1})
+            seen.append((await S.api_status(app, token)).body)
+
+            class Result:
+                output = 'ok'
+                usage = type('U', (), {'total_tokens': 1})()
+
+                def all_messages(self):
+                    return []
+            return Result()
+
+    monkeypatch.setattr(S, 'build_agent', lambda model: FakeAgent())
+    monkeypatch.setattr(S, 'mistral_responses', lambda name, settings: None)
+    assert (await S.api_status(app, token)).body == {'step': None}
+    await S.run_agent(app, 'jf:id-1', 'Marie', 'où en est Dune ?')
+    assert seen == [{'step': 'Je regarde les fichiers…'}]
+    assert (await S.api_status(app, token)).body == {'step': None}
+    assert [f['label'] for f in app.store.open_followups('jf:id-1')] == ['Dune']  # la demande est suivie pour cette personne
+    app.store.close()
+
+
+async def test_admin_view_asks_jellyfin_every_time(tmp_path, monkeypatch):
+    app = make_app(tmp_path)
+    app.audit('Marie', 'signalement', 'From S1')
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    refused = await S.api_admin(app, 'jf-token')
+    assert refused.status == 403 and 'events' not in refused.body
+    monkeypatch.setattr(S, 'verify_token', fake_auth(None))
+    assert (await S.api_admin(app, 'jeton-invente')).status == 403
+    monkeypatch.setattr(S, 'verify_token', fake_auth(JellyfinUser(id='id-9', name='Guillaume', admin=True)))
+    view = await S.api_admin(app, 'jf-token')
+    assert view.status == 200 and view.body['events'][0]['action'] == 'signalement'
+    assert (await S.api_sso(app, None, 'jf-token')).body == {'name': 'Guillaume', 'admin': True}
     app.store.close()
