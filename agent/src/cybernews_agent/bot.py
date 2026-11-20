@@ -888,6 +888,10 @@ async def _serve(
 ) -> None:
     settings: Settings = interaction.client.settings
     store: Store = interaction.client.store
+    # Autre guilde ou DM : ne rien acquitter. Une autre instance peut partager le token et servir cette guilde ;
+    # un defer ici lui prendrait l'interaction, qui resterait sans réponse.
+    if str(interaction.guild_id) != str(settings.discord_guild_id):
+        return
     options = dict(options or {})
     if public:
         options['public'] = True  # audité : la réponse a été diffusée au salon

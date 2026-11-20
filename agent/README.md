@@ -153,6 +153,9 @@ Helm : `--set bot.enabled=true --set bot.guildId=<id> --set 'bot.adminChannelIds
 `DISCORD_BOT_TOKEN` dans le Secret (`secretKeyRef optional: true` → sans la clé, le pod démarre et le bot
 reste simplement inactif : rollback bit-à-bit).
 
+**Plusieurs serveurs, un seul bot** : une instance par serveur (même `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID` et webhook
+propres). Chaque instance reçoit les commandes de tous les serveurs du bot et n'acquitte que celles de sa guilde.
+
 **Intents** : aucun intent n'est requis pour les slash commands (`Intents.none()`). Le Q&A en thread
 ajoute `guilds`, `guild_messages` et `message_content` (privilégié), seulement si `QA_ENABLED=true`.
 
