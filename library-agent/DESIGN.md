@@ -261,3 +261,16 @@ Le bouton prend le style des boutons de fiche du thème, avec un libellé écrit
 Essayé dans Firefox piloté (fiche factice aux feuilles de style de Jellyfin et du thème, faux serveur) : bouton,
 ouverture, choix obligatoire, envoi, repli si la fiche est introuvable. Non essayé dans le vrai Jellyfin connecté
 ni dans les applications mobiles.
+
+## 11. Autour de la conversation (2026-11-20)
+
+| Élément | Rôle |
+|---|---|
+| `#followups` « Tes demandes » | Au-dessus de la conversation : ce que la personne attend et où ça en est. « ✓ » devant ce qui est arrivé |
+| `#status` | Pendant l'attente, la phrase de l'outil en cours (« Je regarde les fichiers… ») remplace le message générique |
+| `#admin-open`, `#admin` | « Suivi de l'assistant », visible des seuls administrateurs de LA TV : quatre listes, aucun graphique |
+| `.btnSignalerLecture` (dans Jellyfin) | Drapeau dans la barre du lecteur vidéo, icône seule comme ses voisins, avec `title` et `aria-label` |
+| `.btnDemander` (dans Jellyfin) | « Demander ce titre à l'Assistant », sous le message d'une recherche sans résultat |
+
+Le bouton du lecteur est la seule entorse à « un libellé écrit » (§2) : la barre du lecteur n'a pas la place d'un mot.
+Il n'existe que dans le lecteur de Jellyfin web : l'application Android lit par défaut avec son lecteur intégré, sans ce bouton.

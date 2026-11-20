@@ -101,6 +101,7 @@ La page est servie **à la même adresse que Jellyfin web**, sous `/assistant/` 
 - Fermer les sessions d'un utilisateur : `kubectl -n library-agent exec deploy/library-agent -- library-agent revoke --user <identifiant>`.
 - Applications mobiles Jellyfin : le lien du menu porte `target="_blank"`, que Jellyfin web confie au navigateur du téléphone (sans session). `static/jellyfin.js`, chargé par Jellyfin web (balise ajoutée à son `index.html` au démarrage du pod, voir `kubernetes-applications/jellyfin/`), ouvre le lien sur place ; la touche « retour » d'Android revient à Jellyfin.
 - Signalement : `static/jellyfin.js` ajoute aussi un bouton « Signaler » sur la fiche d'un film, d'une série, d'une saison ou d'un épisode. Il ouvre `/assistant/#signaler=<identifiant Jellyfin>` ; la page lit la fiche (`GET /Items/{id}` avec la session Jellyfin du navigateur), demande le souci, puis envoie un message ordinaire commençant par « Signalement : » (audité `signalement`). Absent des applications natives (Android TV, Swiftfin…), qui n'affichent pas Jellyfin web.
+- Deux autres portes posées par `static/jellyfin.js` : un bouton drapeau dans le lecteur vidéo de Jellyfin web (`#signaler=<id>&t=<moment>`, le moment de la lecture est joint au signalement), et « Demander ce titre à l'Assistant » sous une recherche sans résultat (`#demander=<titre>` : la demande est pré-remplie, jamais envoyée par la page).
 - Même adresse que Jellyfin = même zone de confiance : le script de la page lit le jeton Jellyfin. D'où la CSP stricte et l'absence de tout HTML injecté.
 
 ## Kubernetes
