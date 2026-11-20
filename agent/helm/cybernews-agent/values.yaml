@@ -49,6 +49,7 @@ bot:
     contextTurns: 10         # échanges renvoyés au modèle (taille du contexte, pas un quota)
     maxConcurrent: 3         # appels LLM simultanés (débit, pas volume)
     timeoutS: 120
+    searchUrl: ""            # SearXNG interne (ex. http://searxng.searxng.svc:8080) : recherche web proposée, lancée sur clic ; vide = off
 
 # Vide = API Mistral directe. Sinon l'URL d'une passerelle compatible OpenAI (ex. http://agentgateway.ai-gateway.svc:4000/v1);
 # la clé du Secret est alors celle du client de la passerelle.

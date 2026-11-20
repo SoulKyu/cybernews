@@ -173,6 +173,11 @@ def test_bot_qa_renders_env_only_when_enabled():
     assert env['QA_ENABLED'] == 'true' and env['QA_MODEL'] == 'deepseek-v4-1-flash-1017'
     assert env['QA_MAX_TOKENS_PER_DAY'] == '500000' and env['QA_MAX_TURNS_PER_THREAD'] == '0'
     assert (env['QA_CONTEXT_TURNS'], env['QA_MAX_CONCURRENT'], env['QA_TIMEOUT_S']) == ('10', '3', '120')
+    assert 'SEARCH_URL' not in env
+    docs = _render(*base, '--set', 'bot.qa.enabled=true', '--set', 'bot.qa.searchUrl=http://searxng.searxng.svc:8080')
+    env = {e['name']: e.get('value') for e in next(
+        d for d in docs if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
+    assert env['SEARCH_URL'] == 'http://searxng.searxng.svc:8080'
 
 
 def test_delivery_values_default_to_legacy():
