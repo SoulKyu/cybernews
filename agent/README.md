@@ -178,6 +178,7 @@ entre-temps : poster un nouveau message ne suffit pas, il faut ouvrir un nouveau
 suffisent, le bot propose une requête sous sa réponse, avec deux boutons. Seul l'auteur de la question peut la
 lancer, pendant 5 minutes ; la requête exécutée est celle affichée. Elle part vers un SearXNG interne (hôte fixé
 par l'opérateur) : le bot ne lit que titres et extraits, jamais une page, et le modèle ne fournit jamais d'URL.
+Les fiches Wikipédia et Wikidata renvoyées par SearXNG (résumé, attributs comme « Programmed in ») passent en tête.
 La réponse est ensuite rédigée sans outil ; les liens du modèle sont retirés et les sources citées ajoutées par
 le code. Limites : les extraits restent du contenu non fiable (étiqueté comme tel), les moteurs voient l'IP du
 cluster, et un redémarrage du pod rend inertes les boutons en attente. Chaque recherche est journalisée
