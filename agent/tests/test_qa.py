@@ -570,7 +570,7 @@ async def test_web_search_puts_knowledge_cards_first(settings):
     async with searx_client(payload) as client:
         results = await qa.web_search('Nextcloud', settings, client)
     assert results[0] == {'title': 'Nextcloud', 'url': 'https://en.wikipedia.org/wiki/Nextcloud',
-                          'snippet': 'Self-hosted platform. Programmed in: PHP, JavaScript'}
+                          'snippet': 'Programmed in: PHP, JavaScript. Self-hosted platform.'}   # les attributs d'abord : le résumé est coupé en premier
     assert [r['url'] for r in results[1:]] == ['https://fr.wikipedia.org/wiki/Plex', 'https://forums.example/t/1']
 
 
