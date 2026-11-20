@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     prowlarr_api_key: str = ''
     jellyseerr_url: str = 'http://jellyseerr.jellyseerr.svc.cluster.local:5055'
     jellyseerr_api_key: str = ''
+    # Facultatifs : sans clé, les outils correspondants répondent « non configuré »
+    bazarr_url: str = 'http://bazarr.bazarr.svc.cluster.local:6767'
+    bazarr_api_key: str = ''
+    qbittorrent_url: str = ''  # adresse complète de l'interface, ex. https://hote/qbittorrent (qBittorrent >= 5.2)
+    qbittorrent_api_key: str = ''  # clé d'API de l'interface web (Préférences > WebUI), envoyée en Bearer
 
     # Runtime
     data_dir: Path = Path('data')

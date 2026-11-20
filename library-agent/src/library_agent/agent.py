@@ -5,6 +5,7 @@ Les fonctions métier sont des async functions pures (testables avec respx) ; le
 l'agent n'en sont que des wrappers qui rendent une chaîne (un tool ne lève jamais).
 """
 
+import functools
 import re
 import time
 import unicodedata
@@ -15,7 +16,7 @@ from typing import Any
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import Model
 
-from . import media
+from . import media, subtitles, torrents
 from .arr import ArrClients, ArrError
 from .config import Settings
 
@@ -24,7 +25,7 @@ from .config import Settings
 SYSTEM_PROMPT = (Path(__file__).parent / 'soul.md').read_text(encoding='utf-8')
 
 _NON_ALNUM = re.compile(r'[^a-z0-9]+')
-_TOOL_NAMES = re.compile(r'\b(?:Sonarr|Radarr|Prowlarr|Jellyseerr|Overseerr|Seerr|Jellyfin)\b', re.IGNORECASE)
+_TOOL_NAMES = re.compile(r'\b(?:Sonarr|Radarr|Prowlarr|Jellyseerr|Overseerr|Seerr|Jellyfin|Bazarr|qBittorrent)\b', re.IGNORECASE)
 
 
 def plain_words(text: str) -> str:
@@ -310,7 +311,8 @@ class AgentDeps:
     settings: Settings
     audit: Any = None  # callable(action: str, detail: str) — renseigné par le serveur (SQLite + métrique)
     # État de la conversation, gardé par le serveur d'un message à l'autre : 'turn' (numéro du message en cours),
-    # 'actions' (actions proposées, en attente de confirmation), 'releases' (dernière recherche manuelle).
+    # 'actions' (actions proposées, en attente de confirmation), 'releases' (dernière recherche manuelle),
+    # 'step' (ce que l'agent fait en ce moment, montré à l'utilisateur pendant l'attente).
     state: dict[str, Any] = field(default_factory=lambda: {'turn': 1})
 
 
@@ -334,37 +336,47 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         except Exception as e:  # un tool ne lève jamais
             return _failure(e)
 
-    @agent.tool
+    def tool(step: str):
+        """Déclare un outil. `step` est la phrase montrée à l'utilisateur pendant que l'outil travaille."""
+        def register(fn):
+            @functools.wraps(fn)
+            async def run(ctx: RunContext[AgentDeps], *args, **kwargs):
+                ctx.deps.state['step'] = step
+                return await fn(ctx, *args, **kwargs)
+            return agent.tool(run)
+        return register
+
+    @tool('Je vérifie que tout fonctionne…')
     async def status_systemes(ctx: RunContext[AgentDeps]) -> str:
         """Versions et santé de Sonarr, Radarr, Prowlarr, Jellyseerr."""
         return await _run(system_status, ctx.deps.clients)
 
-    @agent.tool
+    @tool('Je regarde où en est cette série…')
     async def statut_serie(ctx: RunContext[AgentDeps], titre: str) -> str:
         """Pourquoi une série n'est pas téléchargée : épisodes manquants, profils qualité/langue, file d'attente, historique."""
         return await _run(series_report, ctx.deps.clients, titre)
 
-    @agent.tool
+    @tool('Je regarde où en est ce film…')
     async def statut_film(ctx: RunContext[AgentDeps], titre: str) -> str:
         """Pourquoi un film n'est pas téléchargé : statut Radarr, file d'attente, historique."""
         return await _run(movie_report, ctx.deps.clients, titre)
 
-    @agent.tool
+    @tool('Je regarde les téléchargements…')
     async def file_attente(ctx: RunContext[AgentDeps]) -> str:
         """File d'attente (queue) de Sonarr et Radarr : items en cours, bloqués, messages d'erreur."""
         return await _run(queue_report, ctx.deps.clients)
 
-    @agent.tool
+    @tool('Je regarde ce qui s’est passé récemment…')
     async def historique_recent(ctx: RunContext[AgentDeps], limite: int = 20) -> str:
         """Derniers événements de grab/import/échec de Sonarr et Radarr."""
         return await _run(recent_history, ctx.deps.clients, max(1, min(limite, 50)))
 
-    @agent.tool
+    @tool('Je vérifie les sources…')
     async def sante_indexeurs(ctx: RunContext[AgentDeps]) -> str:
         """Indexeurs Prowlarr (activés, priorités) et échecs récents de recherche/grab."""
         return await _run(indexer_health, ctx.deps.clients)
 
-    @agent.tool
+    @tool('Je cherche ce titre…')
     async def recherche_jellyseerr(ctx: RunContext[AgentDeps], query: str) -> str:
         """Recherche un film ou une série sur Jellyseerr (TMDB) sans rien demander."""
         return await _run(jellyseerr_search, ctx.deps.clients, query)
@@ -373,35 +385,68 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         if ctx.deps.audit is not None:
             ctx.deps.audit(action, detail)
 
-    @agent.tool
+    @tool('Je pose la demande…')
     async def demande_media(ctx: RunContext[AgentDeps], type_media: str, titre: str, saisons: str = 'all') -> str:
         """Pose une demande de film ('movie') ou série ('tv') sur Jellyseerr. saisons: 'all' ou '1,2,3'."""
         out = await _run(jellyseerr_request, ctx.deps.clients, type_media, titre, saisons)
         _audit(ctx, 'demande_media', f'{type_media} {titre} saisons={saisons} -> {out[:300]}')
         return out
 
-    @agent.tool
+    @tool('Je relance la recherche…')
     async def relancer_recherche(ctx: RunContext[AgentDeps], type_media: str, titre: str) -> str:
         """Relance une recherche manuelle sur Sonarr ('tv') ou Radarr ('movie') pour un média déjà ajouté."""
         out = await _run(force_search, ctx.deps.clients, type_media, titre)
         _audit(ctx, 'relancer_recherche', f'{type_media} {titre} -> {out[:300]}')
         return out
 
+    @tool('Je regarde les téléchargements…')
+    async def telechargements(ctx: RunContext[AgentDeps], titre: str = '') -> str:
+        """État réel des téléchargements : avancement, vitesse, temps restant, blocage (aucune source ne répond).
+        Sans `titre` : tout ce qui est en cours. Avec `titre` : ce qui correspond, terminé ou non.
+        Plus précis que file_attente pour dire quand un titre arrivera ou pourquoi il n'avance pas."""
+        return await _run(torrents.downloads_report, ctx.deps.clients, titre)
+
+    # ---------- sous-titres (subtitles.py) ----------
+
+    @tool('Je regarde les sous-titres…')
+    async def sous_titres(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0, episode: int = 0) -> str:
+        """Sous-titres présents pour un film ('movie') ou une série ('tv') : langue, fichier séparé ou intégré à la vidéo.
+        Série sans `saison` : résumé par saison."""
+        return await _run(subtitles.subtitle_report, ctx.deps.clients, type_media, titre, saison, episode)
+
+    @tool('Je cherche des sous-titres, ça peut prendre une minute…')
+    async def chercher_sous_titres(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0, episode: int = 0,
+                                   langue: str = 'fr') -> str:
+        """Cherche et AJOUTE les sous-titres manquants (langue : code à deux lettres, 'fr' par défaut) pour un film,
+        un épisode ou une saison entière (`saison` obligatoire pour une série). Ne supprime rien."""
+        out = await _run(subtitles.fetch_subtitles, ctx.deps.clients, type_media, titre, saison, episode, langue)
+        _audit(ctx, 'sous_titres', f'{type_media} {titre} S{saison}E{episode} {langue} -> {out[:300]}')
+        return out
+
+    @tool('Je recale les sous-titres sur la vidéo, ça peut prendre une minute…')
+    async def recaler_sous_titres(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0, episode: int = 0,
+                                  langue: str = 'fr') -> str:
+        """Recale des sous-titres DÉCALÉS (en avance ou en retard) sur la vidéo, pour un film ou un épisode précis.
+        Ne marche que sur un fichier de sous-titres séparé, pas sur ceux intégrés à la vidéo."""
+        out = await _run(subtitles.sync_subtitles, ctx.deps.clients, type_media, titre, saison, episode, langue)
+        _audit(ctx, 'recalage_sous_titres', f'{type_media} {titre} S{saison}E{episode} {langue} -> {out[:300]}')
+        return out
+
     # ---------- fichiers, versions, qualité (media.py) ----------
 
-    @agent.tool
+    @tool('Je regarde les fichiers…')
     async def infos_fichiers(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0) -> str:
         """Langue(s), pistes audio, sous-titres, qualité, format et taille des fichiers présents d'un film ('movie')
         ou d'une série ('tv'). Série : résumé par saison, ou détail par épisode si `saison` est donnée.
         À utiliser pour vérifier la langue d'un média ou un problème de lecture."""
         return await _run(media.file_info, ctx.deps.clients, type_media, titre, saison)
 
-    @agent.tool
+    @tool('Je regarde la qualité demandée…')
     async def profils_qualite(ctx: RunContext[AgentDeps], type_media: str, titre: str = '') -> str:
         """Profils de qualité existants pour les films ('movie') ou les séries ('tv'), et profil actuel de `titre`."""
         return await _run(media.quality_profiles, ctx.deps.clients, type_media, titre)
 
-    @agent.tool
+    @tool('Je cherche les versions disponibles, ça peut prendre une minute…')
     async def recherche_manuelle(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0,
                                  episode: int = 0) -> str:
         """Liste numérotée des versions disponibles sur les sources, sans rien télécharger (jusqu'à une minute).
@@ -425,7 +470,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
             return f'numéro {numero} hors liste (1 à {len(found["items"])})'
         return found['items'][numero - 1]
 
-    @agent.tool
+    @tool('Je lance le téléchargement…')
     async def telecharger_resultat(ctx: RunContext[AgentDeps], numero: int) -> str:
         """Télécharge la version n° `numero` de la dernière recherche_manuelle, choisie par l'utilisateur.
         Ne supprime rien : si un fichier existe déjà pour ce contenu, utiliser proposer_remplacement à la place."""
@@ -461,7 +506,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
                         'l\'utilisateur les exécutera toutes, dans l\'ordre où tu les as préparées.')
         return summary
 
-    @agent.tool
+    @tool('Je prépare le remplacement…')
     async def proposer_remplacement(ctx: RunContext[AgentDeps], type_media: str, titre: str, saison: int = 0,
                                     episode: int = 0, numero_resultat: int = 0, annee: int = 0) -> str:
         """PRÉPARE le remplacement d'un contenu défectueux (mauvaise langue, illisible, mauvais format) : les fichiers
@@ -486,7 +531,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
             summary += f'\nVersion qui sera téléchargée à la place : « {release["title"]} ».'
         return _propose(ctx, 'remplacement', summary, data, release)
 
-    @agent.tool
+    @tool('Je prépare le changement de qualité…')
     async def proposer_changement_profil(ctx: RunContext[AgentDeps], type_media: str, titre: str, profil: str,
                                          annee: int = 0) -> str:
         """PRÉPARE le changement du profil de qualité d'un film ('movie') ou d'une série ('tv'). `profil` : nom d'un
@@ -498,7 +543,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
             return _failure(e)
         return _propose(ctx, 'changement_profil', summary, data)
 
-    @agent.tool
+    @tool('Je fais ce que tu as confirmé…')
     async def confirmer_action(ctx: RunContext[AgentDeps]) -> str:
         """EXÉCUTE, dans l'ordre, les actions préparées par proposer_remplacement et proposer_changement_profil.
         À appeler uniquement quand le dernier message de l'utilisateur répond clairement oui à la demande de confirmation."""
