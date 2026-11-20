@@ -427,11 +427,14 @@ async def test_serve_defers_before_handling_then_follows_up(store, settings, mon
     assert kw['allowed_mentions'].everyone is False and kw['allowed_mentions'].roles is False
 
 
-async def test_serve_sends_nothing_when_reply_is_empty(store, settings):
-    """DM / autre guilde : deny('') — aucun message, et surtout pas un followup vide (400)."""
+@pytest.mark.parametrize('guild_id', ['999', None])
+async def test_serve_leaves_foreign_guild_and_dm_unacknowledged(store, settings, guild_id):
+    """Autre guilde / DM : ni defer ni followup ni audit. Une autre instance peut partager le token et servir
+    cette guilde : un defer ici lui prendrait l'interaction, qui resterait sans réponse."""
     calls = []
-    await B._serve(_interaction(calls, store, settings, guild_id='999'), 'stats')
-    assert [c[0] for c in calls if c[0] != 'defer'] == []
+    await B._serve(_interaction(calls, store, settings, guild_id=guild_id), 'stats')
+    assert calls == []
+    assert store._db.execute('SELECT count(*) FROM bot_commands').fetchone()[0] == 0
 
 
 async def test_watch_warns_when_token_set_without_guild(monkeypatch, settings, tmp_path, caplog):
