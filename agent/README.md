@@ -163,7 +163,9 @@ ajoute `guilds`, `guild_messages` et `message_content` (privilégié), seulement
 
 Ouvre un thread sous une alerte cybernews (clic droit sur le message → *Créer un fil*) et pose ta
 question : le bot répond dans le thread, avec le rapport de l'alerte comme seul contexte et la mémoire
-des échanges **de ce thread uniquement**. Les questions d'exploitation reçoivent une réponse niveau TTP
+des échanges **de ce thread uniquement**. Un message qui mentionne un autre membre sans mentionner le bot est ignoré. Ce que le rapport
+ne dit pas peut être complété par la connaissance générale du modèle, sous l'étiquette « Hors rapport, non vérifié ».
+Les questions d'exploitation reçoivent une réponse niveau TTP
 (chaîne d'attaque, ATT&CK, IoC, détection, mitigation), jamais de PoC ni de payload. L'agent n'a aucun outil.
 
 Comment le bot reconnaît ses threads : un thread ouvert sur un message porte le même id que ce message ;

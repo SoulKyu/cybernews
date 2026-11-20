@@ -110,12 +110,32 @@ async def test_pipeline_persists_delivered_message_ids(tmp_path):
     {'is_thread': False},               # message du salon, pas d'un thread
     {'channel_id': '123'},              # thread qui ne part pas d'une alerte cybernews
     {'content': '   '},
+    {'content': '<@194196448609304577> teste-le, tu vas voir'},   # adressé à un autre membre du fil
+    {'content': '<@!194196448609304577> il n\'a pas de recherche web'},
 ])
 async def test_ignored_messages_never_reach_the_llm(store, settings, report_json, kw):
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
     calls = []
     assert await ask(store, settings, msg(**kw), echo_model(calls)) is None
     assert calls == []
+
+
+@pytest.mark.parametrize('content', [
+    f'<@{BOT_ID}> c\'est exploitable ?',                       # adressé au bot
+    f'<@194196448609304577> et <@{BOT_ID}>, vous en pensez quoi ?',  # au bot et à un membre
+    'Et pour Plex ?',                                          # sans mention : question du fil
+    '<@&555> qui regarde ça ?',                                # mention de rôle : pas un destinataire
+])
+async def test_messages_for_the_bot_are_answered(store, settings, report_json, content):
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    assert await ask(store, settings, msg(content=content)) is not None
+
+
+def test_prompt_allows_labelled_general_knowledge():
+    """Hors rapport : connaissance générale permise mais étiquetée, et jamais pour conclure « non affecté »."""
+    from cybernews_agent.qa import QA_PROMPT
+
+    assert '« Hors rapport, non vérifié »' in QA_PROMPT and 'not affected' in QA_PROMPT
 
 
 async def test_disabled_qa_ignores_everything(store, settings, report_json):
