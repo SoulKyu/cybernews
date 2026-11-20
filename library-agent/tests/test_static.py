@@ -88,7 +88,7 @@ def test_jellyfin_script_adds_a_report_button_that_opens_the_assistant_on_that_t
     assert 'location.assign(`/assistant/#signaler=${id[1]}`)' in js
     # Jellyfin web remplace document.createElement par celui de son polyfill, qui plante sur l'option {is: ...}
     assert "document.createElement('button');" in js and '{is:' not in js
-    assert '[0-9a-f]{32}' in js  # seul un identifiant Jellyfin part dans l'adresse, jamais un texte de la page
+    assert '[0-9a-f]{32}' in js  # l'identifiant Jellyfin est validé avant d'entrer dans l'adresse
 
 
 def test_page_has_a_report_screen_sent_as_an_ordinary_message():
@@ -99,7 +99,7 @@ def test_page_has_a_report_screen_sent_as_an_ordinary_message():
     assert '<section id="report" hidden>' in html and len(re.findall(r'<input type="radio" name="reason"', html)) == 6
     assert '<form id="report-form" novalidate>' in html  # pas de bulle de validation native : notre message à la place
     assert f"const REPORT_PREFIX = '{REPORT_PREFIX}';" in js and 'send(`${REPORT_PREFIX}' in js
-    assert re.search(r"/\^#signaler=\(\[0-9a-f\]\{32\}\)\$/i", js)  # l'identifiant est validé avant d'entrer dans une adresse
+    assert "/^#signaler=([0-9a-f]{32})(?:&t=(\\d{1,2}(?::\\d{2}){1,2}))?$/i" in js  # identifiant et moment validés avant usage
     assert 'fetch(`/Items/${id}`' in js and "Token=\"${jellyfinToken()}\"" in js
 
 
@@ -110,3 +110,19 @@ def test_page_has_followups_live_step_and_admin_view():
     assert "'api/status'" in js and 'liveStep ||' in js  # la phrase de l'outil en cours remplace le message d'attente
     assert '<section id="admin" hidden>' in html and '<button type="button" id="admin-open" class="quiet" hidden>' in html
     assert "api('POST', 'api/admin', {token: jellyfinToken()" in js  # le droit est revérifié par le serveur à chaque ouverture
+
+
+def test_jellyfin_script_reports_from_the_player_and_asks_from_an_empty_search():
+    js = (STATIC_DIR / 'jellyfin.js').read_text()
+    assert "'.videoOsdBottom .btnSubtitles'" in js and "getAttribute('data-id')" in js  # l'identifiant posé par Jellyfin web
+    assert '`/assistant/#signaler=${id[0]}${at ? `&t=${at[0]}` : \'\'}`' in js
+    assert "document.querySelector('.noItemsMessage')" in js and 'encodeURIComponent(query.slice(0, 80))' in js
+    assert js.count('document.createElement(') == js.count("document.createElement('")  # jamais l'option {is}, ni de nom calculé
+
+
+def test_a_title_asked_from_the_search_is_prefilled_but_never_sent_by_the_page():
+    js = (STATIC_DIR / 'app.js').read_text()
+    body = js[js.index('function openAsk('):js.index('async function start()')]
+    assert "$('msg').value = `Peux-tu ajouter ce titre : ${title}`" in body and 'slice(0, 80)' in body
+    assert 'send(' not in body  # un lien fabriqué ailleurs ne fait rien faire à l'assistant
+    assert 'Souci remarqué à ${at} de la lecture.' in js

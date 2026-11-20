@@ -179,7 +179,7 @@ function describe(item) {
   return null;
 }
 
-async function openReport(id) {
+async function openReport(id, at) { // `at` : moment de la lecture (« 34:12 ») quand on vient du lecteur
   $('back').href = `/web/#/details?id=${id}`; // « Retour à LA TV » ramène à la fiche d'où l'on vient
   try {
     const res = await fetch(`/Items/${id}`, {headers: {Authorization: `MediaBrowser Token="${jellyfinToken()}"`}});
@@ -187,8 +187,9 @@ async function openReport(id) {
     const label = describe(item);
     if (!label) throw new Error('fiche illisible');
     const hasFile = (item.MediaStreams || []).length > 0; // une série ou une saison n'a pas de fichier à elle
-    reportSubject = `${label}.${hasFile ? ` Dans le fichier, audio : ${tracks(item, 'Audio')} ; sous-titres : ${tracks(item, 'Subtitle')}.` : ''}`;
-    $('report-title').textContent = label;
+    reportSubject = `${label}.${hasFile ? ` Dans le fichier, audio : ${tracks(item, 'Audio')} ; sous-titres : ${tracks(item, 'Subtitle')}.` : ''}`
+      + (at ? ` Souci remarqué à ${at} de la lecture.` : '');
+    $('report-title').textContent = at ? `${label}, à ${at}` : label;
     $('report-form').reset();
     setAlert('report-error', '');
     show('report');
@@ -235,6 +236,18 @@ async function openAdmin() {
   }
 }
 
+// Demande venue de la recherche de LA TV (jellyfin.js) : #demander=<titre cherché>. On remplit la saisie sans envoyer :
+// un lien fabriqué ailleurs ne doit rien pouvoir faire faire à l'assistant sans un appui sur « Envoyer ».
+function openAsk(raw) {
+  let title = '';
+  try { title = decodeURIComponent(raw); } catch { /* adresse abîmée */ }
+  title = title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80);
+  history.replaceState(null, '', location.pathname);
+  if (!title) return;
+  $('msg').value = `Peux-tu ajouter ce titre : ${title}`;
+  $('msg').focus();
+}
+
 async function start() {
   const session = await connect();
   if (!session.name) { showLogin(session.error); return; }
@@ -248,8 +261,10 @@ async function start() {
     if (status === 200) (data.messages || []).forEach((m) => addMessage(m.role, m.text));
   } catch { /* l'historique est un confort : la conversation reste utilisable sans lui */ }
   loadFollowups();
-  const reported = /^#signaler=([0-9a-f]{32})$/i.exec(location.hash);
-  if (reported) openReport(reported[1]);
+  const reported = /^#signaler=([0-9a-f]{32})(?:&t=(\d{1,2}(?::\d{2}){1,2}))?$/i.exec(location.hash);
+  const asked = /^#demander=(.+)$/.exec(location.hash);
+  if (reported) openReport(reported[1], reported[2]);
+  else if (asked) openAsk(asked[1]);
 }
 
 async function send(text) {
