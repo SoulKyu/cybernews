@@ -336,7 +336,7 @@ def _digest_messages(report: FeedReport) -> list[dict]:
     footer = [f'{len(vulns)} CVE']
     if others:
         footer.append(f'{len(others)} {_plural(len(others), ("autre sujet", "autres sujets"))}')
-    footer.append('🧵 ouvre un fil sous ce message pour poser une question')
+    footer.append('🧵 une question ? ouvre un fil sous ce message et mentionne le bot')
     units.append(_Unit(_text('-# ' + ' · '.join(footer))))
 
     title = f'-# 📰 Digest CTI du <t:{stamp}:D>'

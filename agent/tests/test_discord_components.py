@@ -174,7 +174,7 @@ def test_digest_dashboard_layout():
     assert f"- **Kubernetes** · [CVE-2026-50110]({NVD}CVE-2026-50110) — Contournement d'admission via annotation forgée. · `1.33.4`" in body
     assert f'- 🔄 **LXD \\(module Go\\)** · [CVE-2026-48750]({NVD}CVE-2026-48750)' in body
     assert '- Campagne de phishing ciblant les DSI · [news.example](https://news.example/p)' in body
-    assert t[-1] == '-# 5 CVE · 4 autres sujets · 🧵 ouvre un fil sous ce message pour poser une question'
+    assert t[-1] == '-# 5 CVE · 4 autres sujets · 🧵 une question ? ouvre un fil sous ce message et mentionne le bot'
 
 
 def test_long_digest_is_split_without_loss():

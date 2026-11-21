@@ -150,9 +150,7 @@ class IncomingMessage:
     author_is_bot: bool
     is_webhook: bool
     content: str
-
-
-_USER_MENTION = re.compile(r'<@!?(\d+)>')  # utilisateurs seulement : <@&id> est un rôle
+    mentions_bot: bool = False  # @bot, réponse à l'un de ses messages avec notification, ou mention de son rôle
 
 
 def _report_context(path: str) -> str:
@@ -161,13 +159,13 @@ def _report_context(path: str) -> str:
 
 
 def is_candidate(msg: IncomingMessage, store: Store, settings: Settings, *, bot_user_id: str) -> bool:
-    """Garde-fous sans LLM ni appel Discord : seuls les threads ouverts sur une alerte cybernews passent."""
+    """Garde-fous sans LLM ni appel Discord : seuls les messages qui mentionnent le bot, dans un thread ouvert sur une
+    alerte cybernews, passent."""
     if not settings.qa_enabled or msg.guild_id is None or msg.guild_id != settings.discord_guild_id:
         return False
     if msg.author_is_bot or msg.is_webhook or msg.author_id == bot_user_id or not msg.is_thread:
         return False
-    mentioned = _USER_MENTION.findall(msg.content)
-    if mentioned and bot_user_id not in mentioned:  # adressé à un autre membre du fil : ce n'est pas une question au bot
+    if not msg.mentions_bot:  # le bot ne répond que si on s'adresse à lui : un fil peut discuter sans lui
         return False
     return bool(msg.content.strip()) and store.discord_message_report(msg.channel_id) is not None
 
