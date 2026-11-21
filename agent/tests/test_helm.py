@@ -175,10 +175,11 @@ def test_bot_qa_renders_env_only_when_enabled():
     assert (env['QA_CONTEXT_TURNS'], env['QA_MAX_CONCURRENT'], env['QA_TIMEOUT_S']) == ('10', '3', '120')
     assert 'SEARCH_URL' not in env and 'QA_REASONING_EFFORT' not in env
     docs = _render(*base, '--set', 'bot.qa.enabled=true', '--set', 'bot.qa.searchUrl=http://searxng.searxng.svc:8080',
-                   '--set', 'bot.qa.reasoningEffort=high')
+                   '--set', 'bot.qa.reasoningEffort=high', '--set', 'bot.qa.searchReadHosts=cert.ssi.gouv.fr\\,github.com/advisories')
     env = {e['name']: e.get('value') for e in next(
         d for d in docs if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
     assert env['SEARCH_URL'] == 'http://searxng.searxng.svc:8080' and env['QA_REASONING_EFFORT'] == 'high'
+    assert env['SEARCH_READ_HOSTS'] == 'cert.ssi.gouv.fr,github.com/advisories'
 
 
 def test_delivery_values_default_to_legacy():

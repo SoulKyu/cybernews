@@ -103,8 +103,13 @@ class Settings(BaseSettings):
     qa_reasoning_effort: str = ''
     # Recherche web du Q&A, proposée par le modèle et lancée par l'auteur de la question : URL d'un SearXNG interne
     search_url: str = ''  # SEARCH_URL, ex. http://searxng.searxng.svc:8080 ; vide = jamais proposée
-    search_max_results: int = 5
+    search_max_results: int = 5  # par requête ; une proposition porte jusqu'à trois requêtes
     search_timeout_s: float = 20.0
+    # Éditeurs dont la page est lue après la recherche (CSV : domaine, sous-domaines compris, préfixe de chemin facultatif,
+    # ex. cert.ssi.gouv.fr,github.com/advisories). Vide = extraits du moteur seulement, aucune page lue
+    search_read_hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    search_read_pages: int = 3  # pages lues au plus par recherche
+    search_page_chars: int = 6000  # texte gardé par page
 
     @field_validator('whitelist_mode')
     @classmethod
@@ -166,7 +171,7 @@ class Settings(BaseSettings):
             return [m.strip() for m in v.split(',') if m.strip()]
         return v
 
-    @field_validator('discord_admin_channel_ids', mode='before')
+    @field_validator('discord_admin_channel_ids', 'search_read_hosts', mode='before')
     @classmethod
     def _split_ids(cls, v: object) -> object:
         if isinstance(v, str):
