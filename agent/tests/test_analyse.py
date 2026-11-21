@@ -3,6 +3,8 @@
 Aucun réseau : SearXNG par MockTransport, lecture de page et LLM simulés.
 """
 
+import json
+
 import httpx
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
@@ -27,8 +29,9 @@ def store(tmp_path):
 
 
 @pytest.fixture
-def settings():
-    return Settings(mistral_api_key='k', search_url=SEARX, search_read_hosts=['cert.ssi.gouv.fr'], enrichment_enabled=False)
+def settings(tmp_path):
+    return Settings(mistral_api_key='k', search_url=SEARX, search_read_hosts=['cert.ssi.gouv.fr'], enrichment_enabled=False,
+                    reports_dir=tmp_path / 'reports')
 
 
 def searx(seen: list) -> httpx.AsyncClient:
@@ -74,13 +77,18 @@ async def test_an_identifier_is_searched_enriched_and_explained_by_the_configure
         return 'TEXTE DE L\'AVIS'
 
     async with searx(seen) as client:
-        text, status = await analyse.analyse('CVE-2026-114938', store, settings, model=model(calls), client=client, read_page=read_page)
+        text, status, context = await analyse.analyse('CVE-2026-114938', store, settings, model=model(calls), client=client, read_page=read_page)
     assert status == 'ok' and seen[0] == 'CVE-2026-114938' and 1 < len(seen) <= 3
     assert read == ['https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1/']                # seul l'éditeur listé est lu
     instructions, prompt, model_settings = calls[0]
     assert 'TEXTE DE L\'AVIS' in instructions and '2026-11-18' in instructions             # page lue + fait KEV du cache
     assert 'CVE-2026-114938' in prompt and model_settings['openai_reasoning_effort'] == 'high'
     assert 'evil.example' not in text and '[1] <https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1/> · page lue' in text
+    # le contexte gardé pour les questions en fil : l'analyse, les faits et ce qui a été lu
+    saved = json.loads(context.read_text())
+    assert context.parent == settings.reports_dir / 'analyse' and saved['kind'] == 'analyse' and saved['subject'] == 'CVE-2026-114938'
+    assert saved['analysis'] == text and saved['facts'][0]['cisa_kev']['listed'] is True
+    assert saved['sources'][0]['page'] == 'TEXTE DE L\'AVIS' and saved['sources'][0]['url'].startswith('https://www.cert.ssi.gouv.fr/')
 
 
 async def test_a_link_is_read_then_its_identifiers_are_searched(store, settings):
@@ -90,9 +98,10 @@ async def test_a_link_is_read_then_its_identifiers_are_searched(store, settings)
         return 'Billet sur CVE-2026-1111 et GHSA-69v7-pwxv-xxr3, encore CVE-2026-1111.' if 'blog.example' in url else ''
 
     async with searx(seen) as client:
-        text, status = await analyse.analyse('https://blog.example/post', store, settings, model=model(calls), client=client, read_page=read_page)
+        text, status, context = await analyse.analyse('https://blog.example/post', store, settings, model=model(calls), client=client, read_page=read_page)
     assert status == 'ok' and seen == ['CVE-2026-1111', 'GHSA-69v7-pwxv-xxr3']             # requêtes tirées de la page, par le code
     assert 'Billet sur CVE-2026-1111' in calls[0][0] and 'https://blog.example/post' in text
+    assert 'Billet sur CVE-2026-1111' in json.loads(context.read_text())['page']
 
 
 async def test_an_unreadable_link_or_a_bad_subject_costs_no_model_call(store, settings):
@@ -102,15 +111,15 @@ async def test_an_unreadable_link_or_a_bad_subject_costs_no_model_call(store, se
         return ''
 
     for subject in ('https://blog.example/post', 'http://x', ''):
-        text, status = await analyse.analyse(subject, store, settings, model=model(calls), client=None, read_page=read_page)
-        assert status == 'bad_request' and text
+        text, status, context = await analyse.analyse(subject, store, settings, model=model(calls), client=None, read_page=read_page)
+        assert status == 'bad_request' and text and context is None
     assert calls == []
 
 
 async def test_without_search_the_model_answers_from_the_facts_alone(store, settings):
     settings.search_url = ''
     calls = []
-    text, status = await analyse.analyse('Java4Shell', store, settings, model=model(calls, 'Probable (de mémoire).'), client=None)
+    text, status, _context = await analyse.analyse('Java4Shell', store, settings, model=model(calls, 'Probable (de mémoire).'), client=None)
     assert status == 'ok' and 'Sources web' not in text and 'aucune recherche web' in calls[0][0]
 
 
@@ -120,5 +129,20 @@ async def test_a_model_failure_is_reported_not_raised(store, settings):
 
     seen = []
     async with searx(seen) as client:
-        text, status = await analyse.analyse('CVE-2026-114938', store, settings, model=FunctionModel(boom), client=client)
-    assert status == 'error' and 'RuntimeError' not in text
+        text, status, context = await analyse.analyse('CVE-2026-114938', store, settings, model=FunctionModel(boom), client=client)
+    assert status == 'error' and 'RuntimeError' not in text and context is None
+
+
+async def test_a_thread_under_an_analysis_is_answered_with_the_analysis_as_context(store, settings):
+    """Le fil ouvert sous une /analyse publique : même Q&A que sous une alerte, avec l'analyse et ses sources en contexte."""
+    seen, calls = [], []
+    async with searx(seen) as client:
+        _text, _status, context = await analyse.analyse('CVE-2026-114938', store, settings, model=model(calls, 'Verdict : RCE dans le décodeur.'), client=client)
+    store.discord_messages_save(['9001'], context, 'analyse')
+    settings.qa_enabled, settings.discord_guild_id = True, '42'
+    asked = []
+    msg = qa.IncomingMessage(message_id='m', guild_id='42', channel_id='9001', is_thread=True, author_id='u', author_is_bot=False,
+                             is_webhook=False, content='Et sur ARM ?', mentions_bot=True)
+    reply = await qa.handle_thread_message(msg, store, settings, model(asked, 'Pas touché sur ARM.'), bot_user_id='0')
+    assert reply == 'Pas touché sur ARM.'
+    assert 'Verdict : RCE dans le décodeur.' in asked[0][0] and 'RCE dans le décodeur Base64.' in asked[0][0]   # analyse + extraits lus

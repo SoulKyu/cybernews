@@ -171,7 +171,10 @@ class IncomingMessage:
 
 
 def _report_context(path: str) -> str:
-    report = FeedReport.model_validate_json(Path(path).read_text())
+    raw = Path(path).read_text()
+    if '"kind": "analyse"' in raw[:200]:  # fil ouvert sous une /analyse : son contexte est déjà le document à donner
+        return raw
+    report = FeedReport.model_validate_json(raw)
     return report.model_dump_json(exclude={'reviews', 'run_tokens'}, exclude_defaults=True)
 
 

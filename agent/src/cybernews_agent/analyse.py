@@ -13,6 +13,8 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
+from pathlib import Path
 
 import httpx
 from pydantic_ai import Agent
@@ -79,13 +81,27 @@ def _facts(cves: list[str], epss: dict[str, float], store: Store) -> list[dict]:
     return out
 
 
+def _save_context(settings: Settings, context: dict) -> Path | None:
+    """L'analyse, ses faits et ce qui a été lu : le contexte du Q&A si un fil est ouvert sous le message."""
+    try:
+        folder = settings.reports_dir / 'analyse'
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f'{datetime.now():%Y-%m-%d-%H%M%S}.json'
+        path.write_text(json.dumps(context, ensure_ascii=False, indent=1))
+        return path
+    except OSError:  # l'analyse est payée : elle part quand même, sans fil possible
+        log.exception('/analyse : contexte non enregistré')
+        return None
+
+
 async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | None = None,
-                  client: httpx.AsyncClient | None = None, read_page=None) -> tuple[str, str]:
-    """(texte, statut) — statut : ok | bad_request | error. Ne lève jamais."""
+                  client: httpx.AsyncClient | None = None, read_page=None) -> tuple[str, str, Path | None]:
+    """(texte, statut, contexte) — statut : ok | bad_request | error ; contexte : fichier gardé pour répondre aux
+    questions posées en fil sous l'analyse (None sans analyse). Ne lève jamais."""
     read_page = read_page or qa.read_page
     parsed = parse_subject(raw)
     if parsed is None:
-        return ('Donne un identifiant (`CVE-2026-1234`, `GHSA-…`, `CERTFR-2026-AVI-…`, un surnom) ou un seul lien `https://…`.', 'bad_request')
+        return 'Donne un identifiant (`CVE-2026-1234`, `GHSA-…`, `CERTFR-2026-AVI-…`, un surnom) ou un seul lien `https://…`.', 'bad_request', None
     kind, subject = parsed
     started = time.monotonic()
     own = client is None
@@ -98,7 +114,7 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
             except Exception:  # délai, réseau : même réponse qu'un refus
                 page = ''
             if not page:
-                return ('Je n\'ai pas pu lire ce lien : il faut une page publique en https, sans redirection.', 'bad_request')
+                return 'Je n\'ai pas pu lire ce lien : il faut une page publique en https, sans redirection.', 'bad_request', None
         ids = identifiers(page if kind == 'url' else subject)
         queries = ids[:qa.MAX_QUERIES] if kind == 'url' else [subject, f'{subject} security advisory', f'{subject} analysis']
         results: list[dict] = []
@@ -110,7 +126,8 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
                 log.exception('/analyse : recherche web en échec')
         cves = [i for i in ids if i.upper().startswith('CVE-')][:5]
         epss = await epss_scores(client, cves, settings, store) if settings.enrichment_enabled and cves else {}
-        blocks = [f'<facts>\n{json.dumps(_facts(cves, epss, store), ensure_ascii=False, indent=1)}\n</facts>']
+        facts = _facts(cves, epss, store)
+        blocks = [f'<facts>\n{json.dumps(facts, ensure_ascii=False, indent=1)}\n</facts>']
         if page:
             blocks.append(f'<page url={json.dumps(subject)}>\n{qa._delimit(page)}\n</page>')
         blocks.append(f'<web_results queries={json.dumps(queries, ensure_ascii=False)}>\n{qa._delimit(json.dumps(qa.numbered(results), ensure_ascii=False, indent=1))}\n</web_results>'
@@ -128,10 +145,12 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
             text += f'\nLien analysé : <{subject}>'
         log.info('/analyse : sujet=%r requêtes=%s sources=%d pages lues=%d tokens=%d durée=%.0fs', subject, queries, len(results),
                  sum('page' in r for r in results), result.usage.total_tokens, time.monotonic() - started)
-        return text, 'ok'
+        return text, 'ok', _save_context(settings, {
+            'kind': 'analyse', 'subject': subject, 'generated_at': datetime.now().astimezone().isoformat(), 'analysis': text,
+            'facts': facts, **({'page': page} if page else {}), 'sources': [{'n': n, **r} for n, r in enumerate(results, 1)]})
     except Exception:  # TimeoutError, 504, modèle indisponible : jamais une exception côté Discord
         log.exception('/analyse : échec après %.0fs', time.monotonic() - started)
-        return 'L\'analyse a échoué (modèle indisponible ou trop lent). Réessaie dans quelques minutes.', 'error'
+        return 'L\'analyse a échoué (modèle indisponible ou trop lent). Réessaie dans quelques minutes.', 'error', None
     finally:
         if own:
             await client.aclose()

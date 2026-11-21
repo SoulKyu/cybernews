@@ -60,6 +60,7 @@ class CmdReply:
     status: str = 'ok'  # ok | denied | rate_limited | duplicate | bad_request | error | unknown
     file: tuple[str, bytes] | None = None  # (nom, contenu) : pièce jointe (export de la carte)
     long: bool = False  # réponse découpée en plusieurs messages au lieu d'être tronquée (/analyse)
+    anchor: str | None = None  # contexte Q&A : un fil ouvert sous cette réponse, si elle est publique, obtient des réponses
 
 
 class RateLimiter:
@@ -425,8 +426,8 @@ async def _analyse(store: Store, settings: Settings, subject: str, user_id: str 
     if (wait := why_mod.cooldown_left(f'analyse:{user_id}', settings.analyse_cooldown_s)) > 0:
         return CmdReply(f'`/analyse` mobilise le modèle le plus lourd : réessaie dans {wait:.0f} s.', status='rate_limited')
     async with analyse_mod.RUNNING:
-        text, status = await analyse_mod.analyse(subject, store, settings)
-    return CmdReply(text, status=status, long=status == 'ok')
+        text, status, context = await analyse_mod.analyse(subject, store, settings)
+    return CmdReply(text, status=status, long=status == 'ok', anchor=str(context) if context else None)
 
 
 # --- carte d'architecture (/arch) ----------------------------------------------------------------------------
@@ -888,8 +889,9 @@ def _register(tree: app_commands.CommandTree) -> None:
         await _serve(interaction, 'why', {'question': question}, public=public)
 
     @tree.command(name='analyse', description='Recherche et explication approfondie d\'une CVE, d\'un avis ou d\'un lien (quelques minutes)')
-    @app_commands.describe(sujet='CVE-2026-1234, GHSA-…, CERTFR-…, un surnom (Java4Shell) ou un lien https', public=PUBLIC_HELP)
-    async def analyse(interaction: discord.Interaction, sujet: app_commands.Range[str, 2, 300], public: bool = False) -> None:
+    @app_commands.describe(sujet='CVE-2026-1234, GHSA-…, CERTFR-…, un surnom (Java4Shell) ou un lien https',
+                           public='Visible de tout le salon, avec questions possibles en fil (défaut). False : visible par toi seul')
+    async def analyse(interaction: discord.Interaction, sujet: app_commands.Range[str, 2, 300], public: bool = True) -> None:
         await _serve(interaction, 'analyse', {'sujet': sujet}, public=public)
 
     arch = app_commands.Group(name='arch', description="Carte d'architecture par couches (périmètre et priorités)")
@@ -987,10 +989,17 @@ async def _serve(
     try:
         extra = {'file': discord.File(io.BytesIO(reply.file[1]), filename=reply.file[0])} if reply.file else {}
         # 2000 unités par message : au-delà Discord renvoie 50035. Une réponse longue part en plusieurs messages.
-        parts = qa_mod.split_reply(reply.content) if reply.long else [_truncate(reply.content, CONTENT_MAX)]
-        for n, part in enumerate(parts):
-            await interaction.followup.send(part, ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(),
-                                            **(extra if n == 0 else {}), **({'suppress_embeds': True} if reply.long else {}))
+        threaded = bool(reply.anchor and public and settings.qa_enabled)  # un message visible de toi seul ne peut pas porter de fil
+        content = reply.content + '\n-# 🧵 une question ? ouvre un fil sous ce message et mentionne le bot' * threaded
+        parts = qa_mod.split_reply(content) if reply.long else [_truncate(content, CONTENT_MAX)]
+        sent = [await interaction.followup.send(part, ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(),
+                                                **(extra if n == 0 else {}), **({'suppress_embeds': True} if reply.long else {}))
+                for n, part in enumerate(parts)]
+        if threaded:  # un fil ouvert sur un message porte son id : chaque message de la réponse mène au même contexte
+            try:
+                store.discord_messages_save([m.id for m in sent if getattr(m, 'id', None)], reply.anchor, 'analyse')
+            except Exception:  # la réponse est partie : seul le Q&A en fil est perdu
+                log.exception('analyse non ancrée pour le Q&A en fil')
     except discord.HTTPException:  # la commande a déjà pris effet : on ne la rejoue pas
         log.exception('followup %s échoué', command)
 

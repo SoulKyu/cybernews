@@ -748,7 +748,7 @@ async def test_analyse_runs_once_at_a_time_and_respects_the_user_cooldown(store,
     async def slow(subject, _store, _settings, **kw):
         started.set()
         await release.wait()
-        return f'analyse de {subject}', 'ok'
+        return f'analyse de {subject}', 'ok', Path('/data/reports/analyse/x.json')
 
     monkeypatch.setattr(A, 'analyse', slow)
     B.reset_rate_limit()
@@ -758,7 +758,7 @@ async def test_analyse_runs_once_at_a_time_and_respects_the_user_cooldown(store,
     assert busy.status == 'rate_limited' and 'en cours' in busy.content
     release.set()
     done = await first
-    assert done.content == 'analyse de CVE-2026-1' and done.long
+    assert done.content == 'analyse de CVE-2026-1' and done.long and done.anchor == '/data/reports/analyse/x.json'
     again = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-3'}, interaction_id='a-3', user_id='u-1'), store, settings)
     assert again.status == 'rate_limited' and 'réessaie dans' in again.content
 
@@ -781,3 +781,44 @@ async def test_serve_sends_a_long_reply_in_several_messages(store, settings, mon
     await B._serve(_interaction(calls, store, settings), 'analyse', {'sujet': 'x'})
     sent = [c[1] for c in calls if c[0] == 'followup']
     assert len(sent) == 2 and all(len(part) <= CONTENT_MAX for part in sent) and ' '.join(sent) == ('mot ' * 900).strip()
+
+
+class _IdFollowup:
+    """Comme Discord : chaque message de suivi revient avec son id."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict]] = []
+
+    async def send(self, content, **kw):
+        from types import SimpleNamespace
+
+        self.sent.append((content, kw))
+        return SimpleNamespace(id=7000 + len(self.sent))
+
+
+async def test_a_public_analysis_is_anchored_for_thread_questions(store, settings, monkeypatch, tmp_path):
+    context = tmp_path / 'a.json'
+    context.write_text('{"kind": "analyse"}')
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply(('mot ' * 900).strip(), long=True, anchor=str(context))
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    settings.qa_enabled = True
+    for public, anchored in ((True, True), (False, False)):   # un message visible de toi seul ne peut pas porter de fil
+        interaction = _interaction([], store, settings)
+        interaction.followup = _IdFollowup()
+        interaction.id = 100 + public
+        await B._serve(interaction, 'analyse', {'sujet': 'x'}, public=public)
+        ids = [str(7001 + n) for n in range(len(interaction.followup.sent))]
+        assert len(ids) == 2
+        assert [store.discord_message_report(i) for i in ids] == ([str(context)] * 2 if anchored else [None] * 2)
+        assert ('ouvre un fil' in interaction.followup.sent[-1][0]) is anchored
+        store._db.execute('DELETE FROM discord_messages')
+
+
+def test_analyse_is_public_by_default(store, settings):
+    import inspect
+
+    command = B.Bot(settings, store).tree.get_command('analyse')
+    assert inspect.signature(command.callback).parameters['public'].default is True
