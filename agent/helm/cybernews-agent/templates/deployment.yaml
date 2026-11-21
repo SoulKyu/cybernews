@@ -140,6 +140,10 @@ spec:
             - name: SEARCH_URL
               value: {{ .searchUrl | quote }}
             {{- end }}
+            {{- if .searchReadHosts }}
+            - name: SEARCH_READ_HOSTS
+              value: {{ .searchReadHosts | quote }}
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- end }}

@@ -163,14 +163,16 @@ ajoute `guilds`, `guild_messages` et `message_content` (privilégié), seulement
 
 Ouvre un thread sous une alerte cybernews (clic droit sur le message → *Créer un fil*) et pose ta
 question en mentionnant le bot : il répond dans le thread, avec le rapport de l'alerte comme seul contexte et la mémoire
-des échanges **de ce thread uniquement**. « Mon produit X est-il exposé ? » : le bot raisonne sur les conditions d'exploitation du rapport (composant présent,
+des échanges **de ce thread uniquement**. Forme des réponses : le verdict d'abord avec son niveau de confiance (« confirmé » par le rapport ou une source citée,
+« probable », « inconnu »), puis deux ou trois actions, puis une ligne d'incertitude ; une hypothèse probable est
+traitée comme hypothèse de travail. « Mon produit X est-il exposé ? » : le bot raisonne sur les conditions d'exploitation du rapport (composant présent,
 version, configuration, accessibilité) au lieu de s'arrêter à « X n'est pas dans le rapport » ; une condition absente
 par conception donne « non exploitable tant que cela tient », avec la vérification à faire, et n'est présentée comme
 établie que si le rapport ou un résultat de recherche cité l'appuie. Sans raisonnement (`QA_REASONING_EFFORT` vide), les
 modèles rapides inventent des faits sur les produits : à régler sur `high`.
 Le bot ne répond qu'aux messages qui s'adressent à lui : `@bot` dans le message, réponse à l'un de ses messages avec
 notification, ou mention de son rôle. Le reste du fil peut se discuter entre membres sans qu'il intervienne. Ce que le rapport
-ne dit pas peut être complété par la connaissance générale du modèle, sous l'étiquette « Hors rapport, non vérifié ».
+ne dit pas peut être complété par la connaissance générale du modèle, signalée « (de mémoire) ».
 Les questions d'exploitation reçoivent une réponse niveau TTP
 (chaîne d'attaque, ATT&CK, IoC, détection, mitigation), jamais de PoC ni de payload. L'agent n'a aucun outil.
 
@@ -180,15 +182,23 @@ livraison (même Q&A désactivé). Seules les alertes postées avant cette versi
 Au démarrage, le bot rejoint aussi les threads actifs ouverts pendant une coupure (pas ceux archivés
 entre-temps : poster un nouveau message ne suffit pas, il faut ouvrir un nouveau thread).
 
-**Recherche web sur confirmation** (`SEARCH_URL`, vide = désactivée) : quand ni le rapport ni ses connaissances ne
-suffisent, le bot propose une requête sous sa réponse, avec deux boutons. Seul l'auteur de la question peut la
-lancer, pendant 5 minutes ; la requête exécutée est celle affichée. Elle part vers un SearXNG interne (hôte fixé
-par l'opérateur) : le bot ne lit que titres et extraits, jamais une page, et le modèle ne fournit jamais d'URL.
-Les fiches Wikipédia et Wikidata renvoyées par SearXNG (résumé, attributs comme « Programmed in ») passent en tête.
-La réponse est ensuite rédigée sans outil ; les liens du modèle sont retirés et les sources citées ajoutées par
-le code. Limites : les extraits restent du contenu non fiable (étiqueté comme tel), les moteurs voient l'IP du
-cluster, et un redémarrage du pod rend inertes les boutons en attente. Chaque recherche est journalisée
-(`recherche web : fil=… auteur=… requête=… sources=…`).
+**Recherche web sur confirmation** (`SEARCH_URL`, vide = désactivée) : le bot propose sous sa réponse jusqu'à trois
+requêtes, avec deux boutons. Seul l'auteur de la question peut les lancer, pendant 5 minutes ; les requêtes exécutées
+sont celles affichées. Elles partent vers un SearXNG interne (hôte fixé par l'opérateur) et le modèle ne fournit
+jamais d'URL. Les fiches Wikipédia et Wikidata renvoyées par SearXNG passent en tête. Une demande explicite
+(« fais une recherche sur X ») est proposée telle quelle.
+
+**Lecture des pages** (`SEARCH_READ_HOSTS`, vide = extraits du moteur seulement) : après la recherche, le code lit
+le texte d'au plus `SEARCH_READ_PAGES` (3) résultats publiés par un éditeur listé — domaine, sous-domaines compris,
+avec un préfixe de chemin facultatif (`cert.ssi.gouv.fr,github.com/advisories`). Même lecture durcie que pour les
+articles des flux : https, adresse publique épinglée, aucune redirection suivie, taille bornée, `SEARCH_PAGE_CHARS`
+(6000) caractères gardés. Le modèle ne choisit pas ce qui est lu.
+
+La réponse est ensuite rédigée sans outil ; les liens du modèle sont retirés et les sources citées ajoutées par le
+code, avec « page lue » quand le texte de la page a été consulté. Un fait lu dans une page peut être « confirmé »,
+un fait vu dans un extrait seulement est « probable ». Limites : pages et extraits restent du contenu non fiable,
+les moteurs et les éditeurs lus voient l'IP du cluster, et un redémarrage du pod rend inertes les boutons en
+attente. Chaque recherche est journalisée (`recherche web : fil=… auteur=… requête=… sources=… pages lues=…`).
 
 Mise en place :
 1. Portail Discord → *Bot* → *Privileged Gateway Intents* → activer **Message Content Intent**.

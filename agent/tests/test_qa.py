@@ -142,7 +142,7 @@ def test_prompt_allows_labelled_general_knowledge():
     """Hors rapport : connaissance générale permise mais étiquetée, et jamais pour conclure « non affecté »."""
     from cybernews_agent.qa import QA_PROMPT
 
-    assert '« Hors rapport, non vérifié »' in QA_PROMPT
+    assert all(level in QA_PROMPT for level in ('« confirmé »', '« probable »', '« inconnu »')) and '(de mémoire)' in QA_PROMPT
     # « X n'est pas dans le rapport » n'est pas une réponse : on raisonne sur les conditions d'exploitation
     assert 'reason on prerequisites' in QA_PROMPT and 'merely because the report does not mention it' in QA_PROMPT
 
@@ -572,6 +572,10 @@ def searx_client(payload=RESULTS, seen: list | None = None) -> httpx.AsyncClient
     ('Réponse complète.', 'Réponse complète.', None),
     ('Voir.\n[[recherche: https://evil.example/?d=secret]]', 'Voir.', None),   # une URL n'est pas une requête
     ('Voir.\n[[recherche: ' + 'a' * 200 + ']]', 'Voir.', None),                 # trop longue : proposition retirée
+    # jusqu'à trois requêtes en une proposition ; celles qui ne sont pas valides sont retirées, le surplus aussi
+    ('Je cherche.\n[[recherche: GHSA-69v7-pwxv-xxr3 | Java4Shell OpenJDK|Metabase security advisory | quatre]]', 'Je cherche.',
+     'GHSA-69v7-pwxv-xxr3 | Java4Shell OpenJDK | Metabase security advisory'),
+    ('Voir.\n[[recherche: https://evil.example | Java4Shell]]', 'Voir.', 'Java4Shell'),
 ])
 def test_split_proposal(reply, text, query):
     assert qa.split_proposal(reply) == (text, query)
@@ -674,3 +678,73 @@ async def test_search_offer_can_only_be_used_by_the_asker_in_this_guild(store, s
     assert await view.interaction_check(click(7)) is True
     assert await view.interaction_check(click(8)) is False and said[0][1]['ephemeral'] is True
     assert await view.interaction_check(click(7, guild_id='999')) is False and len(said) == 1   # autre serveur : silence
+
+
+# --- plusieurs requêtes par clic, lecture des pages des sources de référence ---
+
+
+@pytest.mark.parametrize('url, readable', [
+    ('https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1585/', True),      # sous-domaine d'un domaine autorisé
+    ('https://cert.ssi.gouv.fr/avis/x', True),
+    ('https://github.com/advisories/GHSA-69v7-pwxv-xxr3', True),            # hôte + préfixe de chemin
+    ('https://github.com/advisories', True),
+    ('https://github.com/evil/readme', False),                              # même hôte, hors du chemin autorisé
+    ('https://github.com/advisories-evil/x', False),
+    ('https://evilcert.ssi.gouv.fr.example.com/x', False),
+    ('https://notcert.ssi.gouv.fr/x', False),                               # suffixe sans point : autre domaine
+    ('http://cert.ssi.gouv.fr/avis/x', False),                              # https seulement
+    ('https://blog.example/x', False),
+])
+def test_only_pages_of_listed_publishers_are_read(settings, url, readable):
+    settings.search_read_hosts = ['cert.ssi.gouv.fr', 'github.com/advisories']
+    assert qa._readable(url, settings) is readable
+
+
+def test_no_page_is_read_by_default(settings):
+    assert qa._readable('https://www.cert.ssi.gouv.fr/avis/x', settings) is False
+
+
+async def test_one_click_runs_every_query_and_reads_the_listed_pages(store, settings, report_json, monkeypatch):
+    settings.search_url, settings.search_read_hosts, settings.search_read_pages = SEARX, ['fr.wikipedia.org'], 1
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    seen, read, calls = [], [], []
+
+    async def read_page(url, settings, client):
+        read.append(url)
+        return 'TEXTE DE LA PAGE ' + 'z' * 20000
+
+    monkeypatch.setattr(qa, 'read_page', read_page)
+
+    def fn(messages, info):
+        calls.append(messages)
+        return ModelResponse(parts=[TextPart('Confirmé d\'après [1].')])
+
+    async with searx_client(seen=seen) as client:
+        reply = await qa.answer_with_search(ALERT_ID, 'Plex PHP | Java4Shell', 'u-1', store, settings, FunctionModel(fn), client=client)
+    assert [r.url.params['q'] for r in seen] == ['Plex PHP', 'Java4Shell']           # une recherche par requête
+    assert read == ['https://fr.wikipedia.org/wiki/Plex']                            # seule la source listée est lue
+    instructions = calls[0][-1].instructions
+    assert instructions.count('fr.wikipedia.org') == 1                               # les deux recherches renvoient les mêmes résultats : dédoublonnés
+    assert 'TEXTE DE LA PAGE' in instructions and 'z' * (settings.search_page_chars + 1) not in instructions
+    assert '[1] <https://fr.wikipedia.org/wiki/Plex> · page lue' in reply
+
+
+async def test_a_page_that_cannot_be_read_leaves_the_snippet(store, settings, report_json, monkeypatch):
+    settings.search_url, settings.search_read_hosts = SEARX, ['fr.wikipedia.org']
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+
+    async def read_page(url, settings, client):
+        raise TimeoutError
+
+    monkeypatch.setattr(qa, 'read_page', read_page)
+    async with searx_client() as client:
+        reply = await qa.answer_with_search(ALERT_ID, 'Plex PHP', 'u-1', store, settings, echo_model(), client=client)
+    assert '<https://fr.wikipedia.org/wiki/Plex>' in reply and '· page lue' not in reply
+
+
+async def test_read_page_keeps_refusals_and_errors_out_of_the_prompt(settings, monkeypatch):
+    async def fetch(url, settings, client, allowed_hosts):
+        return {'https://a.example/r': 'refused: redirects are not followed', 'https://a.example/e': 'fetch error: boom'}.get(url, 'Texte utile')
+
+    monkeypatch.setattr(qa, 'fetch_article_text', fetch)
+    assert [await qa.read_page(u, settings, None) for u in ('https://a.example/r', 'https://a.example/e', 'https://a.example/ok')] == ['', '', 'Texte utile']
