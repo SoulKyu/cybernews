@@ -64,8 +64,8 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
     )
     delivered = True
     if settings.discord_enabled and settings.discord_webhook_url:
-        results = await notify_reports(settings.discord_webhook_url, [report], client=client,
-                                       fmt=settings.discord_format)
+        results = await notify_reports(settings.discord_webhook_url, [report], client=client, fmt=settings.discord_format,
+                                       thread_token=settings.discord_bot_token if settings.digest_thread else '')
         delivered = bool(results and results[0])
         if delivered:
             _anchor_messages(store, results[0], md_path.with_suffix('.json'), DIGEST_FEED)

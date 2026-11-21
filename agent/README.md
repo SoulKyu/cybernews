@@ -229,6 +229,7 @@ Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,st
 
 - **Alerte immédiate** uniquement pour un sujet exploité activement (CISA KEV ou « exploité dans la nature »), dans le périmètre ou non (en-tête `· 🎯 N sur votre périmètre` ou `· hors périmètre`). Un sujet n'est alerté qu'une fois.
 - **Escalade** : un sujet déjà publié au digest qui devient critique déclenche une seule alerte `ESCALADE`.
+- **Digest en fil** (`DIGEST_THREAD=true`, défaut) : quand le digest tient en plusieurs messages, le premier (tableau de bord) reste dans le salon et la suite part dans un fil « Digest du <jour> » ouvert dessous, archivé après 24 h d'inactivité. Le fil porte l'id du premier message : le Q&A y fonctionne. Il faut le token du bot et la permission *Créer des fils publics* ; sans elle, la suite reste dans le salon comme avant.
 - **Digest** : tout le reste (nouveautés non critiques, mises à jour matérielles, hors périmètre) est mis en file puis analysé **une fois par jour** à `DIGEST_HOUR` (heure locale `DIGEST_TZ`, défaut 08:00 Europe/Paris) et posté en un message. Aucun message si la file est vide. Un digest manqué (pod arrêté) part au premier cycle suivant.
 - **Dédup par sujet** : une CVE (ou, sans CVE, un titre normalisé) = un sujet, quel que soit le flux. Une mise à jour n'est republiée que si elle est matérielle (passage en KEV, palier d'EPSS `ESCALATION_EPSS_DELTA`, correctif annoncé).
 - `WHITELIST_MODE` n'est pas un filtre en `split` : le périmètre sert au tag 🎯 et à l'ordre du digest.
