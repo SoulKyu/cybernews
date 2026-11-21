@@ -134,6 +134,7 @@ Discord ne sait pas restreindre une sous-commande, les écritures sont donc vér
 | `/whitelist list [public]` | whitelist techno (« non activée » si la table n'existe pas) | tous |
 | `/whitelist add <pattern> [kind] [aliases]` | ajoute une techno (mêmes règles que la CLI, cap `WHITELIST_MAX_ENTRIES`) | MANAGE_GUILD + salon admin |
 | `/whitelist remove <pattern>` | retire une techno | MANAGE_GUILD + salon admin |
+| `/analyse <sujet> [public]` | recherche et explication approfondie d'une CVE, d'un avis, d'un surnom ou d'un lien | tous |
 
 ### Mise en place
 
@@ -228,7 +229,7 @@ au pire orienter le texte de la réponse (aucun outil, aucune mention).
 **Sécurité** : garde d'ordre guilde → salon admin → MANAGE_GUILD (vérifié côté Discord, jamais un
 filtre client) → rate-limit (3 s/utilisateur, 20/min global, en mémoire) → idempotence
 (`bot_commands.interaction_id UNIQUE`, purge > 90 j). Chaque interaction est auditée dans
-`bot_commands` (jamais de token ni d'URL). Aucune commande n'accepte d'URL ni de regex utilisateur.
+`bot_commands` (jamais de token ni d'URL de webhook ; le sujet de `/analyse`, lien compris, y figure). Aucune commande n'accepte de regex utilisateur ; seule `/analyse` accepte un lien (voir sa section).
 
 Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,status}`,
 `cybernews_gateway_disconnects_total`. Egress requis (future NetworkPolicy) :
@@ -257,6 +258,24 @@ Pré-filtrage et priorité orientés platform engineer (`ARCHITECTURE_ENABLED=tr
 - **Priorité** : exploitée = P2, CVSS ≥ 9 ou EPSS ≥ 0,5 = P3, sinon P4 ; −1 niveau si la couche est exposée à internet, −1 si elle est transversale ou si au moins 3 couches en dépendent. Délais : P1 24 h, P2 72 h, P3 14 j, P4 30 j (`sla:` dans le fichier).
 - **Modifiable par le bot** : `/arch list|show|test|export` (lecture) et `/arch add|edit|remove|layer` (salon admin et « Gérer le serveur », comme `/whitelist`). La graine ne remplace jamais une modification ; retirer un composant de la graine le désactive. `/arch export` renvoie la carte en YAML à versionner dans Git (elle vit sur le volume, sans sauvegarde Longhorn à ce jour).
 - Retour arrière : `ARCHITECTURE_ENABLED=false`.
+
+## `/analyse`
+
+`/analyse <sujet>` : une analyse approfondie en quelques minutes (`ANALYSE_MODEL`, défaut `mistral-large-4`, avec
+`ANALYSE_REASONING_EFFORT=high`, le plus haut que ce modèle accepte). Le sujet est un identifiant (`CVE-2026-1234`,
+`GHSA-…`, `CERTFR-2026-AVI-…`, un surnom comme `Java4Shell`) ou **un seul lien `https`**.
+
+- **Identifiant** : trois recherches sur le SearXNG interne (l'identifiant, son avis, son analyse), pages des éditeurs
+  listés lues (`SEARCH_READ_HOSTS`, jusqu'à `ANALYSE_READ_PAGES`), faits KEV / EPSS / rapports passés pour les CVE.
+- **Lien** : la page est lue par le code, les CVE et GHSA qu'elle cite deviennent les requêtes. Lecture durcie, la
+  même que pour les articles des flux : https, adresse publique épinglée (les adresses internes sont refusées),
+  aucune redirection suivie, taille bornée. C'est la seule commande qui lit une URL fournie par un membre.
+- Le modèle n'a aucun outil et ne choisit rien de ce qui est lu ; il rédige une fois : verdict, mécanisme, produits
+  touchés, exploitation (niveau TTP, jamais de code d'attaque), détection, correctifs, trois actions, incertitudes.
+  Ses liens sont retirés, les sources citées ajoutées par le code. La réponse part en plusieurs messages.
+- Coût et débit : une analyse à la fois, `ANALYSE_COOLDOWN_S` (300 s) par utilisateur, `ANALYSE_TIMEOUT_S` (600 s).
+  Mesuré : 1 à 2,5 minutes et 11 000 à 13 000 tokens par analyse. Sans `SEARCH_URL`, elle répond avec les faits et la
+  mémoire du modèle, en le disant. `ANALYSE_ENABLED=false` pour la retirer.
 
 ## Journal des décisions et `/why`
 

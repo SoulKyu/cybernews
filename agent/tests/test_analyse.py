@@ -1,0 +1,124 @@
+"""/analyse : recherche et explication approfondie d'un identifiant (CVE, GHSA, avis, surnom) ou d'un lien.
+
+Aucun réseau : SearXNG par MockTransport, lecture de page et LLM simulés.
+"""
+
+import httpx
+import pytest
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
+
+from cybernews_agent import analyse, qa
+from cybernews_agent.config import Settings
+from cybernews_agent.store import Store
+
+SEARX = 'http://searxng.test:8080'
+RESULTS = {'results': [
+    {'title': 'Avis CERT-FR', 'url': 'https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1/', 'content': 'RCE dans le décodeur Base64.'},
+    {'title': 'Blog', 'url': 'https://blog.example/java4shell', 'content': 'Analyse.'},
+]}
+
+
+@pytest.fixture
+def store(tmp_path):
+    st = Store(tmp_path / 'state.db')
+    yield st
+    st.close()
+
+
+@pytest.fixture
+def settings():
+    return Settings(mistral_api_key='k', search_url=SEARX, search_read_hosts=['cert.ssi.gouv.fr'], enrichment_enabled=False)
+
+
+def searx(seen: list) -> httpx.AsyncClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.params['q'])
+        return httpx.Response(200, json=RESULTS)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def model(calls: list, text='**Verdict** : RCE, confirmé d\'après [1]. Détails : https://evil.example/x') -> FunctionModel:
+    def fn(messages, info):
+        calls.append((messages[-1].instructions, messages[-1].parts[-1].content, info.model_settings))
+        return ModelResponse(parts=[TextPart(text)])
+
+    return FunctionModel(fn)
+
+
+@pytest.mark.parametrize('raw, kind, value', [
+    ('CVE-2026-114938', 'id', 'CVE-2026-114938'),
+    ('  ghsa-69v7-pwxv-xxr3 ', 'id', 'ghsa-69v7-pwxv-xxr3'),
+    ('Java4Shell', 'id', 'Java4Shell'),
+    ('CERTFR-2026-ALE-016', 'id', 'CERTFR-2026-ALE-016'),
+    ('https://www.cert.ssi.gouv.fr/alerte/CERTFR-2026-ALE-016/', 'url', 'https://www.cert.ssi.gouv.fr/alerte/CERTFR-2026-ALE-016/'),
+    ('<https://blog.example/a?b=1>', 'url', 'https://blog.example/a?b=1'),          # lien collé entre chevrons
+    ('http://blog.example/a', None, None),                                          # https seulement
+    ('regarde https://blog.example/a stp', None, None),                             # un lien seul, pas une phrase avec un lien
+    ('https://a.example/1 https://b.example/2', None, None),
+    ('', None, None),
+    ('x' * 200, None, None),
+])
+def test_subject_is_an_identifier_or_one_https_link(raw, kind, value):
+    assert analyse.parse_subject(raw) == ((kind, value) if kind else None)
+
+
+async def test_an_identifier_is_searched_enriched_and_explained_by_the_configured_model(store, settings):
+    store.kev_set({'CVE-2026-114938': {'dateAdded': '2026-11-18', 'knownRansomwareCampaignUse': 'Unknown'}})
+    settings.analyse_reasoning_effort = 'high'
+    seen, calls, read = [], [], []
+
+    async def read_page(url, _settings, _client):
+        read.append(url)
+        return 'TEXTE DE L\'AVIS'
+
+    async with searx(seen) as client:
+        text, status = await analyse.analyse('CVE-2026-114938', store, settings, model=model(calls), client=client, read_page=read_page)
+    assert status == 'ok' and seen[0] == 'CVE-2026-114938' and 1 < len(seen) <= 3
+    assert read == ['https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1/']                # seul l'éditeur listé est lu
+    instructions, prompt, model_settings = calls[0]
+    assert 'TEXTE DE L\'AVIS' in instructions and '2026-11-18' in instructions             # page lue + fait KEV du cache
+    assert 'CVE-2026-114938' in prompt and model_settings['openai_reasoning_effort'] == 'high'
+    assert 'evil.example' not in text and '[1] <https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1/> · page lue' in text
+
+
+async def test_a_link_is_read_then_its_identifiers_are_searched(store, settings):
+    seen, calls = [], []
+
+    async def read_page(url, _settings, _client):
+        return 'Billet sur CVE-2026-1111 et GHSA-69v7-pwxv-xxr3, encore CVE-2026-1111.' if 'blog.example' in url else ''
+
+    async with searx(seen) as client:
+        text, status = await analyse.analyse('https://blog.example/post', store, settings, model=model(calls), client=client, read_page=read_page)
+    assert status == 'ok' and seen == ['CVE-2026-1111', 'GHSA-69v7-pwxv-xxr3']             # requêtes tirées de la page, par le code
+    assert 'Billet sur CVE-2026-1111' in calls[0][0] and 'https://blog.example/post' in text
+
+
+async def test_an_unreadable_link_or_a_bad_subject_costs_no_model_call(store, settings):
+    calls = []
+
+    async def read_page(url, _settings, _client):
+        return ''
+
+    for subject in ('https://blog.example/post', 'http://x', ''):
+        text, status = await analyse.analyse(subject, store, settings, model=model(calls), client=None, read_page=read_page)
+        assert status == 'bad_request' and text
+    assert calls == []
+
+
+async def test_without_search_the_model_answers_from_the_facts_alone(store, settings):
+    settings.search_url = ''
+    calls = []
+    text, status = await analyse.analyse('Java4Shell', store, settings, model=model(calls, 'Probable (de mémoire).'), client=None)
+    assert status == 'ok' and 'Sources web' not in text and 'aucune recherche web' in calls[0][0]
+
+
+async def test_a_model_failure_is_reported_not_raised(store, settings):
+    def boom(messages, info):
+        raise RuntimeError('504')
+
+    seen = []
+    async with searx(seen) as client:
+        text, status = await analyse.analyse('CVE-2026-114938', store, settings, model=FunctionModel(boom), client=client)
+    assert status == 'error' and 'RuntimeError' not in text

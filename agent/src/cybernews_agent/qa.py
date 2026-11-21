@@ -299,11 +299,11 @@ async def read_page(url: str, settings: Settings, client: httpx.AsyncClient) -> 
     return '' if text.startswith(('refused:', 'fetch error:')) else text
 
 
-async def _read_pages(results: list[dict], settings: Settings, client: httpx.AsyncClient) -> None:
+async def _read_pages(results: list[dict], settings: Settings, client: httpx.AsyncClient, reader=None) -> None:
     """Ajoute `page` aux premiers résultats lisibles. Une page illisible ou trop lente garde simplement son extrait."""
     async def read(result: dict) -> None:
         try:
-            text = await asyncio.wait_for(read_page(result['url'], settings, client), PAGE_TIMEOUT_S)
+            text = await asyncio.wait_for((reader or read_page)(result['url'], settings, client), PAGE_TIMEOUT_S)
         except Exception:  # délai, réseau, page mal formée : l'extrait suffit
             log.warning('page non lue : %s', httpx.URL(result['url']).host)
             return
@@ -311,6 +311,32 @@ async def _read_pages(results: list[dict], settings: Settings, client: httpx.Asy
             result['page'] = text[:settings.search_page_chars]
 
     await asyncio.gather(*(read(r) for r in [r for r in results if _readable(r['url'], settings)][:settings.search_read_pages]))
+
+
+async def research(queries: list[str], settings: Settings, client: httpx.AsyncClient, reader=None) -> list[dict]:
+    """Résultats de plusieurs requêtes, fusionnés sans doublon (à tour de rôle : chaque requête garde ses meilleurs
+    résultats), puis pages des éditeurs listés lues."""
+    found = [await web_search(q, settings, client) for q in queries[:MAX_QUERIES]]
+    merged = {r['url']: r for rank in range(settings.search_max_results) for hits in found for r in hits[rank:rank + 1]}
+    results = list(merged.values())[:2 * settings.search_max_results]
+    await _read_pages(results, settings, client, reader)
+    return results
+
+
+def numbered(results: list[dict]) -> list[dict]:
+    """Résultats tels que le modèle les voit : numérotés, sans URL (il ne peut pas en recopier une)."""
+    return [{'n': n, **{k: r[k] for k in ('title', 'snippet', 'page') if k in r}, 'site': httpx.URL(r['url']).host}
+            for n, r in enumerate(results, 1)]
+
+
+def with_sources(output: str, results: list[dict]) -> str:
+    """Texte du modèle sans ses liens ni proposition de recherche, suivi des sources qu'il cite (toutes s'il n'en cite aucune)."""
+    text = _URL.sub('', split_proposal(output)[0]).strip()
+    if not results:
+        return text
+    cited = sorted({int(n) for n in _CITED.findall(text) if 1 <= int(n) <= len(results)}) or range(1, len(results) + 1)
+    sources = '\n'.join(f'[{n}] <{results[n - 1]["url"]}>' + ' · page lue' * ('page' in results[n - 1]) for n in cited)  # <…> : pas d'aperçu Discord
+    return f'{text}\n\n**Sources web** (non vérifiées ; sans « page lue », seul l\'extrait du moteur a été vu)\n{sources}'
 
 
 async def answer_with_search(thread_id: str, query: str, user_id: str, store: Store, settings: Settings, model: Model, *,
@@ -327,11 +353,7 @@ async def answer_with_search(thread_id: str, query: str, user_id: str, store: St
         own = client is None
         client = client or httpx.AsyncClient()
         try:
-            found = [await web_search(q, settings, client) for q in query.split(' | ')[:MAX_QUERIES]]
-            # une requête après l'autre à tour de rôle, sans doublon : chaque requête garde ses meilleurs résultats
-            merged = {r['url']: r for rank in range(settings.search_max_results) for hits in found for r in hits[rank:rank + 1]}
-            results = list(merged.values())[:2 * settings.search_max_results]
-            await _read_pages(results, settings, client)
+            results = await research(query.split(' | '), settings, client)
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             log.exception('recherche web en échec (fil %s)', thread_id)
             M.QA_QUESTIONS.labels('error').inc()
@@ -344,11 +366,9 @@ async def answer_with_search(thread_id: str, query: str, user_id: str, store: St
         if not results:
             return f'Aucun résultat pour « {query} ».'
         thread = store.qa_thread(thread_id)
-        numbered = [{'n': n, **{k: r[k] for k in ('title', 'snippet', 'page') if k in r}, 'site': httpx.URL(r['url']).host}
-                    for n, r in enumerate(results, 1)]
         try:
             instructions = QA_PROMPT.format(report=_delimit(_report_context(report_path))) + SEARCH_RESULTS.format(
-                query=json.dumps(query, ensure_ascii=False), results=_delimit(json.dumps(numbered, ensure_ascii=False, indent=1)))
+                query=json.dumps(query, ensure_ascii=False), results=_delimit(json.dumps(numbered(results), ensure_ascii=False, indent=1)))
             async with _slot(settings.qa_max_concurrent), asyncio.timeout(settings.qa_timeout_s):
                 result = await Agent(model, instructions=instructions, model_settings=_model_settings(settings)).run(
                     f'Recherche web effectuée : « {query} ». Complète ta réponse avec ses résultats.',
@@ -360,10 +380,7 @@ async def answer_with_search(thread_id: str, query: str, user_id: str, store: St
         M.QA_QUESTIONS.labels('search').inc()
         M.QA_TOKENS.inc(result.usage.total_tokens)
         _save_turn(store, settings, thread_id, result)
-        text = _URL.sub('', split_proposal(result.output)[0]).strip()  # ni lien du modèle, ni seconde recherche
-        cited = sorted({int(n) for n in _CITED.findall(text) if 1 <= int(n) <= len(results)}) or range(1, len(results) + 1)
-        sources = '\n'.join(f'[{n}] <{results[n - 1]["url"]}>' + ' · page lue' * ('page' in results[n - 1]) for n in cited)  # <…> : pas d'aperçu Discord
-        return f'{text}\n\n**Sources web** (non vérifiées ; sans « page lue », seul l\'extrait du moteur a été vu)\n{sources}'
+        return with_sources(result.output, results)  # ni lien du modèle, ni seconde recherche
 
 
 def split_reply(text: str, limit: int = CONTENT_MAX) -> list[str]:

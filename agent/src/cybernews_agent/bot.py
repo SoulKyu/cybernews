@@ -20,6 +20,7 @@ from discord import app_commands
 
 from .architecture import EXPOSURES, Architecture
 from .config import Settings, load_feeds
+from . import analyse as analyse_mod
 from . import qa as qa_mod
 from .discord import CONTENT_MAX, _truncate
 from .models import mistral_responses
@@ -58,6 +59,7 @@ class CmdReply:
     content: str
     status: str = 'ok'  # ok | denied | rate_limited | duplicate | bad_request | error | unknown
     file: tuple[str, bytes] | None = None  # (nom, contenu) : pièce jointe (export de la carte)
+    long: bool = False  # réponse découpée en plusieurs messages au lieu d'être tronquée (/analyse)
 
 
 class RateLimiter:
@@ -190,6 +192,8 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
     if ctx.command == 'why':
         return await _why(store, settings, ctx.options.get('question', ''), ctx.user_id)
+    if ctx.command == 'analyse':
+        return await _analyse(store, settings, ctx.options.get('sujet', ''), ctx.user_id)
     if ctx.command.startswith('arch '):
         return _arch_dispatch(ctx, store, settings)
     return CmdReply('Commande inconnue.', status='unknown')
@@ -409,6 +413,20 @@ async def _why(store: Store, settings: Settings, question: str, user_id: str = '
     text, status = await why_mod.answer(question, store, settings)
     M.WHY_QUESTIONS.labels(status).inc()
     return CmdReply(text)
+
+
+async def _analyse(store: Store, settings: Settings, subject: str, user_id: str = '') -> CmdReply:
+    if not settings.analyse_enabled:
+        return CmdReply('`/analyse` est désactivé (`ANALYSE_ENABLED=false`).', status='bad_request')
+    if analyse_mod.parse_subject(subject) is None:
+        return CmdReply((await analyse_mod.analyse(subject, store, settings))[0], status='bad_request')
+    if analyse_mod.RUNNING.locked():
+        return CmdReply('Une analyse est déjà en cours : réessaie dans quelques minutes.', status='rate_limited')
+    if (wait := why_mod.cooldown_left(f'analyse:{user_id}', settings.analyse_cooldown_s)) > 0:
+        return CmdReply(f'`/analyse` mobilise le modèle le plus lourd : réessaie dans {wait:.0f} s.', status='rate_limited')
+    async with analyse_mod.RUNNING:
+        text, status = await analyse_mod.analyse(subject, store, settings)
+    return CmdReply(text, status=status, long=status == 'ok')
 
 
 # --- carte d'architecture (/arch) ----------------------------------------------------------------------------
@@ -869,6 +887,11 @@ def _register(tree: app_commands.CommandTree) -> None:
                   public: bool = False) -> None:
         await _serve(interaction, 'why', {'question': question}, public=public)
 
+    @tree.command(name='analyse', description='Recherche et explication approfondie d\'une CVE, d\'un avis ou d\'un lien (quelques minutes)')
+    @app_commands.describe(sujet='CVE-2026-1234, GHSA-…, CERTFR-…, un surnom (Java4Shell) ou un lien https', public=PUBLIC_HELP)
+    async def analyse(interaction: discord.Interaction, sujet: app_commands.Range[str, 2, 300], public: bool = False) -> None:
+        await _serve(interaction, 'analyse', {'sujet': sujet}, public=public)
+
     arch = app_commands.Group(name='arch', description="Carte d'architecture par couches (périmètre et priorités)")
 
     @arch.command(name='list', description='Couches et composants de la carte')
@@ -963,10 +986,11 @@ async def _serve(
         return
     try:
         extra = {'file': discord.File(io.BytesIO(reply.file[1]), filename=reply.file[0])} if reply.file else {}
-        await interaction.followup.send(
-            _truncate(reply.content, CONTENT_MAX),  # 2000 unités : au-delà Discord renvoie 50035
-            ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(), **extra,
-        )
+        # 2000 unités par message : au-delà Discord renvoie 50035. Une réponse longue part en plusieurs messages.
+        parts = qa_mod.split_reply(reply.content) if reply.long else [_truncate(reply.content, CONTENT_MAX)]
+        for n, part in enumerate(parts):
+            await interaction.followup.send(part, ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(),
+                                            **(extra if n == 0 else {}), **({'suppress_embeds': True} if reply.long else {}))
     except discord.HTTPException:  # la commande a déjà pris effet : on ne la rejoue pas
         log.exception('followup %s échoué', command)
 
