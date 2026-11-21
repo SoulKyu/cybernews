@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import discord
 import pytest
 
 from cybernews_agent import bot as B
@@ -759,6 +760,7 @@ async def test_analyse_runs_once_at_a_time_and_respects_the_user_cooldown(store,
     release.set()
     done = await first
     assert done.content == 'analyse de CVE-2026-1' and done.long and done.anchor == '/data/reports/analyse/x.json'
+    assert done.thread == 'Analyse · CVE-2026-1'
     again = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-3'}, interaction_id='a-3', user_id='u-1'), store, settings)
     assert again.status == 'rate_limited' and 'réessaie dans' in again.content
 
@@ -796,29 +798,73 @@ class _IdFollowup:
         return SimpleNamespace(id=7000 + len(self.sent))
 
 
-async def test_a_public_analysis_is_anchored_for_thread_questions(store, settings, monkeypatch, tmp_path):
-    context = tmp_path / 'a.json'
-    context.write_text('{"kind": "analyse"}')
-
-    async def fake_handle(_c, _st, _se):
-        return B.CmdReply(('mot ' * 900).strip(), long=True, anchor=str(context))
-
-    monkeypatch.setattr(B, 'handle', fake_handle)
-    settings.qa_enabled = True
-    for public, anchored in ((True, True), (False, False)):   # un message visible de toi seul ne peut pas porter de fil
-        interaction = _interaction([], store, settings)
-        interaction.followup = _IdFollowup()
-        interaction.id = 100 + public
-        await B._serve(interaction, 'analyse', {'sujet': 'x'}, public=public)
-        ids = [str(7001 + n) for n in range(len(interaction.followup.sent))]
-        assert len(ids) == 2
-        assert [store.discord_message_report(i) for i in ids] == ([str(context)] * 2 if anchored else [None] * 2)
-        assert ('ouvre un fil' in interaction.followup.sent[-1][0]) is anchored
-        store._db.execute('DELETE FROM discord_messages')
-
-
 def test_analyse_is_public_by_default(store, settings):
     import inspect
 
     command = B.Bot(settings, store).tree.get_command('analyse')
     assert inspect.signature(command.callback).parameters['public'].default is True
+
+
+class _ThreadClient:
+    """Ce que _serve demande au client pour ouvrir un fil sous son message et y écrire."""
+
+    def __init__(self, settings, store, refuse=False) -> None:
+        from types import SimpleNamespace
+
+        self.settings, self.store, self.started, self.posted = settings, store, [], []
+        self.http = SimpleNamespace(start_thread_with_message=self._start)
+        self.refuse = refuse
+
+    async def _start(self, channel_id, message_id, **kw):
+        if self.refuse:
+            raise discord.HTTPException(type('R', (), {'status': 403, 'reason': 'Forbidden'})(), 'Missing Permissions')
+        self.started.append((channel_id, message_id, kw))
+
+    def get_partial_messageable(self, id, **kw):
+        from types import SimpleNamespace
+
+        async def send(content, **kw):
+            self.posted.append((id, content))
+
+        return SimpleNamespace(send=send)
+
+
+ANALYSIS = "**Verdict**\nRCE critique, confirmé.\n\n**Ce que c'est**\n" + 'détail ' * 500 + "\n\n**À faire maintenant**\n1. Patcher."
+
+
+async def _serve_analysis(store, settings, monkeypatch, tmp_path, *, public=True, refuse=False):
+    import discord  # noqa: F401
+
+    context = tmp_path / 'a.json'
+    context.write_text('{"kind": "analyse"}')
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply(ANALYSIS, long=True, anchor=str(context), thread='Analyse · CVE-2026-1')
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    settings.qa_enabled = True
+    interaction = _interaction([], store, settings)
+    interaction.followup, interaction.client = _IdFollowup(), _ThreadClient(settings, store, refuse)
+    await B._serve(interaction, 'analyse', {'sujet': 'CVE-2026-1'}, public=public)
+    return interaction, str(context)
+
+
+async def test_a_public_analysis_puts_its_verdict_in_the_channel_and_the_rest_in_a_thread(store, settings, monkeypatch, tmp_path):
+    interaction, context = await _serve_analysis(store, settings, monkeypatch, tmp_path)
+    (head, _kw), = interaction.followup.sent                                     # un seul message dans le salon
+    assert 'Analyse · CVE-2026-1' in head and 'RCE critique, confirmé.' in head and 'détail' not in head
+    client = interaction.client
+    assert client.started == [(interaction.channel_id, 7001, {'name': 'Analyse · CVE-2026-1', 'auto_archive_duration': 1440})]
+    assert len(client.posted) >= 2 and all(thread_id == 7001 for thread_id, _ in client.posted)   # la suite, dans le fil
+    body = '\n'.join(part for _, part in client.posted)
+    assert "**Ce que c'est**" in body and '1. Patcher.' in body and 'mentionn' in client.posted[-1][1]
+    assert store.discord_message_report('7001') == context                       # le fil porte l'id du message : le Q&A y répond
+
+
+async def test_without_a_thread_the_whole_analysis_stays_in_the_channel(store, settings, monkeypatch, tmp_path):
+    for kw in ({'refuse': True}, {'public': False}):                             # fil refusé par Discord, ou réponse visible de toi seul
+        interaction, _context = await _serve_analysis(store, settings, monkeypatch, tmp_path, **kw)
+        sent = '\n'.join(part for part, _kw in interaction.followup.sent)
+        assert len(interaction.followup.sent) >= 2 and '1. Patcher.' in sent and interaction.client.posted == []
+        store._db.execute('DELETE FROM discord_messages')
+        store._db.execute('DELETE FROM bot_commands')
