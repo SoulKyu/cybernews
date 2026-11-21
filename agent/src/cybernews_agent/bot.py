@@ -718,7 +718,7 @@ class Bot(discord.Client):
     async def on_message(self, message: discord.Message) -> None:
         if not self.qa or self.user is None:
             return
-        msg = incoming_from_message(message)
+        msg = incoming_from_message(message, self.user.id)
         bot_id = str(self.user.id)
         if not qa_mod.is_candidate(msg, self.store, self.settings, bot_user_id=bot_id):
             return  # aucun appel Discord pour les messages qui ne nous concernent pas
@@ -787,8 +787,13 @@ _THREAD_TYPES = frozenset({discord.ChannelType.public_thread, discord.ChannelTyp
                            discord.ChannelType.news_thread})
 
 
-def incoming_from_message(message: discord.Message) -> qa_mod.IncomingMessage:
+def incoming_from_message(message: discord.Message, bot_id: int) -> qa_mod.IncomingMessage:
+    # `mentions` : @bot dans le texte, ou réponse à l'un de ses messages avec notification. Le rôle créé par Discord pour
+    # le bot porte son nom et sort dans la même liste de suggestions : le mentionner, c'est s'adresser au bot.
+    mentions_bot = any(u.id == bot_id for u in message.mentions) or any(
+        getattr(r.tags, 'bot_id', None) == bot_id for r in message.role_mentions)
     return qa_mod.IncomingMessage(
+        mentions_bot=mentions_bot,
         message_id=str(message.id),
         guild_id=str(message.guild.id) if message.guild else None,
         channel_id=str(message.channel.id),

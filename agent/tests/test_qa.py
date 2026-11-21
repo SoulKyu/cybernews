@@ -46,7 +46,7 @@ def settings():
 def msg(content='Comment ça pourrait être exploité ?', **kw) -> IncomingMessage:
     base = dict(
         message_id='m-1', guild_id=GUILD, channel_id=ALERT_ID, is_thread=True, author_id='u-1',
-        author_is_bot=False, is_webhook=False, content=content,
+        author_is_bot=False, is_webhook=False, content=content, mentions_bot=True,
     )
     base.update(kw)
     return IncomingMessage(**base)
@@ -110,8 +110,7 @@ async def test_pipeline_persists_delivered_message_ids(tmp_path):
     {'is_thread': False},               # message du salon, pas d'un thread
     {'channel_id': '123'},              # thread qui ne part pas d'une alerte cybernews
     {'content': '   '},
-    {'content': '<@194196448609304577> teste-le, tu vas voir'},   # adressé à un autre membre du fil
-    {'content': '<@!194196448609304577> il n\'a pas de recherche web'},
+    {'mentions_bot': False},            # le fil discute sans s'adresser à lui
 ])
 async def test_ignored_messages_never_reach_the_llm(store, settings, report_json, kw):
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
@@ -120,15 +119,23 @@ async def test_ignored_messages_never_reach_the_llm(store, settings, report_json
     assert calls == []
 
 
-@pytest.mark.parametrize('content', [
-    f'<@{BOT_ID}> c\'est exploitable ?',                       # adressé au bot
-    f'<@194196448609304577> et <@{BOT_ID}>, vous en pensez quoi ?',  # au bot et à un membre
-    'Et pour Plex ?',                                          # sans mention : question du fil
-    '<@&555> qui regarde ça ?',                                # mention de rôle : pas un destinataire
+@pytest.mark.parametrize('mentions, roles, expected', [
+    ([int(BOT_ID)], [], True),                 # @bot dans le message, ou réponse à l'un de ses messages avec notification
+    ([194196448609304577, int(BOT_ID)], [], True),
+    ([], [int(BOT_ID)], True),                 # le rôle du bot : Discord le propose sous le même nom que le bot
+    ([194196448609304577], [], False),         # adressé à un autre membre
+    ([], [555], False),                        # un autre rôle
+    ([], [], False),                           # aucune mention
 ])
-async def test_messages_for_the_bot_are_answered(store, settings, report_json, content):
-    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
-    assert await ask(store, settings, msg(content=content)) is not None
+def test_only_a_mention_of_the_bot_addresses_it(mentions, roles, expected):
+    from types import SimpleNamespace
+
+    from cybernews_agent.bot import incoming_from_message
+
+    message, _sent = _discord_message()
+    message.mentions = [SimpleNamespace(id=i) for i in mentions]
+    message.role_mentions = [SimpleNamespace(id=1, tags=SimpleNamespace(bot_id=owner)) for owner in roles] + [SimpleNamespace(id=2, tags=None)]
+    assert incoming_from_message(message, int(BOT_ID)).mentions_bot is expected
 
 
 def test_prompt_allows_labelled_general_knowledge():
@@ -288,7 +295,7 @@ async def test_missing_message_content_intent_falls_back_to_slash_commands(store
     assert started == [True, False]  # le bot reste utile au lieu de boucler sur l'erreur
 
 
-def _discord_message(content='Explique', channel_id=ALERT_ID, thread=True, author_bot=False):
+def _discord_message(content='Explique', channel_id=ALERT_ID, thread=True, author_bot=False, mentions=(int(BOT_ID),)):
     from types import SimpleNamespace
 
     import discord
@@ -311,7 +318,7 @@ def _discord_message(content='Explique', channel_id=ALERT_ID, thread=True, autho
     )
     message = SimpleNamespace(
         id=1, guild=SimpleNamespace(id=int(GUILD)), channel=channel, content=content, webhook_id=None,
-        author=SimpleNamespace(id=7, bot=author_bot),
+        author=SimpleNamespace(id=7, bot=author_bot), mentions=[SimpleNamespace(id=i) for i in mentions], role_mentions=[],
     )
     return message, sent
 
@@ -337,7 +344,7 @@ async def test_on_message_ignores_unrelated_messages_without_any_api_call(store,
     client = Bot(settings, store, qa=True)
     client.qa_model = echo_model()
     monkeypatch.setattr(Bot, 'user', property(lambda self: type('U', (), {'id': int(BOT_ID)})()))
-    for kw in ({'thread': False}, {'channel_id': '5'}, {'author_bot': True}):
+    for kw in ({'thread': False}, {'channel_id': '5'}, {'author_bot': True}, {'mentions': ()}, {'mentions': (194196448609304577,)}):
         message, sent = _discord_message(**kw)
         await client.on_message(message)
         assert sent == []  # pas même un typing : sinon un appel API par message du serveur

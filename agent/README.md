@@ -162,13 +162,14 @@ ajoute `guilds`, `guild_messages` et `message_content` (privilégié), seulement
 ### Q&A en thread
 
 Ouvre un thread sous une alerte cybernews (clic droit sur le message → *Créer un fil*) et pose ta
-question : le bot répond dans le thread, avec le rapport de l'alerte comme seul contexte et la mémoire
+question en mentionnant le bot : il répond dans le thread, avec le rapport de l'alerte comme seul contexte et la mémoire
 des échanges **de ce thread uniquement**. « Mon produit X est-il exposé ? » : le bot raisonne sur les conditions d'exploitation du rapport (composant présent,
 version, configuration, accessibilité) au lieu de s'arrêter à « X n'est pas dans le rapport » ; une condition absente
 par conception donne « non exploitable tant que cela tient », avec la vérification à faire, et n'est présentée comme
 établie que si le rapport ou un résultat de recherche cité l'appuie. Sans raisonnement (`QA_REASONING_EFFORT` vide), les
 modèles rapides inventent des faits sur les produits : à régler sur `high`.
-Un message qui mentionne un autre membre sans mentionner le bot est ignoré. Ce que le rapport
+Le bot ne répond qu'aux messages qui s'adressent à lui : `@bot` dans le message, réponse à l'un de ses messages avec
+notification, ou mention de son rôle. Le reste du fil peut se discuter entre membres sans qu'il intervienne. Ce que le rapport
 ne dit pas peut être complété par la connaissance générale du modèle, sous l'étiquette « Hors rapport, non vérifié ».
 Les questions d'exploitation reçoivent une réponse niveau TTP
 (chaîne d'attaque, ATT&CK, IoC, détection, mitigation), jamais de PoC ni de payload. L'agent n'a aucun outil.
