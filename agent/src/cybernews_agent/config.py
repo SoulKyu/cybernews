@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     why_timeout_s: float = 60.0
     why_cooldown_s: float = 20.0  # par utilisateur : chaque question coûte un appel LLM
 
+    # /analyse : recherche et explication approfondie d'un identifiant ou d'un lien, par le modèle le plus capable
+    analyse_enabled: bool = True
+    analyse_model: str = 'mistral-large-4'  # via la passerelle : préfixe cyber/
+    analyse_reasoning_effort: str = 'high'  # le plus haut accepté par mistral-large-4 (low, medium, high) ; vide = défaut du modèle
+    analyse_timeout_s: float = 600.0  # l'interaction Discord expire à 15 min
+    analyse_cooldown_s: float = 300.0  # par utilisateur : une analyse coûte des dizaines de milliers de tokens
+    analyse_read_pages: int = 5
+    analyse_page_chars: int = 8000
+
     # Bot Discord (slash commands, gateway intents=0) : token + guilde obligatoires pour l'activer
     discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse
     discord_guild_id: str = ''  # guilde unique : les commandes sont enregistrées guild-scoped

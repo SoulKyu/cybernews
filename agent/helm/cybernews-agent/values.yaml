@@ -131,6 +131,12 @@ architecture:
   enabled: false
 
 # /why : explique les décisions de tri (journal item_decisions) via un LLM en lecture seule
+# /analyse : recherche et explication approfondie d'un identifiant ou d'un lien (une analyse à la fois, quelques minutes)
+analyse:
+  enabled: true
+  model: mistral-large-4  # via la passerelle IA : préfixer cyber/
+  reasoningEffort: high   # le plus haut accepté par mistral-large-4
+
 why:
   enabled: true
   model: deepseek-v4-1-flash-1017  # via la passerelle IA : préfixer cyber/ (cyber/deepseek-v4-1-flash-1017)

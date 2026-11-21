@@ -82,6 +82,12 @@ spec:
               value: {{ .Values.why.enabled | quote }}
             - name: WHY_MODEL
               value: {{ .Values.why.model | quote }}
+            - name: ANALYSE_ENABLED
+              value: {{ .Values.analyse.enabled | quote }}
+            - name: ANALYSE_MODEL
+              value: {{ .Values.analyse.model | quote }}
+            - name: ANALYSE_REASONING_EFFORT
+              value: {{ .Values.analyse.reasoningEffort | quote }}
             - name: DELIVERY_MODE
               value: {{ .Values.delivery.mode | quote }}
             - name: DIGEST_HOUR

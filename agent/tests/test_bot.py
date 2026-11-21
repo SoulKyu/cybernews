@@ -242,7 +242,7 @@ async def test_handler_never_raises_on_broken_store(store, settings, monkeypatch
 async def test_commands_registered(store, settings):
     client = B.Bot(settings, store)
     payload = {c.name: c.to_dict(client.tree) for c in client.tree.get_commands()}
-    assert set(payload) == {'stats', 'cve', 'feed', 'whitelist', 'arch', 'why'}
+    assert set(payload) == {'stats', 'cve', 'feed', 'whitelist', 'arch', 'why', 'analyse'}
     assert payload['stats']['default_member_permissions'] is None
     subs = {o['name'] for o in payload['feed']['options']}
     assert subs == {'list', 'pause', 'resume'}
@@ -540,7 +540,7 @@ def test_commands_are_registered_on_the_guild(store, settings):
     """sync(guild=) n'envoie que les commandes de la guilde : sans copie, Discord reçoit une liste vide."""
     client = B.Bot(settings, store)
     names = {c.name for c in client.tree.get_commands(guild=client.guild)}
-    assert names == {'stats', 'cve', 'feed', 'whitelist', 'arch', 'why'}
+    assert names == {'stats', 'cve', 'feed', 'whitelist', 'arch', 'why', 'analyse'}
 
 
 # --- PR C : /watch add|remove, option public:, /feed list ouvert ---
@@ -733,3 +733,51 @@ async def test_whitelist_remove_keeps_seed_term_but_removes_bot_prefix(store, se
 async def test_stats_distinguishes_empty_from_missing_whitelist(store, settings):
     reply = await handle(ctx(), store, settings)
     assert 'Whitelist techno : 0 entrée(s)' in reply.content
+
+
+# --- /analyse ---
+
+
+async def test_analyse_runs_once_at_a_time_and_respects_the_user_cooldown(store, settings, monkeypatch):
+    import asyncio
+
+    from cybernews_agent import analyse as A
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(subject, _store, _settings, **kw):
+        started.set()
+        await release.wait()
+        return f'analyse de {subject}', 'ok'
+
+    monkeypatch.setattr(A, 'analyse', slow)
+    B.reset_rate_limit()
+    first = asyncio.create_task(handle(ctx(command='analyse', options={'sujet': 'CVE-2026-1'}, interaction_id='a-1', user_id='u-1'), store, settings))
+    await started.wait()
+    busy = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-2'}, interaction_id='a-2', user_id='u-2'), store, settings)
+    assert busy.status == 'rate_limited' and 'en cours' in busy.content
+    release.set()
+    done = await first
+    assert done.content == 'analyse de CVE-2026-1' and done.long
+    again = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-3'}, interaction_id='a-3', user_id='u-1'), store, settings)
+    assert again.status == 'rate_limited' and 'réessaie dans' in again.content
+
+
+async def test_analyse_can_be_disabled(store, settings):
+    settings.analyse_enabled = False
+    B.reset_rate_limit()
+    reply = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-1'}, interaction_id='a-9'), store, settings)
+    assert reply.status == 'bad_request'
+
+
+async def test_serve_sends_a_long_reply_in_several_messages(store, settings, monkeypatch):
+    from cybernews_agent.discord import CONTENT_MAX
+
+    async def fake_handle(_c, _st, _se):
+        return B.CmdReply(('mot ' * 900).strip(), long=True)
+
+    monkeypatch.setattr(B, 'handle', fake_handle)
+    calls = []
+    await B._serve(_interaction(calls, store, settings), 'analyse', {'sujet': 'x'})
+    sent = [c[1] for c in calls if c[0] == 'followup']
+    assert len(sent) == 2 and all(len(part) <= CONTENT_MAX for part in sent) and ' '.join(sent) == ('mot ' * 900).strip()
