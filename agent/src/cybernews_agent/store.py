@@ -506,7 +506,7 @@ class Store:
         kev = self._db.execute('SELECT data, fetched_at FROM kev_cache WHERE cve = ?', (cve,)).fetchone()
         epss = self._db.execute('SELECT score, fetched_at FROM epss_cache WHERE cve = ?', (cve,)).fetchone()
         reports = self._db.execute(
-            'SELECT r.date, r.feed, ri.severity, ri.exploited_in_wild FROM report_items ri '
+            'SELECT r.date, r.feed, ri.severity, ri.exploited_in_wild, r.json_path FROM report_items ri '
             'JOIN reports r ON r.id = ri.report_id WHERE ri.key = ? ORDER BY r.id DESC LIMIT 5',
             ('cve:' + cve,),
         ).fetchall()
@@ -516,7 +516,7 @@ class Store:
             'epss': epss[0] if epss else None,
             'epss_fetched_at': epss[1] if epss else None,
             'reports': [
-                {'date': r[0], 'feed': r[1], 'severity': r[2], 'exploited_in_wild': bool(r[3])} for r in reports
+                {'date': r[0], 'feed': r[1], 'severity': r[2], 'exploited_in_wild': bool(r[3]), 'json_path': r[4]} for r in reports
             ],
         }
 

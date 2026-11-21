@@ -61,6 +61,7 @@ class CmdReply:
     file: tuple[str, bytes] | None = None  # (nom, contenu) : pièce jointe (export de la carte)
     long: bool = False  # réponse découpée en plusieurs messages au lieu d'être tronquée (/analyse)
     anchor: str | None = None  # contexte Q&A : un fil ouvert sous cette réponse, si elle est publique, obtient des réponses
+    thread: str | None = None  # nom du fil : réponse publique = son premier paragraphe dans le salon, la suite dans ce fil
 
 
 class RateLimiter:
@@ -427,7 +428,8 @@ async def _analyse(store: Store, settings: Settings, subject: str, user_id: str 
         return CmdReply(f'`/analyse` mobilise le modèle le plus lourd : réessaie dans {wait:.0f} s.', status='rate_limited')
     async with analyse_mod.RUNNING:
         text, status, context = await analyse_mod.analyse(subject, store, settings)
-    return CmdReply(text, status=status, long=status == 'ok', anchor=str(context) if context else None)
+    return CmdReply(text, status=status, long=status == 'ok', anchor=str(context) if context else None,
+                    thread=f'Analyse · {" ".join(subject.split())}'[:100] if status == 'ok' else None)
 
 
 # --- carte d'architecture (/arch) ----------------------------------------------------------------------------
@@ -989,13 +991,30 @@ async def _serve(
     try:
         extra = {'file': discord.File(io.BytesIO(reply.file[1]), filename=reply.file[0])} if reply.file else {}
         # 2000 unités par message : au-delà Discord renvoie 50035. Une réponse longue part en plusieurs messages.
-        threaded = bool(reply.anchor and public and settings.qa_enabled)  # un message visible de toi seul ne peut pas porter de fil
-        content = reply.content + '\n-# 🧵 une question ? ouvre un fil sous ce message et mentionne le bot' * threaded
-        parts = qa_mod.split_reply(content) if reply.long else [_truncate(content, CONTENT_MAX)]
-        sent = [await interaction.followup.send(part, ephemeral=not public, allowed_mentions=discord.AllowedMentions.none(),
-                                                **(extra if n == 0 else {}), **({'suppress_embeds': True} if reply.long else {}))
-                for n, part in enumerate(parts)]
-        if threaded:  # un fil ouvert sur un message porte son id : chaque message de la réponse mène au même contexte
+        quiet = {'allowed_mentions': discord.AllowedMentions.none(), **({'suppress_embeds': True} if reply.long else {})}
+        answers = bool(reply.anchor and public and settings.qa_enabled)  # un message visible de toi seul ne peut pas porter de fil
+        ask = '\n-# 🧵 une question ? pose-la ici en mentionnant le bot'
+        sent, rest = [], reply.content
+        if reply.thread and public:  # le premier paragraphe dans le salon, la suite dans un fil ouvert dessous par le bot
+            head, _, tail = reply.content.partition('\n\n**')
+            first = await interaction.followup.send(_truncate(f'🔎 **{md_escape(reply.thread)}**\n{head}', CONTENT_MAX), **quiet)
+            sent, rest = [first], f'**{tail}' if tail else ''
+            try:
+                await interaction.client.http.start_thread_with_message(interaction.channel_id, first.id, name=reply.thread,
+                                                                        auto_archive_duration=1440)
+                thread = interaction.client.get_partial_messageable(first.id, type=discord.ChannelType.public_thread)
+                for part in qa_mod.split_reply(rest + ask * answers):
+                    await thread.send(part, **quiet)
+                rest = ''
+            except (discord.HTTPException, AttributeError):  # fil refusé (permission, commande lancée dans un fil) : tout reste dans le salon
+                log.warning('fil non créé sous la réponse à %s : la suite reste dans le salon', command)
+                ask = '\n-# 🧵 une question ? ouvre un fil sous ce message et mentionne le bot'
+        if rest:
+            content = rest + ask * answers
+            parts = qa_mod.split_reply(content) if reply.long else [_truncate(content, CONTENT_MAX)]
+            sent += [await interaction.followup.send(part, ephemeral=not public, **(extra if n == 0 else {}), **quiet)
+                     for n, part in enumerate(parts)]
+        if answers:  # un fil ouvert sur un message porte son id : chaque message de la réponse mène au même contexte
             try:
                 store.discord_messages_save([m.id for m in sent if getattr(m, 'id', None)], reply.anchor, 'analyse')
             except Exception:  # la réponse est partie : seul le Q&A en fil est perdu

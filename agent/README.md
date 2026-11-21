@@ -267,15 +267,20 @@ Pré-filtrage et priorité orientés platform engineer (`ARCHITECTURE_ENABLED=tr
 
 - **Identifiant** : trois recherches sur le SearXNG interne (l'identifiant, son avis, son analyse), pages des éditeurs
   listés lues (`SEARCH_READ_HOSTS`, jusqu'à `ANALYSE_READ_PAGES`), faits KEV / EPSS / rapports passés pour les CVE.
+- **Surnom ou phrase** (« parle-moi de ssh-hole ») : un appel court au modèle du Q&A en tire jusqu'à trois requêtes ;
+  la CVE la plus citée par les résultats relance ensuite la recherche et ouvre les faits. Ce que le bot a déjà publié
+  sur cette CVE (description, versions, correctif de ses deux derniers rapports) entre dans les faits.
 - **Lien** : la page est lue par le code, les CVE et GHSA qu'elle cite deviennent les requêtes. Lecture durcie, la
   même que pour les articles des flux : https, adresse publique épinglée (les adresses internes sont refusées),
   aucune redirection suivie, taille bornée. C'est la seule commande qui lit une URL fournie par un membre.
 - Le modèle n'a aucun outil et ne choisit rien de ce qui est lu ; il rédige une fois : verdict, mécanisme, produits
   touchés, exploitation (niveau TTP, jamais de code d'attaque), détection, correctifs, trois actions, incertitudes.
   Ses liens sont retirés, les sources citées ajoutées par le code. La réponse part en plusieurs messages.
-- **Questions en fil** : l'analyse est publique par défaut (`public:False` pour la garder pour soi). Un fil ouvert sous
-  l'un de ses messages est servi par le Q&A, comme sous une alerte, avec pour contexte l'analyse, ses faits et ce qui a
-  été lu (`reports/analyse/*.json`). Un message visible de soi seul ne peut pas porter de fil.
+- **Réponse en fil** : l'analyse est publique par défaut (`public:False` pour la garder pour soi). Le verdict reste
+  dans le salon ; le bot ouvre dessous un fil « Analyse · <sujet> » et y poste la suite. Les questions posées dans ce
+  fil sont servies par le Q&A, comme sous une alerte, avec pour contexte l'analyse, ses faits et ce qui a été lu
+  (`reports/analyse/*.json`). Sans la permission *Créer des fils publics*, ou si la commande est lancée dans un fil,
+  toute l'analyse reste dans le salon. Un message visible de soi seul ne peut pas porter de fil.
 - Coût et débit : une analyse à la fois, `ANALYSE_COOLDOWN_S` (300 s) par utilisateur, `ANALYSE_TIMEOUT_S` (600 s).
   Mesuré : 1 à 2,5 minutes et 11 000 à 13 000 tokens par analyse. Sans `SEARCH_URL`, elle répond avec les faits et la
   mémoire du modèle, en le disant. `ANALYSE_ENABLED=false` pour la retirer.

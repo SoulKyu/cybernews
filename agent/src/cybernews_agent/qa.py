@@ -316,13 +316,14 @@ async def _read_pages(results: list[dict], settings: Settings, client: httpx.Asy
     await asyncio.gather(*(read(r) for r in [r for r in results if _readable(r['url'], settings)][:settings.search_read_pages]))
 
 
-async def research(queries: list[str], settings: Settings, client: httpx.AsyncClient, reader=None) -> list[dict]:
+async def research(queries: list[str], settings: Settings, client: httpx.AsyncClient, reader=None, *, read: bool = True) -> list[dict]:
     """Résultats de plusieurs requêtes, fusionnés sans doublon (à tour de rôle : chaque requête garde ses meilleurs
-    résultats), puis pages des éditeurs listés lues."""
+    résultats), puis pages des éditeurs listés lues (sauf read=False : l'appelant lira après avoir fusionné)."""
     found = [await web_search(q, settings, client) for q in queries[:MAX_QUERIES]]
     merged = {r['url']: r for rank in range(settings.search_max_results) for hits in found for r in hits[rank:rank + 1]}
     results = list(merged.values())[:2 * settings.search_max_results]
-    await _read_pages(results, settings, client, reader)
+    if read:
+        await _read_pages(results, settings, client, reader)
     return results
 
 

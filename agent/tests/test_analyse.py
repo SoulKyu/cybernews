@@ -119,7 +119,7 @@ async def test_an_unreadable_link_or_a_bad_subject_costs_no_model_call(store, se
 async def test_without_search_the_model_answers_from_the_facts_alone(store, settings):
     settings.search_url = ''
     calls = []
-    text, status, _context = await analyse.analyse('Java4Shell', store, settings, model=model(calls, 'Probable (de mémoire).'), client=None)
+    text, status, _context = await analyse.analyse('CVE-2026-9', store, settings, model=model(calls, 'Probable (de mémoire).'), client=None)
     assert status == 'ok' and 'Sources web' not in text and 'aucune recherche web' in calls[0][0]
 
 
@@ -146,3 +146,58 @@ async def test_a_thread_under_an_analysis_is_answered_with_the_analysis_as_conte
     reply = await qa.handle_thread_message(msg, store, settings, model(asked, 'Pas touché sur ARM.'), bot_user_id='0')
     assert reply == 'Pas touché sur ARM.'
     assert 'Verdict : RCE dans le décodeur.' in asked[0][0] and 'RCE dans le décodeur Base64.' in asked[0][0]   # analyse + extraits lus
+
+
+# --- un sujet en langage courant : requêtes préparées, identifiant résolu, rapports du bot réutilisés ---
+
+SSHOLE = {'results': [
+    {'title': 'SSHole (CVE-2026-123158) : faille OpenSSH exploitée', 'url': 'https://blog.example/sshole-cve-2026-123158', 'content': 'SSHole est le surnom de la CVE-2026-123158.'},
+    {'title': 'Autre sujet', 'url': 'https://blog.example/autre', 'content': 'Rien à voir, CVE-2026-5.'},
+]}
+
+
+def planner(seen: list, line='SSHole OpenSSH faille | ssh-hole CVE') -> FunctionModel:
+    def fn(messages, info):
+        seen.append(messages[-1].parts[-1].content)
+        return ModelResponse(parts=[TextPart(line)])
+
+    return FunctionModel(fn)
+
+
+async def test_a_sentence_is_turned_into_queries_then_resolved_to_its_cve(store, settings, tmp_path):
+    from cybernews_agent.report import FeedReport  # noqa: F401  (le rapport passé est un simple JSON sur disque)
+
+    past = tmp_path / 'past.json'
+    past.write_text(json.dumps({'vulnerabilities': [
+        {'identifier': 'CVE-2026-123158', 'severity': 'high', 'description': 'crypt() de musl renvoie « * » pour un mot de passe trop long.',
+         'patch': 'OpenSSH 10.6p2', 'affected': ['Alpine 3.16 à 3.24']},
+        {'identifier': 'CVE-2026-0001', 'description': 'sans rapport'}]}))
+    report_id = store.save_report('pwn-watch', '2026-11-20', tmp_path / 'past.md', past, [])
+    store.save_report_items(report_id, [{'kind': 'vuln', 'key': 'cve:CVE-2026-123158', 'title': 'SSHole', 'severity': 'high', 'exploited_in_wild': True}])
+    store.kev_set({'CVE-2026-123158': {'dateAdded': '2026-11-07'}})
+    searched, planned, calls = [], [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        searched.append(request.url.params['q'])
+        return httpx.Response(200, json=SSHOLE)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        text, status, context = await analyse.analyse('parle moi de ssh-hole', store, settings, model=model(calls, 'Verdict : confirmé.'),
+                                                      planner=planner(planned), client=client)
+    assert status == 'ok' and 'parle moi de ssh-hole' in planned[0]
+    assert searched[:2] == ['SSHole OpenSSH faille', 'ssh-hole CVE']                         # la phrase n'est pas envoyée telle quelle
+    assert searched[2] == 'CVE-2026-123158'                                                # l'identifiant le plus cité relance la recherche
+    facts = json.loads(context.read_text())['facts'][0]
+    assert facts['cve'] == 'CVE-2026-123158' and facts['cisa_kev'] == {'listed': True, 'date_added': '2026-11-07'}
+    assert facts['our_reports'][0]['patch'] == 'OpenSSH 10.6p2' and 'musl' in calls[0][0]    # ce que le bot a déjà publié est dans le prompt
+    assert 'sans rapport' not in calls[0][0]
+
+
+@pytest.mark.parametrize('line', ['', 'https://evil.example/?q=x', 'x'])
+async def test_an_unusable_plan_falls_back_to_the_subject_itself(store, settings, line):
+    assert await analyse.plan_queries('ssh-hole', settings, planner([], line)) == ['ssh-hole', 'ssh-hole security advisory', 'ssh-hole analysis']
+
+
+async def test_an_identifier_needs_no_planning_call(store, settings):
+    planned = []
+    assert (await analyse.plan_queries('CVE-2026-114938', settings, planner(planned)))[0] == 'CVE-2026-114938' and planned == []
