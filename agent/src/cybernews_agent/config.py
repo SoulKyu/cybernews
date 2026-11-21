@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     qa_history_retention_days: int = 30  # 0 = historique conservé indéfiniment (ancres comprises)
     qa_max_concurrent: int = 3  # appels LLM simultanés tous threads confondus (débit, pas volume)
     qa_timeout_s: float = 120.0
+    # effort de raisonnement du modèle du Q&A ; valeurs propres au modèle (deepseek-v4-1-flash : none, low, high, xhigh, max).
+    # Sans raisonnement, ce modèle affirme des faits faux sur les produits (« Talos a un serveur SSH ») ; vide = défaut du modèle
+    qa_reasoning_effort: str = ''
     # Recherche web du Q&A, proposée par le modèle et lancée par l'auteur de la question : URL d'un SearXNG interne
     search_url: str = ''  # SEARCH_URL, ex. http://searxng.searxng.svc:8080 ; vide = jamais proposée
     search_max_results: int = 5

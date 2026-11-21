@@ -163,7 +163,12 @@ ajoute `guilds`, `guild_messages` et `message_content` (privilégié), seulement
 
 Ouvre un thread sous une alerte cybernews (clic droit sur le message → *Créer un fil*) et pose ta
 question : le bot répond dans le thread, avec le rapport de l'alerte comme seul contexte et la mémoire
-des échanges **de ce thread uniquement**. Un message qui mentionne un autre membre sans mentionner le bot est ignoré. Ce que le rapport
+des échanges **de ce thread uniquement**. « Mon produit X est-il exposé ? » : le bot raisonne sur les conditions d'exploitation du rapport (composant présent,
+version, configuration, accessibilité) au lieu de s'arrêter à « X n'est pas dans le rapport » ; une condition absente
+par conception donne « non exploitable tant que cela tient », avec la vérification à faire, et n'est présentée comme
+établie que si le rapport ou un résultat de recherche cité l'appuie. Sans raisonnement (`QA_REASONING_EFFORT` vide), les
+modèles rapides inventent des faits sur les produits : à régler sur `high`.
+Un message qui mentionne un autre membre sans mentionner le bot est ignoré. Ce que le rapport
 ne dit pas peut être complété par la connaissance générale du modèle, sous l'étiquette « Hors rapport, non vérifié ».
 Les questions d'exploitation reçoivent une réponse niveau TTP
 (chaîne d'attaque, ATT&CK, IoC, détection, mitigation), jamais de PoC ni de payload. L'agent n'a aucun outil.
@@ -202,6 +207,7 @@ Mise en place :
 | `QA_HISTORY_RETENTION_DAYS` | `30` | au-delà, session **et** ancre de l'alerte sont purgées : le thread n'est plus éligible (0 = jamais) |
 | `QA_MAX_CONCURRENT` | `3` | appels LLM simultanés tous threads confondus (débit, pas volume) |
 | `QA_TIMEOUT_S` | `120` | délai max d'une réponse |
+| `QA_REASONING_EFFORT` | vide | effort de raisonnement du modèle (valeurs propres au modèle ; `high` pour deepseek-v4-1-flash) |
 
 Sans quota, rien ne plafonne la facture : alerter sur `cybernews_qa_tokens_total`
 (et `cybernews_qa_questions_total{status}`) ; ces tokens ne sont pas comptés dans `cybernews_llm_tokens_total`

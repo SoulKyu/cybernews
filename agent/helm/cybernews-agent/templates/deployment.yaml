@@ -132,6 +132,10 @@ spec:
               value: {{ .maxConcurrent | int | quote }}
             - name: QA_TIMEOUT_S
               value: {{ .timeoutS | quote }}
+            {{- if .reasoningEffort }}
+            - name: QA_REASONING_EFFORT
+              value: {{ .reasoningEffort | quote }}
+            {{- end }}
             {{- if .searchUrl }}
             - name: SEARCH_URL
               value: {{ .searchUrl | quote }}

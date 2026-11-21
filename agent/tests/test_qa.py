@@ -135,7 +135,9 @@ def test_prompt_allows_labelled_general_knowledge():
     """Hors rapport : connaissance générale permise mais étiquetée, et jamais pour conclure « non affecté »."""
     from cybernews_agent.qa import QA_PROMPT
 
-    assert '« Hors rapport, non vérifié »' in QA_PROMPT and 'not affected' in QA_PROMPT
+    assert '« Hors rapport, non vérifié »' in QA_PROMPT
+    # « X n'est pas dans le rapport » n'est pas une réponse : on raisonne sur les conditions d'exploitation
+    assert 'reason on prerequisites' in QA_PROMPT and 'merely because the report does not mention it' in QA_PROMPT
 
 
 async def test_disabled_qa_ignores_everything(store, settings, report_json):
@@ -518,6 +520,25 @@ def test_concurrency_slot_is_per_event_loop():
     finally:
         for loop in loops:
             loop.close()
+
+
+async def test_reasoning_effort_reaches_the_model_and_its_thinking_is_not_stored(store, settings, report_json):
+    from pydantic_ai.messages import ThinkingPart
+
+    settings.qa_reasoning_effort = 'high'
+    store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
+    seen = []
+
+    def fn(messages, info):
+        seen.append(info.model_settings)
+        return ModelResponse(parts=[ThinkingPart('Talos n\'a pas de sshd…'), TextPart('Non exploitable.')])
+
+    assert await ask(store, settings, msg(), FunctionModel(fn)) == 'Non exploitable.'
+    assert seen[0]['openai_reasoning_effort'] == 'high'
+    assert 'sshd…' not in store.qa_thread(ALERT_ID)['history']
+    settings.qa_reasoning_effort = ''
+    await ask(store, settings, msg(), FunctionModel(fn))
+    assert not (seen[1] or {}).get('openai_reasoning_effort')
 
 
 # --- recherche web sur confirmation (SearXNG interne) ---
