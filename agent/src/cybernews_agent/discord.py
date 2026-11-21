@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse
 
@@ -500,10 +500,12 @@ def build_link_buttons(report: FeedReport) -> list[dict]:
     return [{'type': 1, 'components': buttons}]
 
 
-def _webhook_url(webhook_url: str, *, with_components: bool) -> str:
+def _webhook_url(webhook_url: str, *, with_components: bool, thread_id: str | None = None) -> str:
     params = {'wait': 'true'}
     if with_components:
         params['with_components'] = 'true'  # required for link buttons on non-application-owned webhooks
+    if thread_id:
+        params['thread_id'] = thread_id  # message posté dans ce fil du salon du webhook
     sep = '&' if '?' in webhook_url else '?'
     return f'{webhook_url}{sep}{urlencode(params)}'
 
@@ -517,6 +519,7 @@ class DeliveryResult:
     """
     ok: bool
     message_ids: tuple[str, ...] = ()
+    channel_id: str | None = field(default=None, compare=False)  # salon du premier message : pour y ouvrir un fil
 
     @property
     def message_id(self) -> str | None:
@@ -526,22 +529,24 @@ class DeliveryResult:
         return self.ok
 
 
-def _message_id(resp: httpx.Response) -> str | None:
-    """Discord renvoie le message créé seulement avec wait=true (200) ; 204 = pas de corps."""
+def _message_ids(resp: httpx.Response) -> tuple[str | None, str | None]:
+    """(id du message, id de son salon). Discord renvoie le message créé seulement avec wait=true (200) ; 204 = pas de corps."""
     if resp.status_code != 200:
-        return None
+        return None, None
     try:
         data = resp.json()
     except (json.JSONDecodeError, ValueError):
-        return None
-    mid = data.get('id') if isinstance(data, dict) else None
-    return str(mid) if mid else None
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    return (str(data['id']) if data.get('id') else None), (str(data['channel_id']) if data.get('channel_id') else None)
 
 
-async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict) -> 'DeliveryResult':
+async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, payload: dict,
+                           thread_id: str | None = None) -> 'DeliveryResult':
     """POST with retries: 3 transport attempts (5xx/network, backoff), plus a separate budget
     of MAX_RATE_LIMIT_HITS for 429s (which don't consume the transport attempts)."""
-    url = _webhook_url(webhook_url, with_components=bool(payload.get('components')))
+    url = _webhook_url(webhook_url, with_components=bool(payload.get('components')), thread_id=thread_id)
     attempt = 0
     rate_limit_hits = 0
     while True:
@@ -555,8 +560,8 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
             await asyncio.sleep(2 ** (attempt - 1))
             continue
         if resp.status_code in (200, 204):
-            mid = _message_id(resp)
-            return DeliveryResult(True, (mid,) if mid else ())
+            mid, channel = _message_ids(resp)
+            return DeliveryResult(True, (mid,) if mid else (), channel)
         if resp.status_code == 429:
             rate_limit_hits += 1
             if rate_limit_hits > MAX_RATE_LIMIT_HITS:
@@ -580,16 +585,36 @@ async def _post_with_retry(webhook_url: str, *, client: httpx.AsyncClient, paylo
     return DeliveryResult(False)
 
 
+MONTHS = ('janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre')
+
+
+async def _start_thread(token: str, channel_id: str, message_id: str, name: str, *, client: httpx.AsyncClient) -> bool:
+    """Ouvre un fil sous un message (le fil porte l'id du message). Faux si Discord refuse, par exemple sans la
+    permission « Créer des fils publics » : l'appelant continue alors dans le salon. Ne lève jamais."""
+    try:
+        resp = await client.post(f'https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}/threads', timeout=15,
+                                 headers={'Authorization': f'Bot {token}'}, json={'name': name[:100], 'auto_archive_duration': 1440})
+    except httpx.HTTPError as e:
+        log.warning('fil du digest non créé : %s', type(e).__name__)
+        return False
+    if resp.status_code not in (200, 201):
+        log.warning('fil du digest non créé (%s) : %s', resp.status_code, resp.text[:200])
+        return False
+    return True
+
+
 async def notify_reports(
     webhook_url: str,
     reports: list[FeedReport],
     *,
     client: httpx.AsyncClient,
     fmt: str = 'text',
+    thread_token: str = '',
 ) -> list[DeliveryResult]:
     """Envoie les rapports. fmt='components' : Components V2 (fiches par CVE, digest tableau de bord silencieux).
     fmt='text' (DS-C) : messages `content` plats compacts. fmt='embed' : un embed riche par rapport (legacy). Never raises; one bad report must not abort
-    the others. Returns one DeliveryResult per report (truthy = delivered 2xx) for per-feed mark_seen."""
+    the others. Returns one DeliveryResult per report (truthy = delivered 2xx) for per-feed mark_seen.
+    `thread_token` (token du bot) : un digest de plusieurs messages continue dans un fil ouvert sous le premier."""
     results: list[DeliveryResult] = []
     for report in reports:
         try:
@@ -601,10 +626,19 @@ async def notify_reports(
                 else:
                     payloads = [{'content': c, 'flags': SUPPRESS_EMBEDS} for c in build_text_messages(report)]
                 oks = []
+                thread_id = None
                 for payload in payloads:
                     oks.append(await _post_with_retry(
-                        webhook_url, client=client, payload={**payload, 'allowed_mentions': {'parse': []}},
+                        webhook_url, client=client, payload={**payload, 'allowed_mentions': {'parse': []}}, thread_id=thread_id,
                     ))
+                    first = oks[0]
+                    # digest en plusieurs messages : le premier reste dans le salon, la suite part dans un fil ouvert dessous
+                    if (len(oks) == 1 and thread_token and report.alert_kind == 'digest' and len(payloads) > 1
+                            and first.message_id and first.channel_id):
+                        day = report.generated_at  # shortcut: date UTC ; avant 02:00 heure de Paris ce serait la veille, passer le fuseau si DIGEST_HOUR < 2
+                        if await _start_thread(thread_token, first.channel_id, first.message_id,
+                                               f'Digest du {day.day} {MONTHS[day.month - 1]} {day.year}', client=client):
+                            thread_id = first.message_id
                     await asyncio.sleep(0.4)  # ≤ 2,5 msg/s : au plus le bucket webhook (5 / 2 s), évite le 429
                 # un rapport = OK seulement si tous ses messages sont livrés ; on garde tous les ids (H1)
                 results.append(DeliveryResult(all(oks), tuple(m for o in oks for m in o.message_ids)))

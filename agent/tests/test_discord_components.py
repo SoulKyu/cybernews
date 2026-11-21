@@ -310,3 +310,48 @@ def test_random_reports_always_fit():
         assert_within_limits(payloads)
         every = '\n'.join(t for p in payloads for t in texts(p['components']))
         assert all(re.search(rf'CVE-2026-{i}(?!\d)', every) for i in range(len(r.vulnerabilities)))  # rien de perdu
+
+
+# ---------- digest en fil : un fil par jour sous le premier message ----------
+
+HOOK, THREADS = 'https://discord.com/api/webhooks/1/abc', 'https://discord.com/api/v10/channels/77/messages/1001/threads'
+
+
+def _long_digest():
+    r = make_digest()
+    r.digest = [FeedItemSummary(title=f'Sujet numéro {i} ' + 'x' * 60, link=f'https://news.example/{i}') for i in range(150)]
+    return r
+
+
+async def _deliver(report, thread_status=201, **kw):
+    from cybernews_agent.discord import notify_reports
+
+    ids = iter(range(1001, 1100))
+    with respx.mock:
+        hook = respx.post(url__startswith=HOOK).mock(side_effect=lambda r: httpx.Response(200, json={'id': str(next(ids)), 'channel_id': '77'}))
+        thread = respx.post(THREADS).mock(return_value=httpx.Response(thread_status, json={'id': '1001'}))
+        async with httpx.AsyncClient() as client:
+            results = await notify_reports(HOOK, [report], client=client, fmt='components', **kw)
+    return results, hook.calls, thread.calls
+
+
+async def test_a_digest_of_several_messages_continues_in_a_thread_under_the_first():
+    results, posts, threads = await _deliver(_long_digest(), thread_token='bot-token')
+    assert len(posts) > 2 and results[0].ok and results[0].message_ids[0] == '1001'
+    assert 'thread_id' not in posts[0].request.url.params                          # le tableau de bord reste dans le salon
+    assert all(c.request.url.params['thread_id'] == '1001' for c in posts[1:])     # la suite dans le fil (même id que le message)
+    request = threads[0].request
+    assert request.headers['Authorization'] == 'Bot bot-token'
+    assert json.loads(request.content) == {'name': 'Digest du 5 novembre 2026', 'auto_archive_duration': 1440}
+
+
+async def test_without_the_permission_the_digest_stays_in_the_channel():
+    results, posts, threads = await _deliver(_long_digest(), thread_status=403, thread_token='bot-token')
+    assert results[0].ok and len(threads) == 1
+    assert all('thread_id' not in c.request.url.params for c in posts)
+
+
+async def test_no_thread_for_a_single_message_an_alert_or_without_token():
+    for report, kw in ((make_digest(), {'thread_token': 'bot-token'}), (make_pwn_watch_report(), {'thread_token': 'bot-token'}), (_long_digest(), {})):
+        _results, posts, threads = await _deliver(report, **kw)
+        assert len(threads) == 0 and all('thread_id' not in c.request.url.params for c in posts)

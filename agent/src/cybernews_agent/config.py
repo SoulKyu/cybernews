@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     alert_criterion: str = 'exploited'  # seul critère implémenté : KEV ou exploitation dans la nature
     escalation_epss_delta: float = 0.2  # palier d'EPSS au-delà duquel une mise à jour est « matérielle »
     digest_max_items: int = 30  # éléments analysés en détail dans le digest ; le reste = lignes
+    # digest de plusieurs messages : la suite part dans un fil ouvert sous le premier (token du bot + « Créer des fils publics »)
+    digest_thread: bool = True
 
     # Carte d'architecture par couches : pré-filtrage et priorité orientés platform engineer (désactivée par défaut)
     architecture_enabled: bool = False
