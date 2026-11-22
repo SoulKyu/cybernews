@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     discord_bot_token: str = ''  # secret — jamais loggué ni renvoyé dans une réponse
     discord_guild_id: str = ''  # guilde unique : les commandes sont enregistrées guild-scoped
     discord_admin_channel_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)  # CSV ; vide = écritures off
+    discord_admin_channel_open: bool = False  # vrai : écrire dans un salon admin suffit, sans « Gérer le serveur »
     bot_command_cooldown_s: float = 3.0  # cooldown par utilisateur
     bot_max_commands_per_min: int = 20  # plafond global (mémoire, 1 replica)
     # Q&A en thread : exige l'intent privilégié Message Content (portail Discord) ; 0 = illimité pour les quotas

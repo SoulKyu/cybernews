@@ -131,8 +131,9 @@ async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
             return deny('Écritures désactivées : `DISCORD_ADMIN_CHANNEL_IDS` est vide.')
         if str(ctx.channel_id) not in settings.discord_admin_channel_ids:
             return deny('Canal non autorisé pour cette commande.')
-        # 3. MANAGE_GUILD, vérifié par Discord côté serveur (jamais un filtre client)
-        if not ctx.is_manager:
+        # 3. MANAGE_GUILD, vérifié par Discord côté serveur (jamais un filtre client) ; salon ouvert : l'accès au
+        #    salon, réglé dans Discord, fait foi
+        if not ctx.is_manager and not settings.discord_admin_channel_open:
             return deny('Permission `Gérer le serveur` requise.')
     from . import metrics as M
 

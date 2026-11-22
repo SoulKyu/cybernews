@@ -68,6 +68,14 @@ async def test_mutation_from_non_admin_channel_denied(store, settings):
     assert store.feed_state('cert-fr') is None
 
 
+async def test_open_admin_channel_lets_its_members_write_without_manage_guild(store, settings):
+    settings.discord_admin_channel_open = True
+    opts = {'name': 'cert-fr', 'duration': '1h'}
+    assert (await handle(ctx(command='feed pause', options=opts, is_manager=False), store, settings)).status == 'ok'
+    B.reset_rate_limit()   # le salon reste la porte : ailleurs, refusé même pour qui gère le serveur
+    assert (await handle(ctx(command='feed pause', options=opts, channel_id='555', interaction_id='o-2'), store, settings)).status == 'denied'
+
+
 async def test_mutation_without_manage_guild_denied(store, settings):
     reply = await handle(
         ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, is_manager=False), store, settings

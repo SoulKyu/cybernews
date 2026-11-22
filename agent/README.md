@@ -163,6 +163,9 @@ public seulement.
    — `permissions=0` : le bot n'a besoin d'aucune permission Discord, il ne répond qu'en éphémère.
 4. **Config** : `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `DISCORD_ADMIN_CHANNEL_IDS` (CSV des salons
    autorisés pour les mutations ; **vide = écritures désactivées**).
+   `DISCORD_ADMIN_CHANNEL_OPEN=true` : écrire dans un salon admin suffit pour les mutations, sans la permission
+   *Gérer le serveur* (colonne « MANAGE_GUILD » du tableau). Qui peut modifier la config du bot se règle alors dans
+   Discord, par l'accès au salon : à n'activer que si ce salon est privé.
 5. **Enregistrer / vérifier** : `cybernews-agent bot` (les commandes sont synchronisées à la connexion) ;
    rollback : `cybernews-agent bot --unregister` (PUT d'une liste vide sur la guilde).
 
