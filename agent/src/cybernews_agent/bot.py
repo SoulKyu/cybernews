@@ -131,8 +131,9 @@ async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
             return deny('Écritures désactivées : `DISCORD_ADMIN_CHANNEL_IDS` est vide.')
         if str(ctx.channel_id) not in settings.discord_admin_channel_ids:
             return deny('Canal non autorisé pour cette commande.')
-        # 3. MANAGE_GUILD, vérifié par Discord côté serveur (jamais un filtre client)
-        if not ctx.is_manager:
+        # 3. MANAGE_GUILD, vérifié par Discord côté serveur (jamais un filtre client) ; salon ouvert : l'accès au
+        #    salon, réglé dans Discord, fait foi
+        if not ctx.is_manager and not settings.discord_admin_channel_open:
             return deny('Permission `Gérer le serveur` requise.')
     from . import metrics as M
 
@@ -913,7 +914,7 @@ def _register(tree: app_commands.CommandTree) -> None:
     async def feed_resume(interaction: discord.Interaction, name: str) -> None:
         await _serve(interaction, 'feed resume', {'name': name})
 
-    @group.command(name='add', description='Ajoute un flux RSS ou Atom après l\'avoir vérifié (salon admin, Gérer le serveur)')
+    @group.command(name='add', description='Ajoute un flux RSS ou Atom après l\'avoir vérifié (salon admin)')
     @app_commands.describe(name='Nom court : minuscules, chiffres, tirets (ex. blog-secu)', url='Adresse https du flux RSS ou Atom',
                            category='alertes : avis de sécurité · news : actualité (défaut)',
                            weight='Poids dans le tri, 0.1 à 3 (défaut 1 ; plus haut = ses articles passent devant)')
@@ -922,7 +923,7 @@ def _register(tree: app_commands.CommandTree) -> None:
                        category: str = 'news', weight: app_commands.Range[float, 0.1, 3.0] = 1.0) -> None:
         await _serve(interaction, 'feed add', {'name': name, 'url': url, 'category': category, 'weight': weight})
 
-    @group.command(name='remove', description='Retire un flux ajouté par /feed add (salon admin, Gérer le serveur)')
+    @group.command(name='remove', description='Retire un flux ajouté par /feed add (salon admin)')
     @app_commands.describe(name='Nom du flux')
     async def feed_remove(interaction: discord.Interaction, name: str) -> None:
         await _serve(interaction, 'feed remove', {'name': name})
@@ -936,7 +937,7 @@ def _register(tree: app_commands.CommandTree) -> None:
     async def whitelist_list(interaction: discord.Interaction, public: bool = False) -> None:
         await _serve(interaction, 'whitelist list', public=public)
 
-    @whitelist.command(name='add', description='Ajoute une techno (salon admin, Gérer le serveur)')
+    @whitelist.command(name='add', description='Ajoute une techno (salon admin)')
     @app_commands.describe(
         pattern='Techno, ex. FortiOS', kind='term : mot entier · prefix : préfixe vendeur (ex. forti)',
         aliases='Alias séparés par des virgules, ex. k8s,kube',
@@ -948,7 +949,7 @@ def _register(tree: app_commands.CommandTree) -> None:
     ) -> None:
         await _serve(interaction, 'whitelist add', {'pattern': pattern, 'kind': kind, 'aliases': aliases})
 
-    @whitelist.command(name='remove', description='Retire une techno (salon admin, Gérer le serveur)')
+    @whitelist.command(name='remove', description='Retire une techno (salon admin)')
     @app_commands.describe(pattern='Techno à retirer')
     async def whitelist_remove(
         interaction: discord.Interaction, pattern: app_commands.Range[str, 1, MAX_PATTERN_LEN],
@@ -992,13 +993,13 @@ def _register(tree: app_commands.CommandTree) -> None:
     async def arch_export(interaction: discord.Interaction) -> None:
         await _serve(interaction, 'arch export')
 
-    @arch.command(name='add', description='Ajoute un composant (salon admin, Gérer le serveur)')
+    @arch.command(name='add', description='Ajoute un composant (salon admin)')
     @app_commands.describe(layer='Couche (id ou libellé)', name='Nom du composant', aliases='Alias séparés par des virgules')
     async def arch_add(interaction: discord.Interaction, layer: str, name: app_commands.Range[str, 1, MAX_PATTERN_LEN],
                        aliases: app_commands.Range[str, 0, 400] = '') -> None:
         await _serve(interaction, 'arch add', {'layer': layer, 'name': name, 'aliases': aliases})
 
-    @arch.command(name='edit', description='Renomme, déplace ou ajuste les alias (salon admin, Gérer le serveur)')
+    @arch.command(name='edit', description='Renomme, déplace ou ajuste les alias (salon admin)')
     @app_commands.describe(component='Composant à modifier', new_name='Nouveau nom', layer='Nouvelle couche',
                            add_aliases='Alias à ajouter (virgules)', remove_aliases='Alias à retirer (virgules)')
     async def arch_edit(interaction: discord.Interaction, component: app_commands.Range[str, 1, MAX_PATTERN_LEN],
@@ -1008,7 +1009,7 @@ def _register(tree: app_commands.CommandTree) -> None:
         await _serve(interaction, 'arch edit', {'component': component, 'new_name': new_name, 'layer': layer,
                                                 'add_aliases': add_aliases, 'remove_aliases': remove_aliases})
 
-    @arch.command(name='remove', description='Supprime ou désactive un composant (salon admin, Gérer le serveur)')
+    @arch.command(name='remove', description='Supprime ou désactive un composant (salon admin)')
     @app_commands.describe(component='Composant à retirer')
     async def arch_remove(interaction: discord.Interaction, component: app_commands.Range[str, 1, MAX_PATTERN_LEN]) -> None:
         await _serve(interaction, 'arch remove', {'component': component})
