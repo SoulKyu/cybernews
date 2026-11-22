@@ -12,4 +12,5 @@ def mistral_responses(model_name: str, settings: Settings) -> OpenAIResponsesMod
     if not settings.mistral_api_key:
         raise ValueError('MISTRAL_API_KEY is required (env or .env) — refusing to call Mistral without it')
     provider = OpenAIProvider(base_url=settings.llm_base_url, api_key=settings.mistral_api_key)
-    return OpenAIResponsesModel(model_name, provider=provider)
+    effort = settings.reasoning_efforts.get(model_name)  # réglage du modèle : un usage peut encore le surcharger
+    return OpenAIResponsesModel(model_name, provider=provider, settings={'openai_reasoning_effort': effort} if effort else None)

@@ -72,3 +72,14 @@ def test_base_url_is_configurable():
     s = Settings(mistral_api_key='gw-key', llm_base_url='http://gateway.example:4000/v1')
     m = mistral_responses('cyber/zai-glm-5-3', s)
     assert str(m.client.base_url) == 'http://gateway.example:4000/v1/'
+
+
+def test_each_model_gets_its_own_reasoning_effort():
+    """Les échelles diffèrent d'un modèle à l'autre (deepseek ne raisonne pas sans réglage, `high` est bas pour glm) :
+    l'effort se règle par modèle, là où les modèles sont créés, donc pour tous les usages."""
+    s = Settings(mistral_api_key='k', reasoning_efforts='cyber/mistral-large-4=high, cyber/deepseek-v4-1-flash-1017=max')
+    assert s.reasoning_efforts == {'cyber/mistral-large-4': 'high', 'cyber/deepseek-v4-1-flash-1017': 'max'}
+    assert mistral_responses('cyber/deepseek-v4-1-flash-1017', s).settings == {'openai_reasoning_effort': 'max'}
+    assert mistral_responses('cyber/mistral-large-4', s).settings == {'openai_reasoning_effort': 'high'}
+    assert not mistral_responses('cyber/zai-glm-5-3', s).settings                         # pas listé : défaut du modèle
+    assert Settings(mistral_api_key='k').reasoning_efforts == {}

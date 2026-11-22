@@ -59,6 +59,10 @@ llmBaseUrl: ""
 
 analystModel: mistral-large-latest
 reviewerModels: zai-glm-5-3,deepseek-v4-1-flash-1017
+# effort de raisonnement par modèle, pour tous ses usages : "modèle=effort,modèle=effort". Vide = défaut de chaque modèle
+# (deepseek-v4-1-flash ne raisonne alors pas). Le plus haut de chacun : mistral-large-4=high, zai-glm-5-3=max,
+# deepseek-v4-1-flash-1017=max. Les noms sont ceux des réglages de modèle, préfixe de passerelle compris.
+reasoningEfforts: ""
 fallbackModel: ""
 maxItemsPerFeed: 20
 
