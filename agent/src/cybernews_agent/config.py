@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     analyst_model: str = 'mistral-large-latest'
     reviewer_models: Annotated[list[str], NoDecode] = Field(default_factory=lambda: list(DEFAULT_REVIEWER_MODELS))
     fallback_model: str | None = None
+    # effort de raisonnement par modèle, « modèle=effort,modèle=effort », appliqué à tous ses usages. Les échelles
+    # diffèrent : deepseek-v4-1-flash ne raisonne pas sans réglage (none, low, high, xhigh, max), zai-glm-5-3 accepte
+    # low, high, max, mistral-large-4 low, medium, high. Modèle absent = défaut du fournisseur.
+    reasoning_efforts: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
     poll_interval_s: int = 600
     max_items_per_feed: int = 20
     feeds_max: int = 20  # flux au total (configuration + ajoutés par /feed add) : chaque flux ajoute des appels LLM
@@ -87,7 +91,7 @@ class Settings(BaseSettings):
     # /analyse : recherche et explication approfondie d'un identifiant ou d'un lien, par le modèle le plus capable
     analyse_enabled: bool = True
     analyse_model: str = 'mistral-large-4'  # via la passerelle : préfixe cyber/
-    analyse_reasoning_effort: str = 'high'  # le plus haut accepté par mistral-large-4 (low, medium, high) ; vide = défaut du modèle
+    analyse_reasoning_effort: str = ''  # pour cet usage seulement ; vide = celui du modèle (REASONING_EFFORTS)
     analyse_timeout_s: float = 600.0  # l'interaction Discord expire à 15 min
     analyse_cooldown_s: float = 300.0  # par utilisateur : une analyse coûte des dizaines de milliers de tokens
     analyse_read_pages: int = 5
@@ -112,7 +116,7 @@ class Settings(BaseSettings):
     qa_timeout_s: float = 120.0
     # effort de raisonnement du modèle du Q&A ; valeurs propres au modèle (deepseek-v4-1-flash : none, low, high, xhigh, max).
     # Sans raisonnement, ce modèle affirme des faits faux sur les produits (« Talos a un serveur SSH ») ; vide = défaut du modèle
-    qa_reasoning_effort: str = ''
+    qa_reasoning_effort: str = ''  # pour cet usage seulement ; vide = celui du modèle (REASONING_EFFORTS)
     # Recherche web du Q&A, proposée par le modèle et lancée par l'auteur de la question : URL d'un SearXNG interne
     search_url: str = ''  # SEARCH_URL, ex. http://searxng.searxng.svc:8080 ; vide = jamais proposée
     search_max_results: int = 5  # par requête ; une proposition porte jusqu'à trois requêtes
@@ -188,6 +192,13 @@ class Settings(BaseSettings):
     def _split_ids(cls, v: object) -> object:
         if isinstance(v, str):
             return [i.strip() for i in v.split(',') if i.strip()]
+        return v
+
+    @field_validator('reasoning_efforts', mode='before')
+    @classmethod
+    def _split_efforts(cls, v: object) -> object:
+        if isinstance(v, str):
+            return {m.strip(): e.strip() for m, _, e in (pair.partition('=') for pair in v.split(',')) if m.strip() and e.strip()}
         return v
 
     @property

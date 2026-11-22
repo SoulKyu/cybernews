@@ -188,8 +188,8 @@ des échanges **de ce thread uniquement**. Forme des réponses : le verdict d'ab
 traitée comme hypothèse de travail. « Mon produit X est-il exposé ? » : le bot raisonne sur les conditions d'exploitation du rapport (composant présent,
 version, configuration, accessibilité) au lieu de s'arrêter à « X n'est pas dans le rapport » ; une condition absente
 par conception donne « non exploitable tant que cela tient », avec la vérification à faire, et n'est présentée comme
-établie que si le rapport ou un résultat de recherche cité l'appuie. Sans raisonnement (`QA_REASONING_EFFORT` vide), les
-modèles rapides inventent des faits sur les produits : à régler sur `high`.
+établie que si le rapport ou un résultat de recherche cité l'appuie. Sans raisonnement, les modèles rapides inventent
+des faits sur les produits : voir « Raisonnement des modèles » plus bas.
 Le bot ne répond qu'aux messages qui s'adressent à lui : `@bot` dans le message, réponse à l'un de ses messages avec
 notification, ou mention de son rôle. Le reste du fil peut se discuter entre membres sans qu'il intervienne. Ce que le rapport
 ne dit pas peut être complété par la connaissance générale du modèle, signalée « (de mémoire) ».
@@ -238,7 +238,7 @@ Mise en place :
 | `QA_HISTORY_RETENTION_DAYS` | `30` | au-delà, session **et** ancre de l'alerte sont purgées : le thread n'est plus éligible (0 = jamais) |
 | `QA_MAX_CONCURRENT` | `3` | appels LLM simultanés tous threads confondus (débit, pas volume) |
 | `QA_TIMEOUT_S` | `120` | délai max d'une réponse |
-| `QA_REASONING_EFFORT` | vide | effort de raisonnement du modèle (valeurs propres au modèle ; `high` pour deepseek-v4-1-flash) |
+| `QA_REASONING_EFFORT` | vide | effort pour le Q&A seulement ; vide = celui du modèle (`REASONING_EFFORTS`) |
 
 Sans quota, rien ne plafonne la facture : alerter sur `cybernews_qa_tokens_total`
 (et `cybernews_qa_questions_total{status}`) ; ces tokens ne sont pas comptés dans `cybernews_llm_tokens_total`
@@ -278,10 +278,27 @@ Pré-filtrage et priorité orientés platform engineer (`ARCHITECTURE_ENABLED=tr
 - **Modifiable par le bot** : `/arch list|show|test|export` (lecture) et `/arch add|edit|remove|layer` (salon admin et « Gérer le serveur », comme `/whitelist`). La graine ne remplace jamais une modification ; retirer un composant de la graine le désactive. `/arch export` renvoie la carte en YAML à versionner dans Git (elle vit sur le volume, sans sauvegarde Longhorn à ce jour).
 - Retour arrière : `ARCHITECTURE_ENABLED=false`.
 
+## Raisonnement des modèles
+
+`REASONING_EFFORTS="modèle=effort,modèle=effort"` règle l'effort de raisonnement **par modèle**, pour tous ses usages
+(analyste, relecteurs, Q&A, `/why`, `/analyse`). Le nom est celui des réglages de modèle, préfixe de passerelle compris.
+Les échelles ne sont pas comparables, d'où un réglage par modèle et non un niveau commun (mesuré en novembre 2026,
+tokens de raisonnement médians sur une même question) :
+
+| Modèle | Valeurs acceptées | Sans réglage | Le plus haut |
+|---|---|---|---|
+| `mistral-large-4` | `low`, `medium`, `high` | ≈ `high` (1 200) | `high` (1 100) |
+| `zai-glm-5-3` | `low`, `high`, `max` | ≈ `max` (2 500) | `max` (3 600) ; `high` : 230 |
+| `deepseek-v4-1-flash-1017` | `none`, `low`, `high`, `xhigh`, `max` | **aucun raisonnement** | `max` (2 600) ; `high` : 800 |
+
+Une valeur refusée par le modèle fait échouer ses appels (HTTP 400). Un modèle absent de la liste garde le défaut du
+fournisseur. Coût du plus haut niveau : une relecture de rapport passe d'environ 17 000 à 38 000 tokens de sortie et de
+1 à 3 minutes ; une réponse du Q&A prend 5 à 7 s.
+
 ## `/analyse`
 
-`/analyse <sujet>` : une analyse approfondie en quelques minutes (`ANALYSE_MODEL`, défaut `mistral-large-4`, avec
-`ANALYSE_REASONING_EFFORT=high`, le plus haut que ce modèle accepte). Le sujet est un identifiant (`CVE-2026-1234`,
+`/analyse <sujet>` : une analyse approfondie en quelques minutes (`ANALYSE_MODEL`, défaut `mistral-large-4`, à l'effort
+de raisonnement de ce modèle ; `ANALYSE_REASONING_EFFORT` le règle pour cet usage seulement). Le sujet est un identifiant (`CVE-2026-1234`,
 `GHSA-…`, `CERTFR-2026-AVI-…`, un surnom comme `Java4Shell`) ou **un seul lien `https`**.
 
 - **Identifiant** : trois recherches sur le SearXNG interne (l'identifiant, son avis, son analyse), pages des éditeurs

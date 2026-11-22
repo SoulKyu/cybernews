@@ -292,3 +292,10 @@ def test_architecture_rendered_if_helm_available():
 def test_why_values_default():
     values = yaml.safe_load((CHART / 'values.yaml').read_text())
     assert values['why']['enabled'] is True and values['why']['model']
+
+
+def test_reasoning_efforts_are_rendered_only_when_set():
+    env = lambda *a: {e['name']: e.get('value') for e in next(  # noqa: E731
+        d for d in _render(*a) if d['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
+    assert 'REASONING_EFFORTS' not in env()
+    assert env('--set', 'reasoningEfforts=mistral-large-4=high\\,zai-glm-5-3=max')['REASONING_EFFORTS'] == 'mistral-large-4=high,zai-glm-5-3=max'

@@ -157,6 +157,10 @@ spec:
               value: {{ .Values.analystModel | quote }}
             - name: REVIEWER_MODELS
               value: {{ .Values.reviewerModels | quote }}
+            {{- if .Values.reasoningEfforts }}
+            - name: REASONING_EFFORTS
+              value: {{ .Values.reasoningEfforts | quote }}
+            {{- end }}
             - name: FALLBACK_MODEL
               value: {{ .Values.fallbackModel | quote }}
             - name: MAX_ITEMS_PER_FEED

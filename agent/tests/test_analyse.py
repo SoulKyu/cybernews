@@ -201,3 +201,15 @@ async def test_an_unusable_plan_falls_back_to_the_subject_itself(store, settings
 async def test_an_identifier_needs_no_planning_call(store, settings):
     planned = []
     assert (await analyse.plan_queries('CVE-2026-114938', settings, planner(planned)))[0] == 'CVE-2026-114938' and planned == []
+
+
+@pytest.mark.parametrize('line', ['Log4Shell CVE-2021-44228 | Apache Log4j security advisory', 'java4shell | GHSA-jfh8-c2jp-5v3q advisory'])
+async def test_a_plan_that_brings_an_identifier_the_defender_did_not_type_is_dropped(store, settings, line):
+    """Un surnom récent ressemble à une faille connue du modèle : « java4shell » devenait Log4Shell, et la recherche puis
+    l'analyse portaient sur la mauvaise faille. L'identifiant vient du sujet ou des résultats, jamais du modèle."""
+    assert await analyse.plan_queries('java4shell', settings, planner([], line)) == ['java4shell', 'java4shell security advisory', 'java4shell analysis']
+
+
+async def test_a_plan_may_repeat_the_identifier_of_the_subject(store, settings):
+    queries = await analyse.plan_queries('la CVE-2026-114938 sur nginx', settings, planner([], 'CVE-2026-114938 | nginx CVE-2026-114938 advisory'))
+    assert queries == ['CVE-2026-114938', 'nginx CVE-2026-114938 advisory']
