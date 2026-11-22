@@ -2,6 +2,7 @@ import asyncio
 import calendar
 import hashlib
 import ipaddress
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from urllib.parse import urlparse
 import feedparser
 import httpx
 
-from .config import FeedConfig
+from .config import FeedConfig, Settings, load_feeds
 from .store import Store
 
 
@@ -75,14 +76,21 @@ def pinned(url: httpx.URL, address: str) -> dict:
 
 @asynccontextmanager
 async def stream_public(
-    client: httpx.AsyncClient, url: str, *, headers: dict | None = None, params: dict | None = None, **kwargs
+    client: httpx.AsyncClient, url: str, *, headers: dict | None = None, params: dict | None = None, trusted: bool = True, **kwargs
 ) -> AsyncIterator[httpx.Response]:
     """client.stream('GET') qui suit les redirections vers des cibles publiques seulement, connexion épinglée.
 
     L'URL de départ est de la config opérateur ; chaque redirection (contrôlée par le serveur distant) doit être
     https si l'origine l'était, résoudre en adresses publiques, et la connexion se fait sur l'adresse validée.
+    `trusted=False` (flux ajouté depuis Discord) : l'URL de départ subit les mêmes règles, https obligatoire.
     """
     target, addresses, headers = httpx.URL(url), [], dict(headers or {})
+    if not trusted:
+        if target.scheme != 'https':
+            raise httpx.HTTPError('refused: https required')
+        addresses = await public_addresses(target.host)
+        if not addresses:
+            raise httpx.HTTPError(f'refused: {target.host} is not a public address')
     for _ in range(MAX_REDIRECTS + 1):
         resp = await _send(client, target, addresses, headers, params, kwargs)
         try:
@@ -132,6 +140,7 @@ async def fetch_feed(
     timeout_s: float,
     max_bytes: int,
     state: dict | None = None,
+    trusted: bool = True,
 ) -> bytes | None:
     """GET a feed with conditional headers (FR-D: ETag/Last-Modified → 304 = pas de nouveau contenu).
 
@@ -144,7 +153,7 @@ async def fetch_feed(
             headers['If-None-Match'] = state['etag']
         if state.get('last_modified'):
             headers['If-Modified-Since'] = state['last_modified']
-    async with stream_public(client, url, timeout=timeout_s, headers=headers) as resp:
+    async with stream_public(client, url, timeout=timeout_s, headers=headers, trusted=trusted) as resp:
         if resp.status_code == 304:
             return None
         resp.raise_for_status()
@@ -204,7 +213,7 @@ async def new_items(
 
     Sinon (items frais triés par date desc, etag, last_modified).
     """
-    result = await fetch_feed(feed.url, client=client, timeout_s=timeout_s, max_bytes=max_bytes, state=state)
+    result = await fetch_feed(feed.url, client=client, timeout_s=timeout_s, max_bytes=max_bytes, state=state, trusted=not feed.managed)
     if result is None:
         return None
     content, etag, last_modified = result
@@ -212,3 +221,43 @@ async def new_items(
     fresh = [it for it in items if (it.guid or it.link) and not store.is_seen(feed.name, item_hash(it))]
     fresh.sort(key=lambda it: it.published_ts, reverse=True)  # newest first, unparsed last
     return fresh[:limit], etag, last_modified
+
+
+def all_feeds(settings: Settings, store: Store) -> list[FeedConfig]:
+    """Les flux de la configuration (feeds.yaml), puis ceux ajoutés depuis Discord ; à nom égal la configuration l'emporte."""
+    configured = load_feeds(settings.feeds_config) if settings.feeds_config.exists() else []
+    names = {f.name for f in configured}
+    return configured + [FeedConfig(name=r['name'], url=r['url'], category=r['category'], weight=r['weight'], managed=True)
+                         for r in store.feeds_added() if r['name'] not in names]
+
+
+_ALTERNATE = re.compile(rb'<link\b[^>]*type=["\']application/(?:rss|atom)\+xml["\'][^>]*>', re.IGNORECASE)
+_HREF = re.compile(rb'href=["\']([^"\'<> ]{1,300})["\']', re.IGNORECASE)
+
+
+async def validate_feed(url: str, settings: Settings, client: httpx.AsyncClient) -> tuple[str, list[FeedItem]]:
+    """(titre, articles) d'un flux proposé depuis Discord, ou ValueError avec la raison à afficher. Relevé comme il le
+    sera ensuite : https, adresse publique épinglée, redirections vers des adresses publiques seulement, taille bornée."""
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL:
+        target = None
+    if target is None or target.scheme != 'https' or not target.host:
+        raise ValueError('il faut une adresse `https://…`.')
+    try:
+        content, _etag, _modified = await fetch_feed(url, client=client, timeout_s=settings.fetch_timeout_s,
+                                                     max_bytes=settings.fetch_max_bytes, trusted=False)
+    except httpx.HTTPStatusError as e:
+        raise ValueError(f'le site répond {e.response.status_code}.') from e
+    except httpx.HTTPError as e:
+        refused = 'not a public address' in str(e)
+        raise ValueError("ce nom est introuvable, ou ce n'est pas une adresse publique." if refused else f'le site est injoignable ({type(e).__name__}).') from e
+    items = [it for it in parse_feed(content) if it.guid or it.link]
+    if not items:
+        parsed = feedparser.parse(content)
+        if parsed.feed.get('title') and not parsed.bozo:
+            raise ValueError('ce flux ne contient aucun article pour le moment.')
+        found = _HREF.search(m.group(0)) if (m := _ALTERNATE.search(content)) else None
+        hint = f' Cette page annonce un flux : `{target.join(found.group(1).decode(errors="replace"))}`' if found else ''
+        raise ValueError('ce lien ne renvoie pas un flux RSS ou Atom.' + hint)
+    return str(feedparser.parse(content).feed.get('title') or target.host).strip()[:80], items

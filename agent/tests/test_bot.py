@@ -246,7 +246,7 @@ async def test_commands_registered(store, settings):
     assert set(payload) == {'stats', 'cve', 'feed', 'whitelist', 'arch', 'why', 'analyse'}
     assert payload['stats']['default_member_permissions'] is None
     subs = {o['name'] for o in payload['feed']['options']}
-    assert subs == {'list', 'pause', 'resume'}
+    assert subs == {'list', 'pause', 'resume', 'add', 'remove'}
 
 
 async def test_on_ready_syncs_guild_scoped_only(store, settings, monkeypatch):
@@ -868,3 +868,93 @@ async def test_without_a_thread_the_whole_analysis_stays_in_the_channel(store, s
         assert len(interaction.followup.sent) >= 2 and '1. Patcher.' in sent and interaction.client.posted == []
         store._db.execute('DELETE FROM discord_messages')
         store._db.execute('DELETE FROM bot_commands')
+
+
+# --- /feed add, /feed remove ---
+
+
+@pytest.fixture
+def valid_feed(monkeypatch):
+    """Le flux distant, simulé : deux articles déjà publiés."""
+    from cybernews_agent import feeds as F
+
+    asked = []
+
+    async def validate_feed(url, _settings, _client):
+        asked.append(url)
+        if 'broken' in url:
+            raise ValueError('ce lien ne renvoie pas un flux RSS ou Atom.')
+        return 'Blog Sécu', [F.FeedItem(title='Ancien 1', link='https://blog.example/1', guid='g1', published='', summary=''),
+                             F.FeedItem(title='Ancien 2', link='https://blog.example/2', guid='g2', published='', summary='')]
+
+    monkeypatch.setattr(F, 'validate_feed', validate_feed)
+    return asked
+
+
+def _add(**options):
+    return ctx(command='feed add', options={'name': 'blog-secu', 'url': 'https://blog.example/rss', **options},
+               interaction_id=f'fa-{len(options)}-{options.get("name", "")}-{options.get("url", "")[-6:]}')
+
+
+async def test_feed_add_validates_stores_and_marks_the_existing_articles_as_seen(store, settings, valid_feed):
+    import hashlib
+
+    from cybernews_agent.feeds import all_feeds
+
+    B.reset_rate_limit()
+    reply = await handle(_add(category='alertes', weight='1.5'), store, settings)
+    assert reply.status == 'ok' and 'Blog Sécu' in reply.content and '2 article' in reply.content
+    added = next(f for f in all_feeds(settings, store) if f.name == 'blog-secu')
+    assert (added.url, added.category, added.weight, added.managed) == ('https://blog.example/rss', 'alertes', 1.5, True)
+    # pas d'avalanche au premier relevé : ce qui est déjà publié ne sera ni alerté ni mis au digest
+    assert all(store.is_seen('blog-secu', hashlib.sha256(guid).hexdigest()) for guid in (b'g1', b'g2'))
+    listed = await handle(ctx(command='feed list', interaction_id='fl-1', user_id='u-2'), store, settings)
+    assert '`blog-secu`' in listed.content and 'ajouté ici' in listed.content
+
+
+@pytest.mark.parametrize('options, expected', [
+    ({'name': 'Mon Flux !'}, 'nom'),                                   # nom : minuscules, chiffres, tirets
+    ({'name': 'cert-fr'}, 'existe déjà'),                              # nom d'un flux de la configuration
+    ({'url': 'https://broken.example/x'}, 'RSS ou Atom'),              # la raison de la validation est rendue telle quelle
+    ({'category': 'pub'}, 'catégorie'),
+    ({'weight': '9'}, 'poids'),
+])
+async def test_feed_add_refuses_what_it_cannot_vouch_for(store, settings, valid_feed, options, expected):
+    B.reset_rate_limit()
+    reply = await handle(_add(**options), store, settings)
+    assert reply.status == 'bad_request' and expected in reply.content
+    assert store.feeds_added() == []
+
+
+async def test_feed_add_refuses_a_duplicate_url_and_a_full_list(store, settings, valid_feed):
+    B.reset_rate_limit()
+    assert (await handle(_add(), store, settings)).status == 'ok'
+    B.reset_rate_limit()
+    twice = await handle(_add(name='autre-nom'), store, settings)
+    assert twice.status == 'bad_request' and 'blog-secu' in twice.content
+    settings.feeds_max = len(B._feed_names(settings, store))
+    B.reset_rate_limit()
+    full = await handle(_add(name='de-trop', url='https://autre.example/rss'), store, settings)
+    assert full.status == 'bad_request' and 'maximum' in full.content
+
+
+async def test_feed_add_and_remove_need_the_admin_channel_and_manage_guild(store, settings, valid_feed):
+    for command, options in (('feed add', {'name': 'blog-secu', 'url': 'https://blog.example/rss'}), ('feed remove', {'name': 'blog-secu'})):
+        B.reset_rate_limit()
+        assert (await handle(ctx(command=command, options=options, channel_id='555', interaction_id=f'{command}-c'), store, settings)).status == 'denied'
+        B.reset_rate_limit()
+        assert (await handle(ctx(command=command, options=options, is_manager=False, interaction_id=f'{command}-m'), store, settings)).status == 'denied'
+    assert valid_feed == [] and store.feeds_added() == []                # refusé avant tout appel réseau
+
+
+async def test_feed_remove_only_removes_what_was_added_from_discord(store, settings, valid_feed):
+    B.reset_rate_limit()
+    await handle(_add(), store, settings)
+    B.reset_rate_limit()
+    seed = await handle(ctx(command='feed remove', options={'name': 'cert-fr'}, interaction_id='fr-1'), store, settings)
+    assert seed.status == 'bad_request' and 'configuration' in seed.content
+    B.reset_rate_limit()
+    gone = await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-2'), store, settings)
+    assert gone.status == 'ok' and store.feeds_added() == [] and store.feed_state('blog-secu') is None
+    B.reset_rate_limit()
+    assert (await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-3'), store, settings)).status == 'bad_request'

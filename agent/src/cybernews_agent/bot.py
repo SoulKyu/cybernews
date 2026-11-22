@@ -19,8 +19,11 @@ import discord
 from discord import app_commands
 
 from .architecture import EXPOSURES, Architecture
-from .config import Settings, load_feeds
+from .config import Settings
+import httpx
+
 from . import analyse as analyse_mod
+from . import feeds as feeds_mod
 from . import qa as qa_mod
 from .discord import CONTENT_MAX, _truncate
 from .models import mistral_responses
@@ -32,7 +35,7 @@ from .watchlist import MIN_LEN, compile_rules, match_text, normalize
 log = logging.getLogger('cybernews.bot')
 
 # exigent canal admin + MANAGE_GUILD (vérifiés ici : Discord ne sait pas restreindre une sous-commande)
-MUTATING = frozenset({'feed pause', 'feed resume', 'whitelist add', 'whitelist remove',
+MUTATING = frozenset({'feed pause', 'feed resume', 'feed add', 'feed remove', 'whitelist add', 'whitelist remove',
                       'arch add', 'arch edit', 'arch remove', 'arch layer'})
 MAX_PATTERN_LEN = 100
 MAX_ALIASES = 10
@@ -192,6 +195,10 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             )
         case 'whitelist remove':
             return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
+    if ctx.command == 'feed add':
+        return await _feed_add(store, settings, ctx.options, ctx.user_id)
+    if ctx.command == 'feed remove':
+        return _feed_remove(store, settings, ctx.options.get('name', ''))
     if ctx.command == 'why':
         return await _why(store, settings, ctx.options.get('question', ''), ctx.user_id)
     if ctx.command == 'analyse':
@@ -288,29 +295,81 @@ def _cve(store: Store, raw: str) -> CmdReply:
     return CmdReply('\n'.join(lines))
 
 
-def _feed_names(settings: Settings) -> list[str]:
+def _feed_names(settings: Settings, store: Store) -> list[str]:
     try:
-        return [f.name for f in load_feeds(settings.feeds_config)]
+        return [f.name for f in feeds_mod.all_feeds(settings, store)]
     except Exception:
         log.exception('feeds.yaml illisible')
         return []
 
 
 def _feed_list(store: Store, settings: Settings) -> CmdReply:
-    feeds = load_feeds(settings.feeds_config) if settings.feeds_config.exists() else []
+    feeds = feeds_mod.all_feeds(settings, store)
     if not feeds:
-        return CmdReply('Aucun flux configuré (feeds.yaml).', status='bad_request')
-    lines = ['**Flux**']
+        return CmdReply('Aucun flux configuré : ajoute-en un avec `/feed add`.', status='bad_request')
+    lines = [f'**Flux** ({len(feeds)} sur {settings.feeds_max} au maximum)']
     for f in feeds:
         st = store.feed_state(f.name)
         state = _health(st) if st else 'jamais vu'
-        lines.append(f'· `{md_escape(f.name)}` ({md_escape(f.category)}) — {state}')
+        lines.append(f'· `{md_escape(f.name)}` ({md_escape(f.category)}, {md_escape(feeds_mod.url_host(f.url))}) — {state}'
+                     + ' · ajouté ici' * f.managed)
     return CmdReply('\n'.join(lines))
+
+
+FEED_NAME = re.compile(r'[a-z0-9][a-z0-9-]{1,31}')
+FEED_CATEGORIES = ('news', 'alertes')
+
+
+async def _feed_add(store: Store, settings: Settings, o: dict[str, str], user_id: str) -> CmdReply:
+    """Ajoute un flux après l'avoir relevé une fois. Ses articles déjà publiés sont marqués vus : seuls les suivants
+    seront analysés (un flux neuf traité en entier a déjà produit 17 alertes et 100 sujets de digest d'un coup)."""
+    name, url, category = o.get('name', '').strip(), o.get('url', '').strip().strip('<>'), o.get('category') or 'news'
+    try:
+        weight = float(o.get('weight') or 1.0)
+    except ValueError:
+        weight = -1.0
+    existing = feeds_mod.all_feeds(settings, store)
+    if not FEED_NAME.fullmatch(name):
+        return CmdReply('Le nom du flux : 2 à 32 caractères, minuscules, chiffres et tirets (ex. `blog-secu`).', status='bad_request')
+    if name in {f.name for f in existing}:
+        return CmdReply(f'Un flux `{name}` existe déjà.', status='bad_request')
+    if category not in FEED_CATEGORIES:
+        return CmdReply(f'La catégorie est `{"` ou `".join(FEED_CATEGORIES)}`.', status='bad_request')
+    if not 0.1 <= weight <= 3.0:
+        return CmdReply('Le poids va de 0.1 à 3 (1 par défaut ; plus haut = ses articles passent devant).', status='bad_request')
+    if same := next((f.name for f in existing if f.url.rstrip('/') == url.rstrip('/')), None):
+        return CmdReply(f'Cette adresse est déjà celle du flux `{md_escape(same)}`.', status='bad_request')
+    if len(existing) >= settings.feeds_max:
+        return CmdReply(f'Le maximum de {settings.feeds_max} flux est atteint : retire-en un avec `/feed remove`.', status='bad_request')
+    try:
+        async with httpx.AsyncClient() as client:
+            title, items = await feeds_mod.validate_feed(url, settings, client)
+    except ValueError as e:
+        return CmdReply(f'Flux refusé : {e}', status='bad_request')
+    store.feed_add(name, url, category, weight, user_id)
+    store.mark_seen(name, [feeds_mod.item_hash(it) for it in items])
+    newest = max((it.published_ts for it in items), default=0.0)
+    last = f' Dernier article : {datetime.fromtimestamp(newest).astimezone():%Y-%m-%d}.' if newest else ''
+    stale = ' ⚠️ Rien depuis plus de 90 jours : ce flux est peut-être abandonné.' if newest and time.time() - newest > 90 * 86400 else ''
+    return CmdReply(
+        f'✅ Flux `{name}` ajouté : « {md_escape(title)} » ({md_escape(feeds_mod.url_host(url))}), catégorie {category}, poids {weight:g}.\n'
+        f'{len(items)} article(s) déjà publié(s) marqué(s) comme vus : seuls les prochains seront analysés.{last}{stale}\n'
+        f'Premier relevé au prochain cycle (toutes les {settings.poll_interval_s // 60} min). `/feed remove {name}` pour le retirer.')
+
+
+def _feed_remove(store: Store, settings: Settings, name: str) -> CmdReply:
+    name = name.strip()
+    if store.feed_remove(name):
+        return CmdReply(f'🗑 Flux `{md_escape(name)}` retiré. Ce qui est déjà en file pour le digest sera encore publié.')
+    if name in _feed_names(settings, store):
+        return CmdReply(f'`{md_escape(name)}` vient de la configuration du déploiement, pas de `/feed add` : je ne peux pas le retirer. '
+                        f'`/feed pause {md_escape(name)} 30d` le suspend.', status='bad_request')
+    return CmdReply(f'Flux inconnu : `{md_escape(name)}`.', status='bad_request')
 
 
 def _feed_pause(store: Store, settings: Settings, name: str, duration: str) -> CmdReply:
     name = name.strip()
-    if name not in _feed_names(settings):
+    if name not in _feed_names(settings, store):
         return CmdReply(f'Flux inconnu : `{md_escape(name)}`.', status='bad_request')
     m = _DURATION_RE.match(duration.strip())
     if not m:
@@ -323,7 +382,7 @@ def _feed_pause(store: Store, settings: Settings, name: str, duration: str) -> C
 
 def _feed_resume(store: Store, settings: Settings, name: str) -> CmdReply:
     name = name.strip()
-    if name not in _feed_names(settings):
+    if name not in _feed_names(settings, store):
         return CmdReply(f'Flux inconnu : `{md_escape(name)}`.', status='bad_request')
     store.feed_resume(name)
     return CmdReply(f'▶️ `{md_escape(name)}` repris (le backoff automatique reste indépendant).')
@@ -838,7 +897,7 @@ def _register(tree: app_commands.CommandTree) -> None:
 
     # Groupes ouverts à tous : Discord ne sait pas restreindre une sous-commande, donc pause/resume et
     # add/remove sont gardés côté handler (salon admin + MANAGE_GUILD, ce dernier fourni par Discord).
-    group = app_commands.Group(name='feed', description='État, pause et reprise des flux')
+    group = app_commands.Group(name='feed', description='Flux suivis : état, ajout, retrait, pause')
 
     @group.command(name='list', description='Liste les flux et leur état')
     async def feed_list(interaction: discord.Interaction) -> None:
@@ -853,6 +912,20 @@ def _register(tree: app_commands.CommandTree) -> None:
     @app_commands.describe(name='Nom du flux')
     async def feed_resume(interaction: discord.Interaction, name: str) -> None:
         await _serve(interaction, 'feed resume', {'name': name})
+
+    @group.command(name='add', description='Ajoute un flux RSS ou Atom après l\'avoir vérifié (salon admin, Gérer le serveur)')
+    @app_commands.describe(name='Nom court : minuscules, chiffres, tirets (ex. blog-secu)', url='Adresse https du flux RSS ou Atom',
+                           category='alertes : avis de sécurité · news : actualité (défaut)',
+                           weight='Poids dans le tri, 0.1 à 3 (défaut 1 ; plus haut = ses articles passent devant)')
+    @app_commands.choices(category=[app_commands.Choice(name=c, value=c) for c in FEED_CATEGORIES])
+    async def feed_add(interaction: discord.Interaction, name: app_commands.Range[str, 2, 32], url: app_commands.Range[str, 12, 300],
+                       category: str = 'news', weight: app_commands.Range[float, 0.1, 3.0] = 1.0) -> None:
+        await _serve(interaction, 'feed add', {'name': name, 'url': url, 'category': category, 'weight': weight})
+
+    @group.command(name='remove', description='Retire un flux ajouté par /feed add (salon admin, Gérer le serveur)')
+    @app_commands.describe(name='Nom du flux')
+    async def feed_remove(interaction: discord.Interaction, name: str) -> None:
+        await _serve(interaction, 'feed remove', {'name': name})
 
     tree.add_command(group)
 
