@@ -4,7 +4,8 @@ import logging
 import httpx
 import typer
 
-from .config import load_feeds, load_settings
+from .config import load_settings
+from .feeds import all_feeds
 from .discord import notify_canary
 from .pipeline import run_once
 from .store import Store
@@ -28,7 +29,9 @@ def run(feed: str | None = typer.Option(None, help='Only this feed (default: all
     """One-shot pass over the feeds; writes reports and notifies Discord."""
     _configure_logging()
     settings = load_settings()
-    feeds = load_feeds(settings.feeds_config)
+    store = Store(settings.db_path)
+    feeds = all_feeds(settings, store)  # ceux de feeds.yaml et ceux ajoutés depuis Discord
+    store.close()
     if feed:
         names = {f.name for f in feeds}
         if feed not in names:

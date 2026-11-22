@@ -176,6 +176,17 @@ CREATE TABLE IF NOT EXISTS arch_components (
 """
 
 # v8 : journal des décisions de tri (pourquoi un élément a été alerté, mis en file ou ignoré) — lu par /why
+_SCHEMA_FEEDS = """
+CREATE TABLE IF NOT EXISTS feeds (          -- flux ajoutés depuis Discord (/feed add) ; ceux de feeds.yaml n'y sont pas
+    name TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    category TEXT NOT NULL,
+    weight REAL NOT NULL,
+    added_by TEXT NOT NULL,
+    added_at TEXT NOT NULL
+);
+"""
+
 _SCHEMA_V8 = """
 CREATE TABLE IF NOT EXISTS item_decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -222,6 +233,7 @@ class Store:
         self._db.executescript(_SCHEMA_V6)
         self._db.executescript(_SCHEMA_V7)
         self._db.executescript(_SCHEMA_V8)
+        self._db.executescript(_SCHEMA_FEEDS)
         fs_cols = [r[1] for r in self._db.execute('PRAGMA table_info(feed_state)').fetchall()]
         if 'paused_until' not in fs_cols:
             self._db.execute('ALTER TABLE feed_state ADD COLUMN paused_until TEXT')
@@ -440,6 +452,24 @@ class Store:
         cur = self._db.execute('DELETE FROM bot_commands WHERE created_at < ?', (cutoff,))
         self._db.commit()
         return cur.rowcount
+
+    def feeds_added(self) -> list[dict]:
+        return [{'name': r[0], 'url': r[1], 'category': r[2], 'weight': r[3], 'added_by': r[4], 'added_at': r[5]}
+                for r in self._db.execute('SELECT name, url, category, weight, added_by, added_at FROM feeds ORDER BY added_at, name')]
+
+    def feed_add(self, name: str, url: str, category: str, weight: float, added_by: str) -> None:
+        self._db.execute('INSERT INTO feeds (name, url, category, weight, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)',
+                         (name, url, category, weight, added_by, datetime.now().astimezone().isoformat()))
+        self._db.commit()
+
+    def feed_remove(self, name: str) -> bool:
+        """Retire un flux ajouté depuis Discord, avec son état et ses articles vus. Faux s'il n'y était pas."""
+        removed = self._db.execute('DELETE FROM feeds WHERE name = ?', (name,)).rowcount > 0
+        if removed:
+            self._db.execute('DELETE FROM feed_state WHERE feed = ?', (name,))
+            self._db.execute('DELETE FROM seen_items WHERE feed = ?', (name,))
+        self._db.commit()
+        return removed
 
     def feed_pause(self, feed: str, until_iso: str) -> None:
         self.feed_state_update(feed, paused_until=until_iso)

@@ -128,13 +128,29 @@ Discord ne sait pas restreindre une sous-commande, les écritures sont donc vér
 |---|---|---|
 | `/stats` | runs 24 h, tokens, santé des flux, whitelist, taille de la base | tous |
 | `/cve <id> [public]` | KEV + EPSS + rapports passés, avec l'âge des données | tous |
-| `/feed list` | flux de `feeds.yaml` + état (ok / backoff / pause) | tous |
+| `/feed list` | flux de `feeds.yaml` et flux ajoutés par `/feed add` + état (ok / backoff / pause) | tous |
+| `/feed add <name> <url> [category] [weight]` | ajoute un flux RSS/Atom après l'avoir relevé une fois | MANAGE_GUILD + salon admin |
+| `/feed remove <name>` | retire un flux ajouté par `/feed add` (pas ceux de `feeds.yaml`) | MANAGE_GUILD + salon admin |
 | `/feed pause <name> <duration>` | pause humaine (`paused_until`, distincte du backoff auto) | MANAGE_GUILD + salon admin |
 | `/feed resume <name>` | lève la pause | MANAGE_GUILD + salon admin |
 | `/whitelist list [public]` | whitelist techno (« non activée » si la table n'existe pas) | tous |
 | `/whitelist add <pattern> [kind] [aliases]` | ajoute une techno (mêmes règles que la CLI, cap `WHITELIST_MAX_ENTRIES`) | MANAGE_GUILD + salon admin |
 | `/whitelist remove <pattern>` | retire une techno | MANAGE_GUILD + salon admin |
 | `/analyse <sujet> [public]` | recherche et explication approfondie d'une CVE, d'un avis, d'un surnom ou d'un lien ; publique par défaut, questions en fil | tous |
+
+**`/feed add`** — les flux ajoutés vivent dans la base (`feeds`), pas dans `feeds.yaml` : ils survivent aux redéploiements
+et sont propres à l'instance. Avant l'ajout, le flux est relevé une fois :
+
+- `https` seulement, nom résolu en adresses publiques, connexion épinglée sur l'adresse validée, redirections vers des
+  adresses publiques seulement — les mêmes règles à chaque relevé ensuite (`FeedConfig.managed`) ;
+- la réponse doit être un flux RSS ou Atom avec au moins un article ; pour une page web, le flux qu'elle annonce
+  (`<link rel="alternate">`) est suggéré ;
+- les articles déjà publiés sont marqués vus : seuls les suivants sont analysés (pas d'avalanche au premier relevé) ;
+- nom `[a-z0-9-]{2,32}` unique, adresse unique, `FEEDS_MAX` flux au total (20 par défaut — chaque flux coûte des appels LLM).
+
+Le contenu d'un flux ajouté est traité comme celui des autres : texte non fiable, liens d'articles lus sur leur hôte
+public seulement.
+
 
 ### Mise en place
 

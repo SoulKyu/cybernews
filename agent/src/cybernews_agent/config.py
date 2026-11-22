@@ -15,6 +15,7 @@ class FeedConfig(BaseModel):
     category: str = 'news'
     weight: float = 1.0  # poids du flux dans le scoring de triage (FR-B)
     poll_interval_s: int | None = None  # cadence spécifique, sinon Settings.poll_interval_s
+    managed: bool = False  # ajouté depuis Discord (/feed add) : URL non fiable, relevée sur une adresse publique seulement
 
 
 class Settings(BaseSettings):
@@ -31,6 +32,7 @@ class Settings(BaseSettings):
     fallback_model: str | None = None
     poll_interval_s: int = 600
     max_items_per_feed: int = 20
+    feeds_max: int = 20  # flux au total (configuration + ajoutés par /feed add) : chaque flux ajoute des appels LLM
     fetch_timeout_s: float = 30.0
     fetch_max_bytes: int = 2_000_000
     review_max_iterations: int = Field(default=3, ge=1)  # >=1: never publish unreviewed

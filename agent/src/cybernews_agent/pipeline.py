@@ -9,10 +9,10 @@ from pydantic_ai.models.fallback import FallbackModel
 from . import metrics as M
 from .architecture import Architecture, load_seed
 from .agent import AnalystDeps, allowed_hosts_for, analyze_feed
-from .config import FeedConfig, Settings, load_feeds
+from .config import FeedConfig, Settings
 from .discord import notify_error, notify_reports
 from .enrich import ensure_kev_fresh, enrich_report, epss_scores, extract_cves
-from .feeds import item_hash, new_items
+from .feeds import all_feeds, item_hash, new_items
 from .models import mistral_responses
 from .report import Change, FeedReport, FeedItemSummary, render_markdown
 from .review import review_and_fix
@@ -476,7 +476,7 @@ async def run_once(
         arch = load_architecture(settings, store)
         run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': load_watch_rules(settings, store, arch),
                    'alerting': set(), 'alert_subjects': alert_subjects, 'alert_journal': alert_journal, 'arch': arch}
-        for feed in feeds if feeds is not None else load_feeds(settings.feeds_config):
+        for feed in feeds if feeds is not None else all_feeds(settings, store):
             try:
                 result = await process_feed(feed, settings, store, client, models, kev_set=kev_set,
                                             epss_map=epss_map, run_ctx=run_ctx)
