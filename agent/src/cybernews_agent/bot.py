@@ -764,6 +764,12 @@ class Bot(discord.Client):
         _register(self.tree)
         self.tree.copy_global_to(guild=self.guild)  # sync(guild=) n'envoie que les commandes de la guilde
 
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        # sans cette ligne, une interaction ignorée (autre guilde) ou jamais livrée par Discord ne laisse aucune trace
+        data = interaction.data or {}
+        log.info('interaction %s reçue : %s %s (guilde %s)', interaction.id, interaction.type.name,
+                 data.get('name') or data.get('custom_id'), interaction.guild_id)
+
     async def on_ready(self) -> None:
         from . import metrics as M
 
