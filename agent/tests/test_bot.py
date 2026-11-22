@@ -885,7 +885,7 @@ def valid_feed(monkeypatch):
         if 'broken' in url:
             raise ValueError('ce lien ne renvoie pas un flux RSS ou Atom.')
         return 'Blog Sécu', [F.FeedItem(title='Ancien 1', link='https://blog.example/1', guid='g1', published='', summary=''),
-                             F.FeedItem(title='Ancien 2', link='https://blog.example/2', guid='g2', published='', summary='')]
+                             F.FeedItem(title='Ancien 2', link='https://blog.example/2', guid='g2', published='', summary='', published_ts=1.6e9)]
 
     monkeypatch.setattr(F, 'validate_feed', validate_feed)
     return asked
@@ -904,6 +904,7 @@ async def test_feed_add_validates_stores_and_marks_the_existing_articles_as_seen
     B.reset_rate_limit()
     reply = await handle(_add(category='alertes', weight='1.5'), store, settings)
     assert reply.status == 'ok' and 'Blog Sécu' in reply.content and '2 article' in reply.content
+    assert 'Dernier article : 2020-09-13' in reply.content and '90 jours' in reply.content   # flux abandonné : signalé, pas refusé
     added = next(f for f in all_feeds(settings, store) if f.name == 'blog-secu')
     assert (added.url, added.category, added.weight, added.managed) == ('https://blog.example/rss', 'alertes', 1.5, True)
     # pas d'avalanche au premier relevé : ce qui est déjà publié ne sera ni alerté ni mis au digest
