@@ -967,3 +967,13 @@ async def test_feed_remove_only_removes_what_was_added_from_discord(store, setti
     assert gone.status == 'ok' and store.feeds_added() == [] and store.feed_state('blog-secu') is None
     B.reset_rate_limit()
     assert (await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-3'), store, settings)).status == 'bad_request'
+
+
+async def test_every_interaction_received_is_logged(store, settings, caplog):
+    from types import SimpleNamespace
+
+    client = B.Bot(settings, store)
+    with caplog.at_level('INFO', logger='cybernews.bot'):
+        await client.on_interaction(SimpleNamespace(id=42, type=discord.InteractionType.application_command,
+                                                    data={'name': 'feed'}, guild_id=999))   # même d'une autre guilde
+    assert 'interaction 42 reçue : application_command feed (guilde 999)' in caplog.text
