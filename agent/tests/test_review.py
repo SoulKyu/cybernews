@@ -187,6 +187,18 @@ async def test_a_reviewer_that_does_not_answer_in_time_does_not_hold_the_alert()
                                               reviewer_models={'slow': FunctionModel(hangs), 'r1': TestModel(custom_output_args=verdict_args(True, 'r1'))},
                                               analyst_deps=make_deps(settings))
     assert [v.reviewer_model for v in reviews] == ['r1'] and reviews[0].approved
+    asked = []
+
+    async def hangs_once_asked(messages, info):
+        asked.append(1)
+        await asyncio.sleep(5)
+
+    rejecting = {**verdict_args(False, 'r1')}
+    settings = make_settings(reviewer_models='slow,r1', review_timeout_s=0.05, review_max_iterations=3)
+    await review_and_fix(draft(), settings, analyst_model=TestModel(custom_output_args=report_args()),
+                         reviewer_models={'slow': FunctionModel(hangs_once_asked), 'r1': TestModel(custom_output_args=rejecting)},
+                         analyst_deps=make_deps(settings))
+    assert len(asked) == 1                                               # attendu une fois par rapport, pas à chaque passe
     with pytest.raises(TimeoutError):                                    # aucun avis : on ne publie pas sans relecture
         await review_and_fix(draft(), make_settings(reviewer_models='slow', review_timeout_s=0.05), analyst_model=TestModel(custom_output_args=report_args()),
                              reviewer_models={'slow': FunctionModel(hangs)}, analyst_deps=make_deps(settings))

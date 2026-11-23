@@ -72,6 +72,7 @@ async def review_and_fix(
     current = draft
     verdicts: list[ReviewVerdict] = []
     tokens = 0
+    silent: set[str] = set()
     history = None
     for iteration in range(settings.review_max_iterations):
         rejected: list[ReviewVerdict] = []
@@ -80,12 +81,14 @@ async def review_and_fix(
             raise ValueError(f'reviewer model {missing[0]!r} has no model instance in reviewer_models')
         text = f'{context}\n\n<draft>\n{review_view(current)}\n</draft>'.strip()
         # en parallèle et bornés : un relecteur lent ou muet ne retient pas l'alerte, les autres avis suffisent
-        results = await asyncio.gather(*(_review(reviewer_models[name], text, settings.review_timeout_s) for name in settings.reviewer_models))
+        asked = [name for name in settings.reviewer_models if name not in silent]
+        results = await asyncio.gather(*(_review(reviewer_models[name], text, settings.review_timeout_s) for name in asked))
         if not any(results):
             raise TimeoutError(f'no reviewer answered within {settings.review_timeout_s:.0f}s')
-        for name, result in zip(settings.reviewer_models, results):
-            if result is None:
-                log.warning('relecteur %s : pas de réponse en %.0f s, avis ignoré pour cette passe', name, settings.review_timeout_s)
+        for name, result in zip(asked, results):
+            if result is None:  # il ne répondra pas plus vite à la passe suivante : on ne l'attend qu'une fois par rapport
+                log.warning('relecteur %s : pas de réponse en %.0f s, écarté pour ce rapport', name, settings.review_timeout_s)
+                silent.add(name)
                 continue
             verdict = result.output
             verdict.approved = not verdict.issues  # une remarque sans point bloquant ne relance pas une révision
