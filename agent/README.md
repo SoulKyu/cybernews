@@ -31,7 +31,8 @@ agent/
 │   ├── store.py              # SQLite (items vus, rapports, runs)
 │   ├── report.py             # FeedReport + render_markdown
 │   ├── agent.py              # Agent analyste (tools RSS, output_type=FeedReport)
-│   ├── review.py             # reviewers GLM 5.3 + Deepseek + boucle de correction
+│   ├── review.py             # relecture sur pièces (source + faits), révision sur point bloquant seulement
+│   ├── perimeter.py          # périmètre : quels composants du catalogue une vulnérabilité touche
 │   ├── discord.py            # webhook Discord (livraison) + DeliveryResult (message_id)
 │   ├── bot.py                # bot gateway : slash commands, guards, audit
 │   ├── pipeline.py           # run_once / process_feed
@@ -66,7 +67,7 @@ Périmètre de technos surveillées (`WHITELIST_*`, stocké dans `state.db`, tab
 
 - **Matching** (`watchlist.py`, pur) : normalisation NFKD/lower/ponctuation **+ retrait des versions** ("FortiOS 7.4" matche "FortiOS 7.6.1"), kinds `term` (frontières des deux côtés) et `prefix` (vendeur, ex. `forti` → FortiGate/FortiOS), alias OR-ed (`k8s` → `kubernetes`). Jamais de regex utilisateur (ReDoS). Longueur min 3, cap 200 entrées, warning sur termes ambigus (`java`, `windows`…).
 - **Pré-LLM** : match sur titre+summary → bonus `WHITELIST_SCORE_BONUS` (80) ajouté **après** la multiplication par le poids du flux.
-- **Post-review** : match sur `affected`+`description`+`identifier` → tag 🎯 sur la CVE (jamais de retrait), section `## 🎯 Périmètre surveillé` dans le .md, compteur `hits` bumpé dans le store.
+- **Post-review** : périmètre décidé sur le produit touché (voir « Périmètre ») → tag 🎯 sur la CVE, section `## 🎯 Périmètre surveillé` dans le .md, compteur `hits` bumpé dans le store.
 - **Modes** : `boost` (défaut, rien n'est supprimé) | `strict` (opt-in) — les items hors périmètre partent en digest, **aucun rapport** si rien ne matche (pas de fallback), plancher non négociable : une CVE KEV/exploitée est toujours livrée (`WHITELIST_STRICT_EXEMPT_KEV=true`).
 - **Whitelist vide = invisible** : sortie Discord byte-identical (golden test).
 - Métriques : `cybernews_whitelist_hits_total{tech}`, `cybernews_whitelist_strict_empty_total{feed}`.
@@ -259,6 +260,7 @@ Métriques : `cybernews_bot_connected`, `cybernews_bot_commands_total{command,st
 `DELIVERY_MODE=legacy` (défaut) : un rapport par flux et par cycle, comportement historique. `DELIVERY_MODE=split` :
 
 - **Alerte immédiate** uniquement pour un sujet exploité activement (CISA KEV ou « exploité dans la nature »), dans le périmètre ou non (en-tête `· 🎯 N sur votre périmètre` ou `· hors périmètre`). Un sujet n'est alerté qu'une fois.
+- **Alerte non confirmée** : un article sans CVE retenu sur le mot « exploited », dont l'analyse ne trouve ni identifiant d'avis, ni exploitation, ni composant du périmètre (rumeur, démonstration en laboratoire), part au digest au lieu d'alerter (`alerte_non_confirmée` dans le journal).
 - **Escalade** : un sujet déjà publié au digest qui devient critique déclenche une seule alerte `ESCALADE`.
 - **Digest en fil** (`DIGEST_THREAD=true`, défaut) : quand le digest tient en plusieurs messages, le premier (tableau de bord) reste dans le salon et la suite part dans un fil « Digest du <jour> » ouvert dessous, archivé après 24 h d'inactivité. Le fil porte l'id du premier message : le Q&A y fonctionne. Il faut le token du bot et la permission *Créer des fils publics* ; sans elle, la suite reste dans le salon comme avant.
 - **Digest** : tout le reste (nouveautés non critiques, mises à jour matérielles, hors périmètre) est mis en file puis analysé **une fois par jour** à `DIGEST_HOUR` (heure locale `DIGEST_TZ`, défaut 08:00 Europe/Paris) et posté en un message. Aucun message si la file est vide. Un digest manqué (pod arrêté) part au premier cycle suivant.
@@ -277,6 +279,38 @@ Pré-filtrage et priorité orientés platform engineer (`ARCHITECTURE_ENABLED=tr
 - **Priorité** : exploitée = P2, CVSS ≥ 9 ou EPSS ≥ 0,5 = P3, sinon P4 ; −1 niveau si la couche est exposée à internet, −1 si elle est transversale ou si au moins 3 couches en dépendent. Délais : P1 24 h, P2 72 h, P3 14 j, P4 30 j (`sla:` dans le fichier).
 - **Modifiable par le bot** : `/arch list|show|test|export` (lecture) et `/arch add|edit|remove|layer` (salon admin et « Gérer le serveur », comme `/whitelist`). La graine ne remplace jamais une modification ; retirer un composant de la graine le désactive. `/arch export` renvoie la carte en YAML à versionner dans Git (elle vit sur le volume, sans sauvegarde Longhorn à ce jour).
 - Retour arrière : `ARCHITECTURE_ENABLED=false`.
+
+## Relecture des rapports
+
+Chaque rapport d'alerte ou de digest est relu avant publication (`REVIEWER_MODELS`, en parallèle).
+
+- **Sur pièces** : le relecteur reçoit les champs écrits par l'analyste (JSON), les éléments du flux, le texte des
+  articles que l'analyste a lus, et les faits du système (entrée CISA KEV, EPSS). Il ne voit ni le gabarit Markdown ni
+  les champs que le système remplit ensuite.
+- **Bloquant ou non** : seuls une affirmation contredite ou non étayée par la source, des champs qui se contredisent,
+  une note de rédaction dans le rapport ou un contenu d'exploitation opérationnel rejettent le brouillon. Le reste est
+  une suggestion et ne relance pas de révision.
+- **Révision** : l'analyste corrige ces points seulement, sans mentionner la relecture. `REVIEW_MAX_ITERATIONS` passes
+  au plus (3) ; le rapport part ensuite avec les avis de sa dernière version.
+- **Délai** : un relecteur muet au-delà de `REVIEW_TIMEOUT_S` (300) est écarté pour ce rapport. Sans aucun avis, le
+  rapport n'est pas publié et le flux est retenté au cycle suivant.
+
+Avant ce cadrage, sur 92 rapports : trois passes à chaque fois, aucun rapport approuvé par les deux relecteurs,
+environ 170 000 tokens par alerte.
+
+## Périmètre
+
+« Dans votre périmètre » (🎯, couche, priorité) est décidé **sur le produit touché**, pas sur les mots du texte :
+`PERIMETER_MODEL` reçoit chaque vulnérabilité et le catalogue (whitelist + composants de la carte, par couche, avec
+leurs alias) et choisit les composants qui *sont* le produit vulnérable. Ensemble fermé : un nom hors catalogue est
+écarté par le code. Un produit seulement cité (ce que l'attaquant visait ensuite), un homonyme (« KVM », le boîtier
+clavier-écran) ou la plateforme sous-jacente ne comptent pas. La raison de chaque décision est dans les logs
+(`cybernews.perimeter`).
+
+Sans `PERIMETER_MODEL`, ou si l'appel échoue : correspondance par mots sur l'identifiant et les produits touchés
+seulement, jamais sur la description. La correspondance par mots sert toujours au score avant analyse.
+
+Rejoué sur 188 vulnérabilités de 30 rapports publiés : 53 étiquettes retirées (mentions, homonymes), 4 ajoutées.
 
 ## Raisonnement des modèles
 

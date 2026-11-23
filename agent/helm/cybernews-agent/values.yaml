@@ -134,6 +134,10 @@ resources:
 architecture:
   enabled: false
 
+# Périmètre : modèle qui décide quels composants du catalogue (whitelist + carte) une vulnérabilité touche.
+# Vide = correspondance par mots sur les produits touchés (un homonyme comme « KVM » y passe encore).
+perimeterModel: ""
+
 # /why : explique les décisions de tri (journal item_decisions) via un LLM en lecture seule
 # /analyse : recherche et explication approfondie d'un identifiant ou d'un lien (une analyse à la fois, quelques minutes)
 analyse:
