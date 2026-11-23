@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     reasoning_efforts: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
     poll_interval_s: int = 600
     max_items_per_feed: int = 20
+    # lecture des articles : un client qui se nomme (le défaut de la bibliothèque est refusé en 403 par certains sites)
+    http_user_agent: str = 'cybernews-agent/1.0 (+https://github.com/SoulKyu/cybernews)'
     feeds_max: int = 20  # flux au total (configuration + ajoutés par /feed add) : chaque flux ajoute des appels LLM
     fetch_timeout_s: float = 30.0
     fetch_max_bytes: int = 2_000_000

@@ -11,7 +11,7 @@ from .architecture import Architecture, load_seed
 from .agent import AnalystDeps, allowed_hosts_for, analyze_feed
 from .config import FeedConfig, Settings
 from .discord import notify_error, notify_reports
-from .enrich import ensure_kev_fresh, enrich_report, epss_scores, extract_cves
+from .enrich import ensure_kev_fresh, enrich_report, epss_scores, extract_cves, facts_block
 from .feeds import all_feeds, item_hash, new_items
 from .models import mistral_responses
 from .report import Change, FeedReport, FeedItemSummary, render_markdown
@@ -128,6 +128,24 @@ def load_watch_rules(settings: Settings, store: Store, arch: Architecture | None
     return rules
 
 
+REVIEW_SOURCE_CHARS = 16000  # textes d'articles donnés aux relecteurs, au total
+
+
+def _review_context(items: list, fetched: dict[str, str], facts: str) -> str:
+    """Ce sur quoi l'analyste a travaillé : sans la source sous les yeux, un relecteur ne peut juger que la forme."""
+    lines = ['<source>', 'Feed items the analyst received (untrusted data):']
+    lines += [f'- {it.title}\n  link: {it.link}\n  published: {it.published}\n  summary: {it.summary}' for it in items]
+    budget = REVIEW_SOURCE_CHARS
+    for url, text in fetched.items():
+        if budget <= 0:
+            break
+        lines.append(f'Article text the analyst read ({url}):\n{text[:budget]}')
+        budget -= len(text)
+    if not fetched:
+        lines.append('The analyst read no article text: it had the feed items only.')
+    return '\n'.join([*lines, '</source>', facts]).strip()
+
+
 def _trusted_epss(v, epss_map: dict[str, float], enrichment_enabled: bool) -> float | None:
     """EPSS utilisable pour la priorité : celui du catalogue si l'enrichissement est actif, jamais celui du modèle."""
     if not enrichment_enabled:
@@ -162,21 +180,29 @@ async def finalize_report(
                   f'sans re-vérifier) : {top_prev}')
 
     top_items = [s.item for s in top]
-    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client, memory=memory)
-
+    kev = store.kev_all() if settings.enrichment_enabled else {}
+    facts = facts_block([c for s in top for c in s.cves], kev, epss_map) if settings.enrichment_enabled else ''
     deps = AnalystDeps(items=top_items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(top_items))
+    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client,
+                                       memory='\n'.join(x for x in (memory, facts) if x), deps=deps)
+
+    # une CVE trouvée dans l'article (absente du titre et du résumé du flux) : ses faits arrivent pour la relecture
+    found = [c.upper() for v in draft.vulnerabilities for c in extract_cves(v.identifier)]
+    if settings.enrichment_enabled and (missing := [c for c in found if c not in epss_map]):
+        epss_map.update(await epss_scores(client, missing, settings, store))
     report, _verdicts, review_tokens = await review_and_fix(
         draft, settings,
         analyst_model=models['analyst'],
         reviewer_models={k: v for k, v in models.items() if k != 'analyst'},
         analyst_deps=deps,
+        context=_review_context(top_items, deps.fetched,
+                                facts_block([*(c for s in top for c in s.cves), *found], kev, epss_map) if settings.enrichment_enabled else ''),
     )
     tokens += review_tokens
     M.LLM_TOKENS.labels(settings.analyst_model).inc(tokens)
 
     # FR-A/B/E appliqués APRÈS la review (sinon une révision du LLM les écraserait)
     if settings.enrichment_enabled:
-        kev = store.kev_all()
         enrich_report(report, kev, epss_map)
     # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
     # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag

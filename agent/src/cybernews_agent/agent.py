@@ -21,6 +21,9 @@ Rules:
 - The attacker_perspective section must explain HOW AN ATTACKER WOULD PROCEED: ordered attack chain, MITRE ATT&CK technique IDs, prerequisites, and IoCs. High-level TTPs only — never weaponized exploit code, payloads, or step-by-step operational exploitation.
 - Base every claim on the items provided; put the item links in sources.
 - Severity: use CVSS when stated in the source, else critical/high/medium/low/unknown.
+- A FACTS block, when present, is established by the system (CISA KEV, EPSS): use it and never contradict it.
+- A rumour, a seller's claim or a lab demonstration is reported as such in the description, and is not exploitation in the wild. State an unknown detail once as unknown; never invent a product, a version, a date or a score, and never write notes about your own work.
+- Leave empty the fields the system fills: kev_listed, epss, watch_tags, layer, priority, fix_within, reviews, changes, digest, run_tokens, alert_kind.
 - Vulnerability fields are shown in a compact one-line Discord alert: follow each field description strictly (one short summary sentence, fixed version only in patch, self-contained affected products).
 """
 
@@ -31,6 +34,7 @@ class AnalystDeps:
     settings: Settings = field(default_factory=lambda: Settings(mistral_api_key=''))
     client: httpx.AsyncClient | None = None
     allowed_hosts: frozenset[str] = frozenset()  # netlocs of the feed items' links — the only fetchable hosts
+    fetched: dict[str, str] = field(default_factory=dict)  # articles lus par l'analyste : les relecteurs relisent contre eux
 
 
 _SCRIPT_OR_STYLE = re.compile(r'<(script|style)', re.IGNORECASE)
@@ -93,7 +97,7 @@ async def fetch_article_text(
             # pas de redirection : elle pourrait quitter l'hôte autorisé
             async with client.stream(
                 'GET', pin['url'], timeout=settings.fetch_timeout_s, follow_redirects=False,
-                headers={'Host': pin['host']}, extensions=pin['extensions'],
+                headers={'Host': pin['host'], 'User-Agent': settings.http_user_agent}, extensions=pin['extensions'],
             ) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     return 'refused: redirects are not followed'
@@ -147,7 +151,10 @@ def build_analyst(model: Model) -> Agent[AnalystDeps, FeedReport]:
         """Fetch the full text of one article. Only links from the current feed items are fetchable."""
         if ctx.deps.client is None:
             return 'refused: no http client configured'
-        return await fetch_article_text(url, ctx.deps.settings, ctx.deps.client, ctx.deps.allowed_hosts)
+        text = await fetch_article_text(url, ctx.deps.settings, ctx.deps.client, ctx.deps.allowed_hosts)
+        if not text.startswith(('refused:', 'fetch error:')):
+            ctx.deps.fetched[url] = text
+        return text
 
     return agent
 
@@ -159,9 +166,10 @@ async def analyze_feed(
     settings: Settings,
     client: httpx.AsyncClient,
     memory: str = '',
+    deps: AnalystDeps | None = None,
 ) -> tuple[FeedReport, int]:
     """Run the analyst agent; returns (report, tokens used). Identity fields are pinned locally."""
-    deps = AnalystDeps(items=items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(items))
+    deps = deps or AnalystDeps(items=items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(items))
     agent = build_analyst(model)
     today = datetime.now().astimezone()
     prompt = (

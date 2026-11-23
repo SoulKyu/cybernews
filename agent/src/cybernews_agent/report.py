@@ -1,6 +1,7 @@
+import re
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class FeedItemSummary(BaseModel):
@@ -22,9 +23,35 @@ class Change(BaseModel):
     detail: str = ''
 
 
+_ID = re.compile(r'(CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})(?![-\w])', re.IGNORECASE)
+_COMMENT = re.compile(r'\s+(?:\(|—|–|- )')  # « X (non vérifié…) », « X — allégué… » : le commentaire va dans la description
+_SEVERITIES = ('critical', 'high', 'medium', 'low', 'unknown')
+_STEP_NUMBER = re.compile(r'^\s*\d{1,2}[.)]\s+')
+
+
 class Vulnerability(BaseModel):
-    identifier: str  # CVE-..., advisory id, product name
-    severity: str  # critical/high/medium/low/unknown
+    identifier: str = Field(description='The identifier ONLY: CVE-…, GHSA-…, or the vendor advisory id; when none exists, a short '
+                            'product-based name. Never a comment or a status ("unverified", "hypothesis"): that goes to description.')
+    severity: str = Field(description='Exactly one of: critical, high, medium, low, unknown. No comment.')
+
+    @field_validator('identifier', mode='before')
+    @classmethod
+    def _bare_identifier(cls, v: object) -> object:
+        """L'alerte affiche ce champ tel quel, sur 60 caractères : un commentaire y masquait l'identifiant."""
+        if not isinstance(v, str):
+            return v
+        if m := _ID.match(v.strip()):
+            return m.group(1).upper() if m.group(1).upper().startswith('CVE') else m.group(1)
+        return _COMMENT.split(v.strip(), maxsplit=1)[0][:80] or v.strip()[:80]
+
+    @field_validator('severity', mode='before')
+    @classmethod
+    def _one_level(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        low = v.lower()
+        found = [(low.find(s), s) for s in _SEVERITIES if s in low]
+        return min(found)[1] if found else 'unknown'
     cvss: float | None = None
     affected: list[str] = Field(
         default_factory=list,
@@ -61,8 +88,13 @@ class AttackerPerspective(BaseModel):
     No weaponized exploit code: attack chain, ATT&CK mapping, prerequisites, IoCs only.
     """
 
-    attack_chain: list[str] = Field(default_factory=list)
+    attack_chain: list[str] = Field(default_factory=list, description='Ordered steps, one sentence each, WITHOUT numbering.')
     mitre_attack_ttps: list[str] = Field(default_factory=list)  # e.g. T1190
+
+    @field_validator('attack_chain', mode='before')
+    @classmethod
+    def _unnumbered(cls, v: object) -> object:
+        return [_STEP_NUMBER.sub('', s) if isinstance(s, str) else s for s in v] if isinstance(v, list) else v
     prerequisites: list[str] = Field(default_factory=list)
     iocs: list[str] = Field(default_factory=list)
 
@@ -84,8 +116,16 @@ class FeedReport(BaseModel):
     attacker_perspective: AttackerPerspective = Field(default_factory=AttackerPerspective)
     mitigations: list[str] = Field(default_factory=list)
     detection: list[str] = Field(default_factory=list)  # sigma/yara/ids rules
-    sources: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list, description='URLs only, one per entry, no comment.')
     reviews: list[ReviewVerdict] = Field(default_factory=list)
+
+    @field_validator('sources', mode='before')
+    @classmethod
+    def _urls_only(cls, v: object) -> object:
+        """Une remarque collée à l'URL (« … (source unique) ») finissait encodée dans le lien, qui ne s'ouvrait plus."""
+        if not isinstance(v, list):
+            return v
+        return [s.split()[0] if isinstance(s, str) and s.lower().startswith(('http://', 'https://')) else s for s in v if s]
     run_tokens: int = 0  # LLM tokens consumed for this report (analyst + reviewers)
     # FR-E: delta vs rapport précédent
     changes: list[Change] = Field(default_factory=list)
@@ -121,6 +161,17 @@ def safe_url(url: str) -> str:
         # encode what breaks a markdown link/autolink slot: spaces, <>, and parens
         return u.replace(' ', '%20').replace('<', '%3C').replace('>', '%3E').replace('(', '%28').replace(')', '%29')
     return md_escape(url)
+
+
+_AUTHORED = {'items': True, 'attacker_perspective': True, 'mitigations': True, 'detection': True, 'sources': True,
+             'vulnerabilities': {'__all__': {'identifier', 'severity', 'cvss', 'affected', 'exploited_in_wild', 'description',
+                                             'summary', 'patch'}}}
+
+
+def review_view(report: FeedReport) -> str:
+    """Ce que l'analyste a écrit, en JSON : ni le gabarit Markdown (tableaux, échappements, sections du système) ni les
+    champs que le système remplit après la revue — les relecteurs les prenaient pour des défauts du rapport."""
+    return report.model_dump_json(include=_AUTHORED, indent=1)
 
 
 def render_markdown(report: FeedReport) -> str:
@@ -159,7 +210,7 @@ def render_markdown(report: FeedReport) -> str:
         ]
         for v in report.vulnerabilities:
             lines.append(
-                f'| {_esc(v.identifier)} | {_esc(v.severity)} | {v.cvss if v.cvss is not None else ""} '
+                f'| {_esc(v.identifier)} | {_esc(v.severity)} | {v.cvss if v.cvss is not None else "n/d"} '
                 f'| {"oui" if v.exploited_in_wild else "non"} | {_esc(", ".join(v.affected))} |'
             )
         lines.append('')

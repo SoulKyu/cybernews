@@ -136,6 +136,21 @@ async def epss_score(client: httpx.AsyncClient, cve: str, settings: Settings, st
     return (await epss_scores(client, [cve], settings, store)).get(cve.upper())
 
 
+def facts_block(cves: list[str], kev: dict[str, dict], epss: dict[str, float]) -> str:
+    """Ce que le système sait de chaque CVE, pour l'analyste et les relecteurs : sans cela une CVE listée au KEV était
+    déclarée « identifiant non vérifié »."""
+    lines = []
+    for cve in dict.fromkeys(c.upper() for c in cves):
+        k, score = kev.get(cve), epss.get(cve)
+        listed = (f'CISA KEV: listed since {k.get("dateAdded", "?")} — {k.get("vendorProject", "")} {k.get("product", "")}: '
+                  f'{k.get("vulnerabilityName", "")}. {k.get("shortDescription", "")}' if k else 'CISA KEV: not listed')
+        lines.append(f'- {cve} — {listed}' + (f' — EPSS {score:.3f}' if score is not None else ''))
+    if not lines:
+        return ''
+    return ('<facts>\nEstablished by the system (CISA KEV catalogue, FIRST EPSS). A KEV entry proves the identifier exists '
+            'and the flaw is exploited.\n' + '\n'.join(lines) + '\n</facts>')
+
+
 def enrich_report(report: FeedReport, kev: dict[str, dict], epss: dict[str, float]) -> FeedReport:
     """Override déterministe des champs de fait — dans les DEUX sens quand l'enrichissement est actif.
 
@@ -146,9 +161,10 @@ def enrich_report(report: FeedReport, kev: dict[str, dict], epss: dict[str, floa
     for v in report.vulnerabilities:
         cves = extract_cves(v.identifier)
         cve = cves[0].upper() if cves else v.identifier.upper()
-        # reset des champs de fait avant application déterministe
+        # reset des champs de fait avant application déterministe. Sans CVE, le KEV n'a rien à dire : l'exploitation
+        # rapportée par l'analyse (relue contre la source) est gardée.
         v.kev_listed = False
-        v.exploited_in_wild = False
+        v.exploited_in_wild = v.exploited_in_wild and not cves
         if cve in kev:
             v.exploited_in_wild = True
             v.kev_listed = True

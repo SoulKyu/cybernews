@@ -16,7 +16,7 @@
 
 | Identifiant | Sévérité | CVSS | Exploitée | Produits affectés |
 |---|---|---|---|---|
-| CVE-2026-1 | critical |  | oui |  |
+| CVE-2026-1 | critical | n/d | oui |  |
 
 ### CVE-2026-1
 
