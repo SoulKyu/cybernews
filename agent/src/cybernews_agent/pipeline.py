@@ -42,8 +42,9 @@ def build_models(settings: Settings) -> dict[str, Model]:
     if settings.fallback_model:
         analyst = FallbackModel(analyst, mistral_responses(settings.fallback_model, settings))
     models: dict[str, Model] = {'analyst': analyst}
+    reviewing = settings.model_copy(update={'reasoning_efforts': {**settings.reasoning_efforts, **settings.review_reasoning_efforts}})
     for name in settings.reviewer_models:
-        models[name] = mistral_responses(name, settings)
+        models[name] = mistral_responses(name, reviewing)
     if settings.perimeter_model:
         models['perimeter'] = mistral_responses(settings.perimeter_model, settings)
     return models

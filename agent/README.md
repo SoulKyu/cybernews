@@ -325,9 +325,12 @@ tokens de raisonnement médians sur une même question) :
 | `zai-glm-5-3` | `low`, `high`, `max` | ≈ `max` (2 500) | `max` (3 600) ; `high` : 230 |
 | `deepseek-v4-1-flash-1017` | `none`, `low`, `high`, `xhigh`, `max` | **aucun raisonnement** | `max` (2 600) ; `high` : 800 |
 
+`REVIEW_REASONING_EFFORTS` (même format) règle l'effort des relecteurs seulement. Mesuré sur un même brouillon :
+deepseek-v4-1-flash relève les mêmes points bloquants à `high` (4 000 à 8 000 tokens, 15 à 30 s) qu'à `max`
+(40 000 à 50 000 tokens, 130 à 150 s) ; sans raisonnement il en relève deux fois plus, dont des détails.
+
 Une valeur refusée par le modèle fait échouer ses appels (HTTP 400). Un modèle absent de la liste garde le défaut du
-fournisseur. Coût du plus haut niveau : une relecture de rapport passe d'environ 17 000 à 38 000 tokens de sortie et de
-1 à 3 minutes ; une réponse du Q&A prend 5 à 7 s.
+fournisseur. Au plus haut niveau, une réponse du Q&A prend 5 à 7 s.
 
 ## `/analyse`
 

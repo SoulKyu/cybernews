@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # diffèrent : deepseek-v4-1-flash ne raisonne pas sans réglage (none, low, high, xhigh, max), zai-glm-5-3 accepte
     # low, high, max, mistral-large-4 low, medium, high. Modèle absent = défaut du fournisseur.
     reasoning_efforts: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+    # même format, pour les relecteurs seulement : relire coûte plusieurs passes par rapport, et sur un même brouillon
+    # deepseek-v4-1-flash trouve les mêmes points bloquants à `high` (4-8k tokens, 15-30 s) qu'à `max` (40-50k, 130-150 s)
+    review_reasoning_efforts: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
     poll_interval_s: int = 600
     max_items_per_feed: int = 20
     # lecture des articles : un client qui se nomme (le défaut de la bibliothèque est refusé en 403 par certains sites)
@@ -200,7 +203,7 @@ class Settings(BaseSettings):
             return [i.strip() for i in v.split(',') if i.strip()]
         return v
 
-    @field_validator('reasoning_efforts', mode='before')
+    @field_validator('reasoning_efforts', 'review_reasoning_efforts', mode='before')
     @classmethod
     def _split_efforts(cls, v: object) -> object:
         if isinstance(v, str):
