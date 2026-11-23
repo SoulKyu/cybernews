@@ -20,7 +20,8 @@ from .store import Store
 from .stix import write_stix
 from .subjects import MAX_SUBJECT_CVES, Subject, decide, explain, has_patch_hint, material_state, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
-from .watchlist import compile_rules, match_text
+from .perimeter import perimeter_tags
+from .watchlist import compile_rules
 import hashlib
 
 log = logging.getLogger('cybernews.pipeline')
@@ -41,6 +42,8 @@ def build_models(settings: Settings) -> dict[str, Model]:
     models: dict[str, Model] = {'analyst': analyst}
     for name in settings.reviewer_models:
         models[name] = mistral_responses(name, settings)
+    if settings.perimeter_model:
+        models['perimeter'] = mistral_responses(settings.perimeter_model, settings)
     return models
 
 
@@ -193,7 +196,7 @@ async def finalize_report(
     report, _verdicts, review_tokens = await review_and_fix(
         draft, settings,
         analyst_model=models['analyst'],
-        reviewer_models={k: v for k, v in models.items() if k != 'analyst'},
+        reviewer_models={k: v for k, v in models.items() if k in settings.reviewer_models},
         analyst_deps=deps,
         context=_review_context(top_items, deps.fetched,
                                 facts_block([*(c for s in top for c in s.cves), *found], kev, epss_map) if settings.enrichment_enabled else ''),
@@ -204,13 +207,16 @@ async def finalize_report(
     # FR-A/B/E appliqués APRÈS la review (sinon une révision du LLM les écraserait)
     if settings.enrichment_enabled:
         enrich_report(report, kev, epss_map)
-    # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
-    # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
+    # Périmètre, après la revue : quels composants du catalogue chaque vulnérabilité touche (perimeter.py) → tag 🎯 +
+    # bump hits. Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
     # halluciné ne doit jamais survivre — whitelist vide/désactivée ⇒ sortie identique à l'octet près.
+    arch: Architecture | None = run_ctx.get('arch')
+    decided, perimeter_tokens = await perimeter_tags(report.vulnerabilities, rules, arch, models.get('perimeter'),
+                                                     settings.perimeter_timeout_s)
+    tokens += perimeter_tokens
     pattern_to_id = {r.pattern: r.id for r in rules}
     matched_ids: set[int] = set()
-    for v in report.vulnerabilities:
-        tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules) if rules else []
+    for v, tags in zip(report.vulnerabilities, decided):
         v.watch_tags = tags
         for t in tags:
             M.WHITELIST_HITS.labels(t[:40]).inc()  # label borné (texte opérateur)
@@ -218,7 +224,6 @@ async def finalize_report(
                 matched_ids.add(pattern_to_id[t])
     report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
     # Carte d'architecture : couche, priorité et délai recalculés après la revue (un champ halluciné ne survit pas)
-    arch: Architecture | None = run_ctx.get('arch')
     for v in report.vulnerabilities:
         v.layer = v.priority = v.fix_within = ''
         layer = arch.dominant_layer(arch.components_for(v.watch_tags)) if arch is not None else None

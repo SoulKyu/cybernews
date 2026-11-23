@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     digest_thread: bool = True
 
     # Carte d'architecture par couches : pré-filtrage et priorité orientés platform engineer (désactivée par défaut)
+    # périmètre décidé sur le produit touché par ce modèle (perimeter.py) ; vide = correspondance par mots sur les produits
+    perimeter_model: str = ''
+    perimeter_timeout_s: float = 120.0
     architecture_enabled: bool = False
     architecture_config: Path | None = None  # graine YAML ; la carte vivante (SQLite) est modifiée par le bot (/arch)
     architecture_max_components: int = 300
