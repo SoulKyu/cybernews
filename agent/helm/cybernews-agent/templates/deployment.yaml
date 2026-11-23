@@ -72,6 +72,10 @@ spec:
               value: {{ .Values.metrics.port | quote }}
             - name: DISCORD_FORMAT
               value: {{ .Values.discordFormat | quote }}
+            {{- if .Values.perimeterModel }}
+            - name: PERIMETER_MODEL
+              value: {{ .Values.perimeterModel | quote }}
+            {{- end }}
             {{- if .Values.architecture.enabled }}
             - name: ARCHITECTURE_ENABLED
               value: "true"

@@ -127,3 +127,28 @@ async def test_get_capped_handles_gzip_responses():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         resp = await _get_capped(client, 'https://example.test/kev.json', max_bytes=1_000_000)
     assert resp.json()['ok'] is True
+
+
+def test_a_flaw_without_cve_keeps_the_exploitation_the_analysis_reports():
+    """Le KEV ne liste que des CVE : il ne peut ni confirmer ni démentir une faille sans CVE (GL.iNet GoodCloud, exploitée
+    selon l'éditeur, sortait « aucune exploitée, P3 sous 14 j »)."""
+    from datetime import UTC, datetime
+
+    from cybernews_agent.report import FeedReport, Vulnerability
+
+    report = FeedReport(feed_name='t', generated_at=datetime(2026, 11, 22, tzinfo=UTC), period='2026-11-22', vulnerabilities=[
+        Vulnerability(identifier='GLINET-GOODCLOUD-2026-11', severity='critical', exploited_in_wild=True),
+        Vulnerability(identifier='CVE-2026-9', severity='high', exploited_in_wild=True)])
+    enrich_report(report, {}, {})
+    assert [v.exploited_in_wild for v in report.vulnerabilities] == [True, False]      # avec une CVE, le KEV reste seul juge
+
+
+def test_facts_block_gives_what_the_system_knows_about_each_cve():
+    from cybernews_agent.enrich import facts_block
+
+    kev = {'CVE-2026-123890': {'vendorProject': 'Broadcom', 'product': 'VMware vCenter', 'vulnerabilityName': 'Authentication Bypass',
+                               'dateAdded': '2026-11-20', 'shortDescription': 'bypass in the Directory Service'}}
+    block = facts_block(['cve-2026-123890', 'CVE-2026-5'], kev, {'CVE-2026-123890': 0.035})
+    assert 'CVE-2026-123890' in block and 'VMware vCenter' in block and '2026-11-20' in block and '0.035' in block
+    assert 'CVE-2026-5' in block and 'not listed' in block
+    assert facts_block([], kev, {}) == ''

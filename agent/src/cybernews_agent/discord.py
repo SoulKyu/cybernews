@@ -300,6 +300,14 @@ _DELTA_LABELS = {  # (singulier, pluriel), dans l'ordre d'affichage
 MAX_SOURCE_URL = 300  # au-delà, le lien serait coupé entre deux messages : on l'écarte
 
 
+def _count_label(vulns: list) -> str:
+    """« 2 CVE » seulement si ce sont des CVE : une faille sans identifiant CVE n'en est pas une."""
+    n = len(vulns)
+    if all(v.identifier.upper().startswith('CVE-') for v in vulns):
+        return f'{n} CVE'
+    return f'{n} vulnérabilité' + 's' * (n > 1)
+
+
 def _version(text: str) -> str:
     """Token version/KB en tête du texte (« 7.4.5 ou supérieur » → « 7.4.5 »), sinon '' : jamais de prose."""
     m = _VERSION_RE.match(text.strip())
@@ -384,7 +392,7 @@ def build_text_messages(report: FeedReport) -> list[str]:
 
     emoji, label = {'alert': ('🚨', 'ALERTE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI'),
                     'digest': ('📰', 'Digest CTI')}.get(report.alert_kind, ('🛡️', 'Veille CTI'))
-    header = f'{emoji} **{label} — {md_escape(report.feed_name)}** · {report.period} · {len(vulns)} CVE'
+    header = f'{emoji} **{label} — {md_escape(report.feed_name)}** · {report.period} · {_count_label(vulns)}'
     n_watch = sum(1 for v in vulns if v.watch_tags)
     if n_watch:  # PR-A — compte de CVE taguées (pas de technos), masqué si 0
         header += f' · 🎯 {n_watch} sur votre périmètre'

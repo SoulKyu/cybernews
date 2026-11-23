@@ -34,12 +34,18 @@ class Settings(BaseSettings):
     # diffèrent : deepseek-v4-1-flash ne raisonne pas sans réglage (none, low, high, xhigh, max), zai-glm-5-3 accepte
     # low, high, max, mistral-large-4 low, medium, high. Modèle absent = défaut du fournisseur.
     reasoning_efforts: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+    # même format, pour les relecteurs seulement : relire coûte plusieurs passes par rapport, et sur un même brouillon
+    # deepseek-v4-1-flash trouve les mêmes points bloquants à `high` (4-8k tokens, 15-30 s) qu'à `max` (40-50k, 130-150 s)
+    review_reasoning_efforts: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
     poll_interval_s: int = 600
     max_items_per_feed: int = 20
+    # lecture des articles : un client qui se nomme (le défaut de la bibliothèque est refusé en 403 par certains sites)
+    http_user_agent: str = 'cybernews-agent/1.0 (+https://github.com/SoulKyu/cybernews)'
     feeds_max: int = 20  # flux au total (configuration + ajoutés par /feed add) : chaque flux ajoute des appels LLM
     fetch_timeout_s: float = 30.0
     fetch_max_bytes: int = 2_000_000
     review_max_iterations: int = Field(default=3, ge=1)  # >=1: never publish unreviewed
+    review_timeout_s: float = 300.0  # par relecteur et par passe ; au-delà son avis est ignoré (les autres suffisent)
     # FR-A: enrichissement déterministe CVE (KEV CISA + EPSS)
     enrichment_enabled: bool = True
     kev_url: str = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
@@ -51,7 +57,7 @@ class Settings(BaseSettings):
     # FR-D: observabilité + santé des feeds
     metrics_enabled: bool = True
     metrics_port: int = 8080
-    feed_failure_alert_after: int = 3  # alertes Discord après N échecs consécutifs d'un flux
+    feed_failure_alert_after: int = 2  # une panne de flux est annoncée une fois, au N-ième échec consécutif
     discord_fail_mark_seen_after: int = 3  # après N cycles en échec de livraison Discord, on marque vu (dead-letter)
     # FR-E: mémoire / delta entre rapports
     memory_days: int = 7
@@ -78,6 +84,9 @@ class Settings(BaseSettings):
     digest_thread: bool = True
 
     # Carte d'architecture par couches : pré-filtrage et priorité orientés platform engineer (désactivée par défaut)
+    # périmètre décidé sur le produit touché par ce modèle (perimeter.py) ; vide = correspondance par mots sur les produits
+    perimeter_model: str = ''
+    perimeter_timeout_s: float = 120.0
     architecture_enabled: bool = False
     architecture_config: Path | None = None  # graine YAML ; la carte vivante (SQLite) est modifiée par le bot (/arch)
     architecture_max_components: int = 300
@@ -194,7 +203,7 @@ class Settings(BaseSettings):
             return [i.strip() for i in v.split(',') if i.strip()]
         return v
 
-    @field_validator('reasoning_efforts', mode='before')
+    @field_validator('reasoning_efforts', 'review_reasoning_efforts', mode='before')
     @classmethod
     def _split_efforts(cls, v: object) -> object:
         if isinstance(v, str):

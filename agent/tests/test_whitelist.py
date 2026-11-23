@@ -269,14 +269,14 @@ async def test_pipeline_boost_prellm_moves_digest_item_to_analysis(tmp_path):
 
 @respx.mock
 async def test_pipeline_post_review_tags_and_bump(tmp_path):
-    """Match post-review sur affected+description+identifier → v.watch_tags, report.watch_tags, hits bumpés."""
+    """Match post-review sur les produits touchés → v.watch_tags, report.watch_tags, hits bumpés."""
     import httpx as _hx
 
     respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
     settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))
     seed_whitelist(settings, ['Kubernetes'])
     vulns = [{'identifier': 'CVE-2026-1', 'severity': 'high', 'cvss': 7.5,
-              'affected': ['kube-api'], 'description': 'RCE dans Kubernetes', 'exploited_in_wild': False}]
+              'affected': ['Kubernetes kube-apiserver'], 'description': 'RCE', 'exploited_in_wild': False}]
     reports = await run_once(settings, models=wl_models(vulns))
     assert len(reports) == 1
     report, _ = reports[0]

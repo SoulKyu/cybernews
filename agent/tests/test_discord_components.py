@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 import respx
 
 from cybernews_agent.discord_components import (
@@ -355,3 +356,25 @@ async def test_no_thread_for_a_single_message_an_alert_or_without_token():
     for report, kw in ((make_digest(), {'thread_token': 'bot-token'}), (make_pwn_watch_report(), {'thread_token': 'bot-token'}), (_long_digest(), {})):
         _results, posts, threads = await _deliver(report, **kw)
         assert len(threads) == 0 and all('thread_id' not in c.request.url.params for c in posts)
+
+
+@pytest.mark.parametrize('patch, shown', [
+    ('7.4.5', 'correctif : `7.4.5`'),
+    ('KVM : 1.10.3+ (RM10/RM1/RM1V2/RM1PE/RM4PE), 1.8.7+ (RMQ1)', 'correctif : `1.10.3`'),   # la version est dans le texte
+    ('Mettre à jour', 'correctif : non communiqué'),                                          # un conseil, pas une version
+    ('', 'correctif : non communiqué'),
+])
+def test_a_patch_the_report_names_is_never_shown_as_not_communicated(patch, shown):
+    from cybernews_agent.discord_components import _card
+    from cybernews_agent.report import Vulnerability
+
+    assert shown in '\n'.join(texts([_card(Vulnerability(identifier='CVE-2026-1', severity='high', patch=patch), '', '')]))
+
+
+def test_the_header_says_cve_only_when_they_are_cves():
+    from cybernews_agent.discord import _count_label
+    from cybernews_agent.report import Vulnerability
+
+    cve, other = Vulnerability(identifier='CVE-2026-1', severity='high'), Vulnerability(identifier='GLINET-GOODCLOUD-2026-11', severity='high')
+    assert _count_label([cve, cve]) == '2 CVE' and _count_label([]) == '0 CVE'
+    assert _count_label([cve, other]) == '2 vulnérabilités' and _count_label([other]) == '1 vulnérabilité'

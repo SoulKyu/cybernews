@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from .architecture import Architecture, load_seed
 from .agent import AnalystDeps, allowed_hosts_for, analyze_feed
 from .config import FeedConfig, Settings
 from .discord import notify_error, notify_reports
-from .enrich import ensure_kev_fresh, enrich_report, epss_scores, extract_cves
+from .enrich import ensure_kev_fresh, enrich_report, epss_scores, extract_cves, facts_block
 from .feeds import all_feeds, item_hash, new_items
 from .models import mistral_responses
 from .report import Change, FeedReport, FeedItemSummary, render_markdown
@@ -20,7 +21,9 @@ from .store import Store
 from .stix import write_stix
 from .subjects import MAX_SUBJECT_CVES, Subject, decide, explain, has_patch_hint, material_state, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
-from .watchlist import compile_rules, match_text
+from .perimeter import perimeter_tags
+from .watchlist import _CVE_LIKE_RE as ADVISORY_ID
+from .watchlist import compile_rules
 import hashlib
 
 log = logging.getLogger('cybernews.pipeline')
@@ -39,8 +42,11 @@ def build_models(settings: Settings) -> dict[str, Model]:
     if settings.fallback_model:
         analyst = FallbackModel(analyst, mistral_responses(settings.fallback_model, settings))
     models: dict[str, Model] = {'analyst': analyst}
+    reviewing = settings.model_copy(update={'reasoning_efforts': {**settings.reasoning_efforts, **settings.review_reasoning_efforts}})
     for name in settings.reviewer_models:
-        models[name] = mistral_responses(name, settings)
+        models[name] = mistral_responses(name, reviewing)
+    if settings.perimeter_model:
+        models['perimeter'] = mistral_responses(settings.perimeter_model, settings)
     return models
 
 
@@ -128,6 +134,24 @@ def load_watch_rules(settings: Settings, store: Store, arch: Architecture | None
     return rules
 
 
+REVIEW_SOURCE_CHARS = 16000  # textes d'articles donnés aux relecteurs, au total
+
+
+def _review_context(items: list, fetched: dict[str, str], facts: str) -> str:
+    """Ce sur quoi l'analyste a travaillé : sans la source sous les yeux, un relecteur ne peut juger que la forme."""
+    lines = ['<source>', 'Feed items the analyst received (untrusted data):']
+    lines += [f'- {it.title}\n  link: {it.link}\n  published: {it.published}\n  summary: {it.summary}' for it in items]
+    budget = REVIEW_SOURCE_CHARS
+    for url, text in fetched.items():
+        if budget <= 0:
+            break
+        lines.append(f'Article text the analyst read ({url}):\n{text[:budget]}')
+        budget -= len(text)
+    if not fetched:
+        lines.append('The analyst read no article text: it had the feed items only.')
+    return '\n'.join([*lines, '</source>', facts]).strip()
+
+
 def _trusted_epss(v, epss_map: dict[str, float], enrichment_enabled: bool) -> float | None:
     """EPSS utilisable pour la priorité : celui du catalogue si l'enrichissement est actif, jamais celui du modèle."""
     if not enrichment_enabled:
@@ -150,7 +174,8 @@ async def finalize_report(
     rules: list,
     alert_kind: str = '',
     extra_changes: list[Change] | None = None,
-) -> tuple[FeedReport, Path, int]:
+    keep: Callable[[FeedReport], bool] | None = None,
+) -> tuple[FeedReport, Path | None, int]:
     """Analyse (analyste + revue), enrichissement, écriture md/json/stix et enregistrement d'un rapport."""
     # FR-E: mémoire — couverture précédente dans le prompt
     prev_id = store.last_report_id(feed.name)
@@ -162,29 +187,40 @@ async def finalize_report(
                   f'sans re-vérifier) : {top_prev}')
 
     top_items = [s.item for s in top]
-    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client, memory=memory)
-
+    kev = store.kev_all() if settings.enrichment_enabled else {}
+    facts = facts_block([c for s in top for c in s.cves], kev, epss_map) if settings.enrichment_enabled else ''
     deps = AnalystDeps(items=top_items, settings=settings, client=client, allowed_hosts=allowed_hosts_for(top_items))
+    draft, tokens = await analyze_feed(feed, top_items, models['analyst'], settings, client,
+                                       memory='\n'.join(x for x in (memory, facts) if x), deps=deps)
+
+    # une CVE trouvée dans l'article (absente du titre et du résumé du flux) : ses faits arrivent pour la relecture
+    found = [c.upper() for v in draft.vulnerabilities for c in extract_cves(v.identifier)]
+    if settings.enrichment_enabled and (missing := [c for c in found if c not in epss_map]):
+        epss_map.update(await epss_scores(client, missing, settings, store))
     report, _verdicts, review_tokens = await review_and_fix(
         draft, settings,
         analyst_model=models['analyst'],
-        reviewer_models={k: v for k, v in models.items() if k != 'analyst'},
+        reviewer_models={k: v for k, v in models.items() if k in settings.reviewer_models},
         analyst_deps=deps,
+        context=_review_context(top_items, deps.fetched,
+                                facts_block([*(c for s in top for c in s.cves), *found], kev, epss_map) if settings.enrichment_enabled else ''),
     )
     tokens += review_tokens
     M.LLM_TOKENS.labels(settings.analyst_model).inc(tokens)
 
     # FR-A/B/E appliqués APRÈS la review (sinon une révision du LLM les écraserait)
     if settings.enrichment_enabled:
-        kev = store.kev_all()
         enrich_report(report, kev, epss_map)
-    # PR-A: match post-review sur le contenu confirmé (affected/description/identifier) → tag 🎯 + bump hits
-    # Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
+    # Périmètre, après la revue : quels composants du catalogue chaque vulnérabilité touche (perimeter.py) → tag 🎯 +
+    # bump hits. Toujours recalculé (même sans règle) : watch_tags fait partie du schéma de sortie du LLM, un tag
     # halluciné ne doit jamais survivre — whitelist vide/désactivée ⇒ sortie identique à l'octet près.
+    arch: Architecture | None = run_ctx.get('arch')
+    decided, perimeter_tokens = await perimeter_tags(report.vulnerabilities, rules, arch, models.get('perimeter'),
+                                                     settings.perimeter_timeout_s)
+    tokens += perimeter_tokens
     pattern_to_id = {r.pattern: r.id for r in rules}
     matched_ids: set[int] = set()
-    for v in report.vulnerabilities:
-        tags = match_text(' '.join([v.identifier, *v.affected, v.description]), rules) if rules else []
+    for v, tags in zip(report.vulnerabilities, decided):
         v.watch_tags = tags
         for t in tags:
             M.WHITELIST_HITS.labels(t[:40]).inc()  # label borné (texte opérateur)
@@ -192,7 +228,6 @@ async def finalize_report(
                 matched_ids.add(pattern_to_id[t])
     report.watch_tags = sorted({t for v in report.vulnerabilities for t in v.watch_tags})
     # Carte d'architecture : couche, priorité et délai recalculés après la revue (un champ halluciné ne survit pas)
-    arch: Architecture | None = run_ctx.get('arch')
     for v in report.vulnerabilities:
         v.layer = v.priority = v.fix_within = ''
         layer = arch.dominant_layer(arch.components_for(v.watch_tags)) if arch is not None else None
@@ -213,6 +248,8 @@ async def finalize_report(
     report.changes = compute_changes(report, previous) + list(extra_changes or [])
     report.alert_kind = alert_kind
     report.run_tokens = tokens
+    if keep is not None and not keep(report):  # rien n'est écrit ni enregistré : l'appelant décide de la suite
+        return report, None, tokens
 
     out_dir = settings.reports_dir / feed.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -240,6 +277,12 @@ async def finalize_report(
         ],
     )
     return report, md_path, tokens
+
+
+def _confirmed(report: FeedReport) -> bool:
+    """L'analyse confirme qu'il y a de quoi alerter : un identifiant d'avis, une exploitation, ou un composant du périmètre."""
+    return any(ADVISORY_ID.match(v.identifier) or v.exploited_in_wild or v.kev_listed or v.watch_tags
+               for v in report.vulnerabilities)
 
 
 def _journal(store: Store, entry: dict) -> None:
@@ -314,10 +357,27 @@ async def _route_split(
     top = [s for s, _sub, _a in alerts]
     run_ctx['alert_subjects'][feed.name] = alert_keys
     log.info('feed %s: %d alerte(s) (%s), %d en file', feed.name, len(alerts), kind, len(done_hashes))
+    has_cve = any(s.cves for s in top)
     report, md_path, tokens = await finalize_report(
         feed, top, [], settings, store, client, models,
         epss_map=epss_map, run_ctx=run_ctx, rules=rules, alert_kind=kind,
+        keep=lambda r: has_cve or _confirmed(r),
     )
+    if md_path is None:
+        # L'article disait « exploited » ; l'analyse n'y trouve ni identifiant, ni exploitation, ni composant du
+        # périmètre (rumeur, démonstration en laboratoire) : pas d'alerte, le sujet attend le digest.
+        for s, subj, _a in alerts:
+            store.queue_add(subj.id, item_hash(s.item), feed.name,
+                            _queue_payload(s, 'update' if subj.alerted_at or subj.digested_at else 'new'))
+        for entry in run_ctx['alert_journal'].pop(feed.name, []):
+            _journal(store, {**entry, 'action': 'reporté', 'code': 'alerte_non_confirmée'})
+        run_ctx['alert_subjects'].pop(feed.name, None)
+        store.mark_seen(feed.name, [item_hash(s.item) for s in top])
+        now = datetime.now().astimezone()
+        store.feed_state_update(feed.name, etag=etag, last_modified=last_modified,
+                                last_success=now.isoformat(), consecutive_failures=0)
+        log.info('feed %s: %d alerte(s) non confirmée(s) par l\'analyse, renvoyée(s) au digest (%d tokens)', feed.name, len(alerts), tokens)
+        return None
     M.ALERTS.labels(kind).inc()
     return report, md_path, tokens, [s.item for s in top], etag, last_modified
 
@@ -456,6 +516,7 @@ async def run_once(
     own_client = client is None
     reports: list[tuple[FeedReport, Path]] = []
     errors: list[str] = []
+    feed_errors: list[str] = []  # échecs de relevé isolés : journalisés et comptés, pas annoncés dans le salon
     # (feed, items, etag, last_modified) en attente de livraison
     pending: list[tuple[str, list, str | None, str | None]] = []
     tokens = 0
@@ -487,10 +548,16 @@ async def run_once(
                     pending.append((feed.name, items, etag, lm))
             except Exception as e:
                 log.exception('feed %s failed', feed.name)
-                errors.append(f'{feed.name}: {public_error(e)}')
-                st = store.feed_state(feed.name) or {}
-                if st.get('consecutive_failures', 0) >= settings.feed_failure_alert_after:
-                    errors.append(f'{feed.name}: flux en échec x{st["consecutive_failures"]} consécutifs (backoff actif)')
+                failures = (store.feed_state(feed.name) or {}).get('consecutive_failures', 0)
+                if isinstance(e, httpx.HTTPError) and failures:
+                    # relevé du flux en échec : un échec isolé se rattrape au cycle suivant. Une panne est annoncée
+                    # une fois, au N-ième échec d'affilée ; /feed list montre la suite.
+                    if failures != settings.feed_failure_alert_after:
+                        feed_errors.append(f'{feed.name}: {public_error(e)}')
+                    else:
+                        errors.append(f'{feed.name}: flux en échec x{failures} consécutifs ({public_error(e)}, backoff actif)')
+                else:
+                    errors.append(f'{feed.name}: {public_error(e)}')
     except Exception as e:
         log.exception('run failed')
         errors.append(f'pipeline: {public_error(e)}')
@@ -552,13 +619,13 @@ async def run_once(
                         # dead-letter : on marque vu pour ne pas re-brûler de tokens, mais on garde l'etag courant
                         store.feed_state_update(feed_name, etag=etag, last_modified=lm)
             try:
-                store.record_run(started, ok=not errors, error='\n'.join(errors) or None, tokens=tokens)
+                store.record_run(started, ok=not (errors or feed_errors), error='\n'.join(errors + feed_errors) or None, tokens=tokens)
             except Exception:
                 log.exception('record_run failed')
-        M.CYCLES.labels('ok' if not errors else 'error').inc()
+        M.CYCLES.labels('ok' if not (errors or feed_errors) else 'error').inc()
         if own_client and client is not None:
             await client.aclose()
         if own_store and store is not None:
             store.close()
-    log.info('run finished: %d report(s), %d error(s), %d tokens', len(reports), len(errors), tokens)
+    log.info('run finished: %d report(s), %d error(s), %d tokens', len(reports), len(errors) + len(feed_errors), tokens)
     return reports

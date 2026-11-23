@@ -20,6 +20,7 @@ from .discord import (
     _DELTA_LABELS,
     _clean_prose,
     _clen,
+    _count_label,
     _cut_on_word,
     _sentence,
     _short_url_label,
@@ -90,8 +91,14 @@ def _product(v: Vulnerability) -> str:
 MAX_PATCH = 24  # « 7.4.5-1 », « KB5041585 » : au-delà ce n'est plus une version, et la fiche déborderait
 
 
+_ANY_VERSION = re.compile(r'(?<![\w.])v?\d+(?:\.\d+)+[-\w]*')
+
+
 def _patch(v: Vulnerability, default: str) -> str:
-    return (_version(v.patch or '') or default)[:MAX_PATCH]
+    """La version en tête du champ, sinon la première qu'il contient (« KVM : 1.10.3+ (RM10…) » était affiché « non
+    communiqué »). Un champ sans version (« Mettre à jour ») reste un conseil, pas un correctif nommé."""
+    text = v.patch or ''
+    return (_version(text) or (m.group(0) if (m := _ANY_VERSION.search(text)) else '') or default)[:MAX_PATCH]
 
 
 def _exploitation(v: Vulnerability) -> str:
@@ -217,7 +224,7 @@ def _header(report: FeedReport, vulns: list[Vulnerability]) -> str:
         meta.append(f'🎯 {n_watch} dans votre périmètre')
     elif report.alert_kind in _KIND and vulns:
         meta.append('hors périmètre')
-    return (f'## {emoji} {label} — {_short(report.feed_name, 80)} · {len(vulns)} CVE\n-# ' + ' · '.join(meta))
+    return (f'## {emoji} {label} — {_short(report.feed_name, 80)} · {_count_label(vulns)}\n-# ' + ' · '.join(meta))
 
 
 def _card(v: Vulnerability, delta: str, default_patch: str) -> dict:
@@ -333,7 +340,7 @@ def _digest_messages(report: FeedReport) -> list[dict]:
         units.append(_Unit({'type': 14, 'divider': True, 'spacing': 1}))
         units += _text_units(f'### 🧾 Autres sujets ({len(others)})', [_item_line(it) for it in others])
     units.append(_Unit({'type': 14, 'divider': True, 'spacing': 1}))
-    footer = [f'{len(vulns)} CVE']
+    footer = [_count_label(vulns)]
     if others:
         footer.append(f'{len(others)} {_plural(len(others), ("autre sujet", "autres sujets"))}')
     footer.append('🧵 une question ? ouvre un fil sous ce message et mentionne le bot')

@@ -83,3 +83,13 @@ def test_each_model_gets_its_own_reasoning_effort():
     assert mistral_responses('cyber/mistral-large-4', s).settings == {'openai_reasoning_effort': 'high'}
     assert not mistral_responses('cyber/zai-glm-5-3', s).settings                         # pas listé : défaut du modèle
     assert Settings(mistral_api_key='k').reasoning_efforts == {}
+
+
+def test_reviewers_can_have_their_own_effort():
+    from cybernews_agent.pipeline import build_models
+
+    s = Settings(mistral_api_key='k', analyst_model='a', reviewer_models='r1,r2', reasoning_efforts='a=high,r1=max,r2=max',
+                 review_reasoning_efforts='r1=high')
+    models = build_models(s)
+    assert [models[n].settings['openai_reasoning_effort'] for n in ('analyst', 'r1', 'r2')] == ['high', 'high', 'max']
+    assert mistral_responses('r1', s).settings == {'openai_reasoning_effort': 'max'}     # hors relecture : le réglage du modèle

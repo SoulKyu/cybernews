@@ -136,3 +136,43 @@ async def test_split_alert_overflow_goes_to_digest_queue(tmp_path):
     reports = await run_once(settings, models=fake_models())
     assert len(reports) == 1
     assert len(queue_rows(settings)) == 3                                             # 2 alertés, 3 reportés au digest
+
+
+# --- une alerte que l'analyse ne confirme pas part au digest ---
+
+RUMOUR = ('AI model discovers 0-day vulnerabilities in a popular mobile OS', 'https://x.test/rumour',
+          'The model has found and exploited zero-day flaws during testing, according to its system card')
+
+
+def analyst_finding(vulns: list[dict]) -> dict:
+    from pydantic_ai.models.test import TestModel
+    from test_pipeline import report_args
+
+    return {**fake_models(), 'analyst': TestModel(custom_output_args={**report_args(), 'vulnerabilities': vulns})}
+
+
+@respx.mock
+async def test_an_alert_with_no_cve_no_confirmed_exploitation_and_no_perimeter_goes_to_the_digest(tmp_path):
+    """Le mot « exploited » dans un résumé suffisait : une rumeur sur un test en laboratoire est partie en alerte à 4 h."""
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(RUMOUR)))
+    settings = split_settings(tmp_path, {'a': A_URL})
+    unknown = [{'identifier': 'unknown', 'severity': 'unknown', 'affected': ['OS mobile populaire'], 'exploited_in_wild': False}]
+    assert await run_once(settings, models=analyst_finding(unknown)) == []           # pas d'alerte
+    assert [r['item']['title'] for r in queue_rows(settings)] == [RUMOUR[0]]         # mais rien n'est perdu : digest de 8 h
+    assert not list((settings.reports_dir / 'a').glob('*')) if (settings.reports_dir / 'a').exists() else True
+    st = Store(settings.db_path)
+    journal = st.decisions_search(feed='a')
+    st.close()
+    assert [(d['action'], d['code']) for d in journal] == [('reporté', 'alerte_non_confirmée')]
+    assert await run_once(settings, models=analyst_finding(unknown)) == []           # déjà vu : pas de seconde analyse
+    assert len(queue_rows(settings)) == 1
+
+
+@respx.mock
+async def test_a_flaw_without_cve_that_the_analysis_reports_as_exploited_still_alerts(tmp_path):
+    respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
+        ('Hackers exploit vendor cloud flaw to infect routers', 'https://x.test/routers', 'actively exploited in the wild'))))
+    settings = split_settings(tmp_path, {'a': A_URL})
+    found = [{'identifier': 'VENDOR-CLOUD-2026-11', 'severity': 'critical', 'affected': ['Routeurs X'], 'exploited_in_wild': True}]
+    reports = await run_once(settings, models=analyst_finding(found))
+    assert len(reports) == 1 and reports[0][0].alert_kind == 'alert' and queue_rows(settings) == []
