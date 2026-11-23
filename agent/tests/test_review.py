@@ -170,3 +170,23 @@ async def test_a_revision_is_asked_to_fix_only_the_blocking_issues_and_to_leave_
     assert [v.approved for v in reviews] == [False, True] and len(asked) == 1
     assert 'test en laboratoire' in asked[0] and '<source>S</source>' in asked[0] and '"attack_chain"' in asked[0]
     assert 'never mention the review' in asked[0].lower()
+
+
+async def test_a_reviewer_that_does_not_answer_in_time_does_not_hold_the_alert():
+    """Mesuré : un relecteur au raisonnement maximal a mis 9 minutes par relecture un jour de charge, 28 minutes pour l'alerte."""
+    import asyncio
+
+    import pytest
+    from pydantic_ai.models.function import FunctionModel
+
+    async def hangs(messages, info):
+        await asyncio.sleep(5)
+
+    settings = make_settings(reviewer_models='slow,r1', review_timeout_s=0.05)
+    report, reviews, _ = await review_and_fix(draft(), settings, analyst_model=TestModel(custom_output_args=report_args()),
+                                              reviewer_models={'slow': FunctionModel(hangs), 'r1': TestModel(custom_output_args=verdict_args(True, 'r1'))},
+                                              analyst_deps=make_deps(settings))
+    assert [v.reviewer_model for v in reviews] == ['r1'] and reviews[0].approved
+    with pytest.raises(TimeoutError):                                    # aucun avis : on ne publie pas sans relecture
+        await review_and_fix(draft(), make_settings(reviewer_models='slow', review_timeout_s=0.05), analyst_model=TestModel(custom_output_args=report_args()),
+                             reviewer_models={'slow': FunctionModel(hangs)}, analyst_deps=make_deps(settings))

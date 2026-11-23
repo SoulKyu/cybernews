@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from datetime import datetime
 
 from pydantic_ai import Agent
@@ -6,6 +8,8 @@ from pydantic_ai.models import Model
 from .agent import AnalystDeps, build_analyst
 from .config import Settings
 from .report import FeedReport, ReviewVerdict, review_view
+
+log = logging.getLogger('cybernews.review')
 
 REVIEWER_PROMPT = """You are a senior security reviewer checking a CTI report draft before publication.
 
@@ -33,6 +37,14 @@ change nothing else. Write it as a first version: never mention the review, a co
 verified about your own text, in any field. A detail the source does not give is left out, or stated once as unknown —
 never "to be completed". The FACTS are established: align the report with them.
 """
+
+
+async def _review(model: Model, text: str, timeout_s: float):
+    try:
+        async with asyncio.timeout(timeout_s):
+            return await build_reviewer(model).run(text)
+    except TimeoutError:
+        return None
 
 
 def build_reviewer(model: Model) -> Agent[None, ReviewVerdict]:
@@ -63,11 +75,18 @@ async def review_and_fix(
     history = None
     for iteration in range(settings.review_max_iterations):
         rejected: list[ReviewVerdict] = []
-        for name in settings.reviewer_models:
-            if name not in reviewer_models:
-                raise ValueError(f'reviewer model {name!r} has no model instance in reviewer_models')
-            reviewer = build_reviewer(reviewer_models[name])
-            result = await reviewer.run(f'{context}\n\n<draft>\n{review_view(current)}\n</draft>'.strip())
+        missing = [name for name in settings.reviewer_models if name not in reviewer_models]
+        if missing:
+            raise ValueError(f'reviewer model {missing[0]!r} has no model instance in reviewer_models')
+        text = f'{context}\n\n<draft>\n{review_view(current)}\n</draft>'.strip()
+        # en parallèle et bornés : un relecteur lent ou muet ne retient pas l'alerte, les autres avis suffisent
+        results = await asyncio.gather(*(_review(reviewer_models[name], text, settings.review_timeout_s) for name in settings.reviewer_models))
+        if not any(results):
+            raise TimeoutError(f'no reviewer answered within {settings.review_timeout_s:.0f}s')
+        for name, result in zip(settings.reviewer_models, results):
+            if result is None:
+                log.warning('relecteur %s : pas de réponse en %.0f s, avis ignoré pour cette passe', name, settings.review_timeout_s)
+                continue
             verdict = result.output
             verdict.approved = not verdict.issues  # une remarque sans point bloquant ne relance pas une révision
             verdict.reviewer_model = name  # pinned by code

@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     fetch_timeout_s: float = 30.0
     fetch_max_bytes: int = 2_000_000
     review_max_iterations: int = Field(default=3, ge=1)  # >=1: never publish unreviewed
+    review_timeout_s: float = 300.0  # par relecteur et par passe ; au-delà son avis est ignoré (les autres suffisent)
     # FR-A: enrichissement déterministe CVE (KEV CISA + EPSS)
     enrichment_enabled: bool = True
     kev_url: str = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
