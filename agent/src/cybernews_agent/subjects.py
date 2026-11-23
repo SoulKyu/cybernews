@@ -67,6 +67,8 @@ def decide(subject: Subject, critical: bool) -> str:
 # Journal des décisions : action affichée + code de motif. Les libellés sont produits ICI, jamais par un modèle.
 REASON_LABELS = {
     'exploitée_nouvelle': "exploitation active (KEV ou « dans la nature ») sur un sujet jamais alerté : alerte immédiate",
+    'alerte_non_confirmée': "l'article parlait d'exploitation, mais l'analyse n'a trouvé ni identifiant, ni exploitation, "
+                            "ni composant du périmètre : renvoyé au digest",
     'exploitée_cve_nouvelle': "exploitation active, avec une CVE jamais alertée dans un sujet déjà alerté : alerte immédiate",
     'devenue_exploitée': "sujet déjà publié au digest, devenu exploité (ou avec une CVE exploitée nouvelle) : escalade",
     'nouveau_non_exploité': "nouveau sujet sans exploitation active : mis en file pour le digest de 8 h",

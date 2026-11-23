@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from .stix import write_stix
 from .subjects import MAX_SUBJECT_CVES, Subject, decide, explain, has_patch_hint, material_state, title_key
 from .triage import ScoredItem, dedup_key, is_kev_or_itw, normalize_title, rank, score_item
 from .perimeter import perimeter_tags
+from .watchlist import _CVE_LIKE_RE as ADVISORY_ID
 from .watchlist import compile_rules
 import hashlib
 
@@ -171,7 +173,8 @@ async def finalize_report(
     rules: list,
     alert_kind: str = '',
     extra_changes: list[Change] | None = None,
-) -> tuple[FeedReport, Path, int]:
+    keep: Callable[[FeedReport], bool] | None = None,
+) -> tuple[FeedReport, Path | None, int]:
     """Analyse (analyste + revue), enrichissement, écriture md/json/stix et enregistrement d'un rapport."""
     # FR-E: mémoire — couverture précédente dans le prompt
     prev_id = store.last_report_id(feed.name)
@@ -244,6 +247,8 @@ async def finalize_report(
     report.changes = compute_changes(report, previous) + list(extra_changes or [])
     report.alert_kind = alert_kind
     report.run_tokens = tokens
+    if keep is not None and not keep(report):  # rien n'est écrit ni enregistré : l'appelant décide de la suite
+        return report, None, tokens
 
     out_dir = settings.reports_dir / feed.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -271,6 +276,12 @@ async def finalize_report(
         ],
     )
     return report, md_path, tokens
+
+
+def _confirmed(report: FeedReport) -> bool:
+    """L'analyse confirme qu'il y a de quoi alerter : un identifiant d'avis, une exploitation, ou un composant du périmètre."""
+    return any(ADVISORY_ID.match(v.identifier) or v.exploited_in_wild or v.kev_listed or v.watch_tags
+               for v in report.vulnerabilities)
 
 
 def _journal(store: Store, entry: dict) -> None:
@@ -345,10 +356,27 @@ async def _route_split(
     top = [s for s, _sub, _a in alerts]
     run_ctx['alert_subjects'][feed.name] = alert_keys
     log.info('feed %s: %d alerte(s) (%s), %d en file', feed.name, len(alerts), kind, len(done_hashes))
+    has_cve = any(s.cves for s in top)
     report, md_path, tokens = await finalize_report(
         feed, top, [], settings, store, client, models,
         epss_map=epss_map, run_ctx=run_ctx, rules=rules, alert_kind=kind,
+        keep=lambda r: has_cve or _confirmed(r),
     )
+    if md_path is None:
+        # L'article disait « exploited » ; l'analyse n'y trouve ni identifiant, ni exploitation, ni composant du
+        # périmètre (rumeur, démonstration en laboratoire) : pas d'alerte, le sujet attend le digest.
+        for s, subj, _a in alerts:
+            store.queue_add(subj.id, item_hash(s.item), feed.name,
+                            _queue_payload(s, 'update' if subj.alerted_at or subj.digested_at else 'new'))
+        for entry in run_ctx['alert_journal'].pop(feed.name, []):
+            _journal(store, {**entry, 'action': 'reporté', 'code': 'alerte_non_confirmée'})
+        run_ctx['alert_subjects'].pop(feed.name, None)
+        store.mark_seen(feed.name, [item_hash(s.item) for s in top])
+        now = datetime.now().astimezone()
+        store.feed_state_update(feed.name, etag=etag, last_modified=last_modified,
+                                last_success=now.isoformat(), consecutive_failures=0)
+        log.info('feed %s: %d alerte(s) non confirmée(s) par l\'analyse, renvoyée(s) au digest (%d tokens)', feed.name, len(alerts), tokens)
+        return None
     M.ALERTS.labels(kind).inc()
     return report, md_path, tokens, [s.item for s in top], etag, last_modified
 
@@ -487,6 +515,7 @@ async def run_once(
     own_client = client is None
     reports: list[tuple[FeedReport, Path]] = []
     errors: list[str] = []
+    feed_errors: list[str] = []  # échecs de relevé isolés : journalisés et comptés, pas annoncés dans le salon
     # (feed, items, etag, last_modified) en attente de livraison
     pending: list[tuple[str, list, str | None, str | None]] = []
     tokens = 0
@@ -518,10 +547,16 @@ async def run_once(
                     pending.append((feed.name, items, etag, lm))
             except Exception as e:
                 log.exception('feed %s failed', feed.name)
-                errors.append(f'{feed.name}: {public_error(e)}')
-                st = store.feed_state(feed.name) or {}
-                if st.get('consecutive_failures', 0) >= settings.feed_failure_alert_after:
-                    errors.append(f'{feed.name}: flux en échec x{st["consecutive_failures"]} consécutifs (backoff actif)')
+                failures = (store.feed_state(feed.name) or {}).get('consecutive_failures', 0)
+                if isinstance(e, httpx.HTTPError) and failures:
+                    # relevé du flux en échec : un échec isolé se rattrape au cycle suivant. Une panne est annoncée
+                    # une fois, au N-ième échec d'affilée ; /feed list montre la suite.
+                    if failures != settings.feed_failure_alert_after:
+                        feed_errors.append(f'{feed.name}: {public_error(e)}')
+                    else:
+                        errors.append(f'{feed.name}: flux en échec x{failures} consécutifs ({public_error(e)}, backoff actif)')
+                else:
+                    errors.append(f'{feed.name}: {public_error(e)}')
     except Exception as e:
         log.exception('run failed')
         errors.append(f'pipeline: {public_error(e)}')
@@ -583,13 +618,13 @@ async def run_once(
                         # dead-letter : on marque vu pour ne pas re-brûler de tokens, mais on garde l'etag courant
                         store.feed_state_update(feed_name, etag=etag, last_modified=lm)
             try:
-                store.record_run(started, ok=not errors, error='\n'.join(errors) or None, tokens=tokens)
+                store.record_run(started, ok=not (errors or feed_errors), error='\n'.join(errors + feed_errors) or None, tokens=tokens)
             except Exception:
                 log.exception('record_run failed')
-        M.CYCLES.labels('ok' if not errors else 'error').inc()
+        M.CYCLES.labels('ok' if not (errors or feed_errors) else 'error').inc()
         if own_client and client is not None:
             await client.aclose()
         if own_store and store is not None:
             store.close()
-    log.info('run finished: %d report(s), %d error(s), %d tokens', len(reports), len(errors), tokens)
+    log.info('run finished: %d report(s), %d error(s), %d tokens', len(reports), len(errors) + len(feed_errors), tokens)
     return reports

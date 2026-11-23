@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     # FR-D: observabilité + santé des feeds
     metrics_enabled: bool = True
     metrics_port: int = 8080
-    feed_failure_alert_after: int = 3  # alertes Discord après N échecs consécutifs d'un flux
+    feed_failure_alert_after: int = 2  # une panne de flux est annoncée une fois, au N-ième échec consécutif
     discord_fail_mark_seen_after: int = 3  # après N cycles en échec de livraison Discord, on marque vu (dead-letter)
     # FR-E: mémoire / delta entre rapports
     memory_days: int = 7

@@ -107,11 +107,14 @@ async def test_run_once_discord_alert_on_failure(tmp_path):
         data_dir=tmp_path / 'data',
         reports_dir=tmp_path / 'reports',
         discord_webhook_url='https://discord.com/api/webhooks/1/abc',
+        enrichment_enabled=False,  # seul le flux est en panne
     )
-    reports = await run_once(settings, models=fake_models())
-    assert reports == []
-    assert webhook.called
-    assert b'ERREUR' in webhook.calls.last.request.content
+    assert await run_once(settings, models=fake_models()) == []
+    assert not webhook.called                       # un échec isolé se rattrape au cycle suivant : pas de message
+    assert await run_once(settings, models=fake_models()) == []
+    assert webhook.call_count == 1 and b'ERREUR' in webhook.calls.last.request.content and b'x2' in webhook.calls.last.request.content
+    assert await run_once(settings, models=fake_models()) == []
+    assert webhook.call_count == 1                  # une annonce par panne, pas une par cycle
 
 
 @respx.mock
