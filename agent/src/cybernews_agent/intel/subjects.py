@@ -1,12 +1,13 @@
 """Sous-projet A : sujets, déduplication et décision d'acheminement. Pur, sans I/O.
 
-Ne pas importer triage/feeds ici : store importe ce module, et triage → feeds → store (cycle).
+Ne pas importer triage/feeds ici : store importe ce module, et triage → feeds → store (cycle). normalize_title vient de watchlist (feuille).
 """
 
 import hashlib
-import re
-import unicodedata
 from dataclasses import dataclass
+from typing import Literal
+
+from .watchlist import normalize_title
 
 PATCH_HINTS = ('patch', 'fixed in', 'security update', 'correctif', 'mise à jour de sécurité')
 # Un article qui cite plus de CVE que ça (récapitulatif type Patch Tuesday) ne fusionne pas des sujets sans rapport
@@ -27,14 +28,9 @@ class Subject:
     fresh_cve: bool = False  # l'élément cite une CVE jamais alertée
 
 
-def _norm(title: str) -> str:  # même normalisation que triage.normalize_title (dupliquée : cycle d'imports)
-    t = unicodedata.normalize('NFKD', title.lower())
-    return re.sub(r'[^a-z0-9]+', ' ', t).strip()
-
-
 def title_key(title: str, item_hash: str) -> str:
     """Clé de sujet sans CVE. Titre vide après normalisation : clé propre à l'élément (jamais de fusion)."""
-    norm = _norm(title)
+    norm = normalize_title(title)
     if not norm:
         return f'item:{item_hash}'
     return 'title:' + hashlib.sha256(norm.encode()).hexdigest()[:16]
@@ -51,7 +47,10 @@ def material_state(*, kev: bool, epss: float, patch_hint: bool, epss_delta: floa
     return (int(kev), bucket, int(patch_hint))
 
 
-def decide(subject: Subject, critical: bool) -> str:
+DecisionAction = Literal['alerte', 'escalade', 'digest', 'ignoré', 'reporté', 'digest_publié']
+DECISION_ACTIONS = ('alerte', 'escalade', 'digest', 'ignoré', 'reporté', 'digest_publié')  # = get_args(DecisionAction)
+
+def decide(subject: Subject, critical: bool) -> DecisionAction:
     """'alert' | 'escalade' | 'queue' | 'ignore' pour un élément rattaché à `subject`."""
     if critical:
         if subject.alerted_at and not subject.fresh_cve:  # un 0-day qui cite une vieille CVE alertée reste alertable
@@ -81,10 +80,9 @@ REASON_LABELS = {
     'alerte_non_livrée': "alerte décidée mais jamais livrée (Discord en échec répété, abandonnée par le dead-letter)",
     'publié_au_digest': "publié dans le digest quotidien",
 }
-DECISION_ACTIONS = ('alerte', 'escalade', 'digest', 'ignoré', 'reporté', 'digest_publié')
 
 
-def explain(subject: Subject, critical: bool, action: str) -> tuple[str, str]:
+def explain(subject: Subject, critical: bool, action: DecisionAction) -> tuple[str, str]:
     """(action du journal, code de motif) pour le résultat de `decide`. Le plafond et le doublon de cycle,
     décidés plus tard par le pipeline, remplacent ce couple (`reporté`/`surplus_alertes`, `ignoré`/`doublon_du_cycle`)."""
     if action == 'alert':

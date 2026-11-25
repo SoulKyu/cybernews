@@ -3,10 +3,10 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import respx
-from test_pipeline import fake_models
+from conftest import fake_models
 from test_split_delivery import A_URL, B_URL, MINOR, rss, split_settings
 
-from cybernews_agent.digest import digest_due, maybe_run_digest, run_digest
+from cybernews_agent.delivery.digest import digest_due, maybe_run_digest, run_digest
 from cybernews_agent.pipeline import run_once
 from cybernews_agent.store import Store
 
@@ -71,8 +71,8 @@ async def test_digest_caps_detailed_items(tmp_path):
 
 
 async def test_digest_failed_delivery_keeps_queue(tmp_path, monkeypatch):
-    from cybernews_agent import digest
-    from cybernews_agent.discord import DeliveryResult
+    from cybernews_agent.delivery import digest
+    from cybernews_agent.delivery.discord import DeliveryResult
 
     async def failing(*_a, **_k):
         return [DeliveryResult(False)]
@@ -98,7 +98,7 @@ def test_digest_due_rules():
 
 
 async def test_maybe_run_digest_noop_in_legacy_mode(tmp_path):
-    from test_pipeline import make_settings, write_feeds
+    from conftest import make_settings, write_feeds
 
     settings = make_settings(tmp_path, write_feeds(tmp_path, {'a': A_URL}))  # legacy
     assert await maybe_run_digest(settings, now=datetime(2026, 11, 7, 9, tzinfo=PARIS), models=fake_models()) is None
@@ -134,8 +134,8 @@ async def test_maybe_run_digest_empty_queue_still_marks_day(tmp_path):
 async def test_digest_failure_backs_off_instead_of_retrying_every_cycle(tmp_path, monkeypatch):
     from datetime import timedelta
 
-    from cybernews_agent import digest
-    from cybernews_agent.discord import DeliveryResult
+    from cybernews_agent.delivery import digest
+    from cybernews_agent.delivery.discord import DeliveryResult
 
     calls = []
 
@@ -157,7 +157,7 @@ async def test_digest_failure_backs_off_instead_of_retrying_every_cycle(tmp_path
 async def test_digest_exception_also_backs_off(tmp_path, monkeypatch):
     import pytest
 
-    from cybernews_agent import digest
+    from cybernews_agent.delivery import digest
 
     async def boom(*_a, **_k):
         raise RuntimeError('llm down')
@@ -174,7 +174,7 @@ async def test_digest_exception_also_backs_off(tmp_path, monkeypatch):
 
 
 async def test_digest_line_cap_keeps_the_surplus_queued(tmp_path, monkeypatch):
-    from cybernews_agent import digest
+    from cybernews_agent.delivery import digest
 
     monkeypatch.setattr(digest, 'DIGEST_MAX_LINES', 10)
     items = [(f'CVE-2026-{5000 + i} minor flaw {i}', f'https://x.test/{i}', 'bug') for i in range(40)]
@@ -189,8 +189,8 @@ async def test_digest_line_cap_keeps_the_surplus_queued(tmp_path, monkeypatch):
 async def test_digest_dead_letter_after_repeated_failures(tmp_path, monkeypatch):
     from datetime import timedelta
 
-    from cybernews_agent import digest
-    from cybernews_agent.discord import DeliveryResult
+    from cybernews_agent.delivery import digest
+    from cybernews_agent.delivery.discord import DeliveryResult
 
     calls = []
 

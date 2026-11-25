@@ -28,7 +28,7 @@ from pydantic_ai.messages import TextPart, UserPromptPart
 
 from . import followup
 from . import metrics as M
-from .agent import AgentDeps, build_agent, plain_words
+from .agent import AgentDeps, ConversationState, build_agent, plain_words
 from .arr import ArrClients
 from .config import Settings
 from .jellyfin import JellyfinError, verify_token
@@ -83,12 +83,14 @@ class App:
         self.client = httpx.AsyncClient(timeout=settings.fetch_timeout_s)
         self.clients = ArrClients.from_settings(settings, self.client)
         self.rate = RateLimiter(settings.user_cooldown_s, settings.global_per_minute)
+        # plafond global seul (cooldown 0) sur les échanges de jeton : pas de session avant, donc pas de clé par utilisateur
+        self.sso_rate = RateLimiter(0, settings.global_per_minute)
         self.static = load_static()
         self.sem = asyncio.Semaphore(settings.max_concurrent)
         self.thread_locks: dict[str, asyncio.Lock] = {}
         # État de conversation par utilisateur (numéro de tour, actions en attente de confirmation, dernière recherche
         # manuelle). En mémoire : un redémarrage du pod annule les propositions en attente, ce qui est le bon défaut.
-        self.states: dict[str, dict[str, Any]] = {}
+        self.states: dict[str, ConversationState] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def lock_for(self, thread_id: str) -> asyncio.Lock:
@@ -143,6 +145,9 @@ async def api_sso(app: App, old_token: str | None, jellyfin_token: str) -> Reply
     if old_token:  # une session par navigateur : celle du compte précédent ne survit pas à un changement d'utilisateur
         app.store.delete_session(hash_token(old_token))
     stale = bool(old_token)
+    if not app.sso_rate.allow('sso', time.time()):
+        M.LOGINS.labels(status='rate_limited').inc()
+        return Reply(429, {'error': 'Doucement, attends quelques secondes avant de réessayer.'}, clear_cookie=stale)
     try:
         user = await verify_token(app.client, app.settings.jellyfin_url, jellyfin_token)
     except JellyfinError as e:
@@ -197,7 +202,8 @@ async def api_status(app: App, token: str | None) -> Reply:
     user = session_user(app, token)
     if user is None:
         return Reply(401, {'error': 'Session expirée.'}, clear_cookie=bool(token))
-    return Reply(200, {'step': app.states.get(f'jf:{user[0]}', {}).get('step')})
+    state = app.states.get(f'jf:{user[0]}')
+    return Reply(200, {'step': state.step if state is not None else None})
 
 
 async def api_followups(app: App, token: str | None) -> Reply:
@@ -222,12 +228,15 @@ async def api_followups(app: App, token: str | None) -> Reply:
 async def api_admin(app: App, jellyfin_token: str) -> Reply:
     """Vue de suivi, réservée aux administrateurs de Jellyfin. Le droit est redemandé à Jellyfin à chaque fois,
     avec le jeton de la session Jellyfin du navigateur : il n'est jamais mémorisé ici."""
+    if not app.sso_rate.allow('admin', time.time()):  # même plafond global que /api/sso : vérification amont coûteuse
+        return Reply(429, {'error': 'Doucement, attends quelques secondes avant de réessayer.'})
     try:
         user = await verify_token(app.client, app.settings.jellyfin_url, jellyfin_token)
     except JellyfinError:
         return Reply(503, {'error': 'Connexion impossible pour le moment. Réessaie dans un instant.'})
     if user is None or not user.admin:
         return Reply(403, {'error': 'Réservé à l’administrateur de LA TV.'})
+    app.audit(user.name, 'admin_view', 'consultation du suivi')
     return Reply(200, app.store.admin_overview())
 
 
@@ -279,8 +288,8 @@ async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
     model = mistral_responses(s.agent_model, s)
     agent: Agent[AgentDeps, str] = build_agent(model)
     history = app.store.load_history(thread_id)[-(s.context_turns * 2):] or None
-    state = app.states.setdefault(thread_id, {'turn': 0})
-    state['turn'] += 1  # une action proposée à un tour ne peut être confirmée qu'au tour suivant (agent.py)
+    state = app.states.setdefault(thread_id, ConversationState(turn=0))
+    state.turn += 1  # une action proposée à un tour ne peut être confirmée qu'au tour suivant (agent.py)
     deps = AgentDeps(clients=app.clients, settings=s, state=state,
                      audit=lambda action, detail: app.audit(sender, action, detail),
                      follow=lambda label, ref: app.store.add_followup(thread_id, sender, label, ref))
@@ -288,7 +297,7 @@ async def run_agent(app: App, thread_id: str, sender: str, text: str) -> str:
         async with asyncio.timeout(s.agent_timeout_s):
             result = await agent.run(text, deps=deps, message_history=history)
     finally:
-        state.pop('step', None)  # plus rien en cours : la page revient à son message d'attente ordinaire
+        state.step = None  # plus rien en cours : la page revient à son message d'attente ordinaire
     app.add_tokens(result.usage.total_tokens)
     messages = result.all_messages()
     for part in messages[-1].parts if messages else []:

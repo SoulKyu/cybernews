@@ -6,7 +6,7 @@ from pydantic_ai.models.test import TestModel
 
 from cybernews_agent.config import Settings
 from cybernews_agent.watcher import watch
-from test_pipeline import FIXTURE, fake_models, make_settings, write_feeds
+from conftest import FIXTURE, fake_models, make_settings, write_feeds
 
 GOOD_URL = 'https://example.com/rss'
 

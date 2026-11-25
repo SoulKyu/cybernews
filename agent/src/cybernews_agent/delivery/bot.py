@@ -13,24 +13,30 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from typing import Literal
 from datetime import datetime, timedelta
 
 import discord
 from discord import app_commands
 
-from .architecture import EXPOSURES, Architecture
-from .config import Settings
+from .. import metrics as M
+from ..intel.architecture import EXPOSURES, MAX_ALIASES, Architecture, Component, Layer
+from ..config import FeedConfig, Settings
 import httpx
 
 from . import analyse as analyse_mod
-from . import feeds as feeds_mod
+from .. import feeds as feeds_mod
 from . import qa as qa_mod
-from .discord import CONTENT_MAX, _truncate
-from .models import mistral_responses
+from .discord import CONTENT_MAX
+from .discord_text import truncate
+from ..errors import UserInputError
+from ..models import mistral_responses
+from ..bootstrap import load_architecture
+from .limits import RateLimiter
 from . import why as why_mod
-from .report import md_escape
-from .store import Store
-from .watchlist import MIN_LEN, compile_rules, match_text, normalize
+from ..export.report import md_escape
+from ..store import Store
+from ..intel.watchlist import MIN_LEN, compile_rules, match_text, normalize
 
 log = logging.getLogger('cybernews.bot')
 
@@ -38,7 +44,6 @@ log = logging.getLogger('cybernews.bot')
 MUTATING = frozenset({'feed pause', 'feed resume', 'feed add', 'feed remove', 'whitelist add', 'whitelist remove',
                       'arch add', 'arch edit', 'arch remove', 'arch layer'})
 MAX_PATTERN_LEN = 100
-MAX_ALIASES = 10
 PUBLIC_HELP = 'Afficher la réponse à tout le salon (défaut : visible par toi seul)'
 MAX_PAUSE_S = 30 * 86400
 _DURATION_RE = re.compile(r'^(\d{1,3})\s*([mhd])$', re.IGNORECASE)
@@ -57,49 +62,30 @@ class CmdContext:
     is_manager: bool = False  # interaction.permissions.manage_guild : calculé par Discord dans le payload
 
 
+ReplyStatus = Literal['ok', 'denied', 'rate_limited', 'duplicate', 'bad_request', 'error', 'unknown']
+
+
 @dataclass(frozen=True)
 class CmdReply:
     content: str
-    status: str = 'ok'  # ok | denied | rate_limited | duplicate | bad_request | error | unknown
+    status: ReplyStatus = 'ok'
     file: tuple[str, bytes] | None = None  # (nom, contenu) : pièce jointe (export de la carte)
     long: bool = False  # réponse découpée en plusieurs messages au lieu d'être tronquée (/analyse)
     anchor: str | None = None  # contexte Q&A : un fil ouvert sous cette réponse, si elle est publique, obtient des réponses
     thread: str | None = None  # nom du fil : réponse publique = son premier paragraphe dans le salon, la suite dans ce fil
 
 
-class RateLimiter:
-    """Cooldown par utilisateur + plafond global par minute, en mémoire (1 replica, PVC RWO)."""
-
-    def __init__(self, cooldown_s: float, per_minute: int) -> None:
-        self.cooldown_s = cooldown_s
-        self.per_minute = per_minute
-        self._last: dict[str, float] = {}
-        self._global: list[float] = []
-
-    def allow(self, user_id: str, now: float) -> bool:
-        self._global = [t for t in self._global if now - t < 60]
-        if len(self._global) >= self.per_minute:
-            return False
-        last = self._last.get(user_id)
-        if last is not None and now - last < self.cooldown_s:
-            return False
-        if len(self._last) > 1000:  # borne mémoire : on oublie les utilisateurs inactifs
-            self._last = {u: t for u, t in self._last.items() if now - t < 3600}
-        self._last[user_id] = now
-        self._global.append(now)
-        return True
-
-
-_limiter: RateLimiter | None = None
-
-
-def _get_limiter(settings: Settings) -> RateLimiter:
+def _ensure_limiter(settings: Settings) -> RateLimiter:
+    """Limiter process-wide, reconstruit si les réglages changent (recharge à chaud) :
+    l'état de cooldown en cours est alors volontairement reparti de zéro — logué, pas silencieux."""
     global _limiter
     if (
         _limiter is None
         or _limiter.cooldown_s != settings.bot_command_cooldown_s
         or _limiter.per_minute != settings.bot_max_commands_per_min
     ):
+        if _limiter is not None:
+            log.warning('rate-limit: réglages changés, état de cooldown remis à zéro')
         _limiter = RateLimiter(settings.bot_command_cooldown_s, settings.bot_max_commands_per_min)
     return _limiter
 
@@ -110,11 +96,11 @@ def reset_rate_limit() -> None:
     _limiter = None
 
 
-async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
+async def handle(ctx: CmdContext, settings: Settings, store: Store) -> CmdReply:
     """Point d'entrée unique. Guards dans l'ordre : guilde → canal admin → MANAGE_GUILD →
     idempotence → rate-limit → commande. Toute interaction est auditée dans bot_commands."""
 
-    def deny(content: str, status: str = 'denied', error: str | None = None) -> CmdReply:
+    def deny(content: str, status: ReplyStatus = 'denied', error: str | None = None) -> CmdReply:
         reply = CmdReply(content, status=status)
         try:
             _record(store, ctx, reply, error)
@@ -135,8 +121,8 @@ async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
         #    salon, réglé dans Discord, fait foi
         if not ctx.is_manager and not settings.discord_admin_channel_open:
             return deny('Permission `Gérer le serveur` requise.')
-    from . import metrics as M
 
+    error = None
     try:
         # 4. idempotence, claim-then-execute : l'interaction est réservée AVANT exécution, donc un retry
         #    Discord arrivant pendant une commande lente est reconnu et ne ré-exécute pas la mutation.
@@ -148,11 +134,12 @@ async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
             M.BOT_COMMANDS.labels(ctx.command, 'duplicate').inc()  # visible, sans réécrire l'audit
             return CmdReply('Commande déjà traitée.', status='duplicate')
         # 5. rate-limit (mémoire)
-        if not _get_limiter(settings).allow(ctx.user_id, time.monotonic()):
+        if not _ensure_limiter(settings).allow(ctx.user_id, time.monotonic()):
             reply = CmdReply('Trop de commandes — réessaie dans quelques secondes.', status='rate_limited')
         else:
-            reply = await _dispatch(ctx, store, settings)
-        error = None
+            reply = await _dispatch(ctx, settings, store)
+    except UserInputError as e:  # saisie invalide : le message est affichable tel quel
+        reply = CmdReply(str(e), status='bad_request')
     except Exception as e:
         log.exception('bot command %s failed', ctx.command)
         reply, error = CmdReply('Erreur interne — voir les logs du pod.', status='error'), f'{type(e).__name__}: {e}'
@@ -165,7 +152,6 @@ async def handle(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
 
 
 def _record(store: Store, ctx: CmdContext, reply: CmdReply, error: str | None = None) -> None:
-    from . import metrics as M
 
     M.BOT_COMMANDS.labels(ctx.command, reply.status).inc()
     store.bot_command_record(
@@ -175,7 +161,7 @@ def _record(store: Store, ctx: CmdContext, reply: CmdReply, error: str | None = 
     )
 
 
-async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdReply:
+async def _dispatch(ctx: CmdContext, settings: Settings, store: Store) -> CmdReply:
     match ctx.command:
         case 'stats':
             return _stats(store, settings)
@@ -196,16 +182,16 @@ async def _dispatch(ctx: CmdContext, store: Store, settings: Settings) -> CmdRep
             )
         case 'whitelist remove':
             return _whitelist_remove(store, settings, ctx.options.get('pattern', ''))
-    if ctx.command == 'feed add':
-        return await _feed_add(store, settings, ctx.options, ctx.user_id)
-    if ctx.command == 'feed remove':
-        return _feed_remove(store, settings, ctx.options.get('name', ''))
-    if ctx.command == 'why':
-        return await _why(store, settings, ctx.options.get('question', ''), ctx.user_id)
-    if ctx.command == 'analyse':
-        return await _analyse(store, settings, ctx.options.get('sujet', ''), ctx.user_id)
-    if ctx.command.startswith('arch '):
-        return _arch_dispatch(ctx, store, settings)
+        case 'feed add':
+            return await _feed_add(store, settings, ctx.options, ctx.user_id)
+        case 'feed remove':
+            return _feed_remove(store, settings, ctx.options.get('name', ''))
+        case 'why':
+            return await _why(store, settings, ctx.options.get('question', ''), ctx.user_id)
+        case 'analyse':
+            return await _analyse(settings, store, ctx.options.get('sujet', ''), ctx.user_id)
+        case cmd if cmd.startswith('arch '):
+            return _arch_dispatch(ctx, store, settings)
     return CmdReply('Commande inconnue.', status='unknown')
 
 
@@ -237,6 +223,7 @@ def _health(st: dict) -> str:
         try:
             when = datetime.fromisoformat(st[key]) if st.get(key) else None
         except ValueError:
+            log.warning('feed state: %s illisible en base (%r), ignoré', key, st.get(key))
             return None
         return when if when and when > now else None
 
@@ -296,16 +283,21 @@ def _cve(store: Store, raw: str) -> CmdReply:
     return CmdReply('\n'.join(lines))
 
 
-def _feed_names(settings: Settings, store: Store) -> list[str]:
+def _all_feeds(settings: Settings, store: Store) -> list[FeedConfig]:
+    """feeds.yaml peut être illisible : on dégrade en liste vide plutôt que 'Erreur interne'."""
     try:
-        return [f.name for f in feeds_mod.all_feeds(settings, store)]
+        return feeds_mod.all_feeds(settings, store)
     except Exception:
         log.exception('feeds.yaml illisible')
         return []
 
 
+def _feed_names(settings: Settings, store: Store) -> list[str]:
+    return [f.name for f in _all_feeds(settings, store)]
+
+
 def _feed_list(store: Store, settings: Settings) -> CmdReply:
-    feeds = feeds_mod.all_feeds(settings, store)
+    feeds = _all_feeds(settings, store)
     if not feeds:
         return CmdReply('Aucun flux configuré : ajoute-en un avec `/feed add`.', status='bad_request')
     lines = [f'**Flux** ({len(feeds)} sur {settings.feeds_max} au maximum)']
@@ -329,7 +321,7 @@ async def _feed_add(store: Store, settings: Settings, o: dict[str, str], user_id
         weight = float(o.get('weight') or 1.0)
     except ValueError:
         weight = -1.0
-    existing = feeds_mod.all_feeds(settings, store)
+    existing = _all_feeds(settings, store)
     if not FEED_NAME.fullmatch(name):
         return CmdReply('Le nom du flux : 2 à 32 caractères, minuscules, chiffres et tirets (ex. `blog-secu`).', status='bad_request')
     if name in {f.name for f in existing}:
@@ -345,7 +337,7 @@ async def _feed_add(store: Store, settings: Settings, o: dict[str, str], user_id
     try:
         async with httpx.AsyncClient() as client:
             title, items = await feeds_mod.validate_feed(url, settings, client)
-    except ValueError as e:
+    except UserInputError as e:
         return CmdReply(f'Flux refusé : {e}', status='bad_request')
     store.feed_add(name, url, category, weight, user_id)
     store.mark_seen(name, [feeds_mod.item_hash(it) for it in items])
@@ -463,7 +455,6 @@ def _whitelist_remove(store: Store, settings: Settings, pattern: str) -> CmdRepl
 
 
 async def _why(store: Store, settings: Settings, question: str, user_id: str = '') -> CmdReply:
-    from . import metrics as M
 
     if not settings.why_enabled:
         return CmdReply('`/why` est désactivé (`WHY_ENABLED=false`).', status='bad_request')
@@ -477,17 +468,17 @@ async def _why(store: Store, settings: Settings, question: str, user_id: str = '
     return CmdReply(text)
 
 
-async def _analyse(store: Store, settings: Settings, subject: str, user_id: str = '') -> CmdReply:
+async def _analyse(settings: Settings, store: Store, subject: str, user_id: str = '') -> CmdReply:
     if not settings.analyse_enabled:
         return CmdReply('`/analyse` est désactivé (`ANALYSE_ENABLED=false`).', status='bad_request')
     if analyse_mod.parse_subject(subject) is None:
-        return CmdReply((await analyse_mod.analyse(subject, store, settings))[0], status='bad_request')
+        return CmdReply((await analyse_mod.analyse(settings, store, subject))[0], status='bad_request')
     if analyse_mod.RUNNING.locked():
         return CmdReply('Une analyse est déjà en cours : réessaie dans quelques minutes.', status='rate_limited')
     if (wait := why_mod.cooldown_left(f'analyse:{user_id}', settings.analyse_cooldown_s)) > 0:
         return CmdReply(f'`/analyse` mobilise le modèle le plus lourd : réessaie dans {wait:.0f} s.', status='rate_limited')
     async with analyse_mod.RUNNING:
-        text, status, context = await analyse_mod.analyse(subject, store, settings)
+        text, status, context = await analyse_mod.analyse(settings, store, subject)
     return CmdReply(text, status=status, long=status == 'ok', anchor=str(context) if context else None,
                     thread=f'Analyse · {" ".join(subject.split())}'[:100] if status == 'ok' else None)
 
@@ -508,7 +499,6 @@ def _arch_disabled() -> CmdReply:
 
 
 def _arch_current(store: Store, settings: Settings) -> Architecture | None:
-    from .pipeline import load_architecture
 
     return load_architecture(settings, store)
 
@@ -594,7 +584,7 @@ def _arch_list(store: Store, settings: Settings, layer: str) -> CmdReply:
     return CmdReply('\n'.join(lines))
 
 
-def _find_component(arch: Architecture, name: str):
+def _find_component(arch: Architecture, name: str) -> Component | None:
     want = normalize(name)
     for c in arch.components:
         if normalize(c.name) == want or want in {normalize(a) for a in c.aliases}:
@@ -602,7 +592,7 @@ def _find_component(arch: Architecture, name: str):
     return None
 
 
-def _scenario_lines(arch: Architecture, layer) -> list[str]:
+def _scenario_lines(arch: Architecture, layer: Layer) -> list[str]:
     return [f'· {label} → **{a.priority}** sous {md_escape(a.fix_within)} ({md_escape(a.reason)})'
             for label, a in arch.scenarios(layer).items()]
 
@@ -771,8 +761,7 @@ class Bot(discord.Client):
                  data.get('name') or data.get('custom_id'), interaction.guild_id)
 
     async def on_ready(self) -> None:
-        from . import metrics as M
-
+    
         M.BOT_CONNECTED.set(1)
         log.info('bot connecté : %s (guilde %s)', self.user, self.settings.discord_guild_id)
         if not self._synced:  # sync guild-scoped uniquement — jamais global
@@ -1065,47 +1054,56 @@ async def _serve(
     except discord.HTTPException:  # redélivrance gateway : un autre traitement a déjà la main
         log.warning('interaction %s déjà acquittée (%s) : commande non rejouée', interaction.id, command)
         return
-    reply = await handle(ctx, store, settings)
+    reply = await handle(ctx, settings, store)
     if not reply.content:  # DM / autre guilde : silence total (un followup vide serait un 400)
         return
     try:
         extra = {'file': discord.File(io.BytesIO(reply.file[1]), filename=reply.file[0])} if reply.file else {}
         # 2000 unités par message : au-delà Discord renvoie 50035. Une réponse longue part en plusieurs messages.
         quiet = {'allowed_mentions': discord.AllowedMentions.none(), **({'suppress_embeds': True} if reply.long else {})}
-        answers = bool(reply.anchor and public and settings.qa_enabled)  # un message visible de toi seul ne peut pas porter de fil
-        ask = '\n-# 🧵 une question ? pose-la ici en mentionnant le bot'
-        sent, rest = [], reply.content
-        if reply.thread and public:  # le premier paragraphe dans le salon, la suite dans un fil ouvert dessous par le bot
-            head, _, tail = reply.content.partition('\n\n**')
-            first = await interaction.followup.send(_truncate(f'🔎 **{md_escape(reply.thread)}**\n{head}', CONTENT_MAX), **quiet)
-            sent, rest = [first], f'**{tail}' if tail else ''
-            try:
-                await interaction.client.http.start_thread_with_message(interaction.channel_id, first.id, name=reply.thread,
-                                                                        auto_archive_duration=1440)
-                thread = interaction.client.get_partial_messageable(first.id, type=discord.ChannelType.public_thread)
-                for part in qa_mod.split_reply(rest + ask * answers):
-                    await thread.send(part, **quiet)
-                rest = ''
-            except (discord.HTTPException, AttributeError):  # fil refusé (permission, commande lancée dans un fil) : tout reste dans le salon
-                log.warning('fil non créé sous la réponse à %s : la suite reste dans le salon', command)
-                ask = '\n-# 🧵 une question ? ouvre un fil sous ce message et mentionne le bot'
-        if rest:
-            content = rest + ask * answers
-            parts = qa_mod.split_reply(content) if reply.long else [_truncate(content, CONTENT_MAX)]
-            sent += [await interaction.followup.send(part, ephemeral=not public, **(extra if n == 0 else {}), **quiet)
-                     for n, part in enumerate(parts)]
-        if answers:  # un fil ouvert sur un message porte son id : chaque message de la réponse mène au même contexte
-            try:
-                store.discord_messages_save([m.id for m in sent if getattr(m, 'id', None)], reply.anchor, 'analyse')
-            except Exception:  # la réponse est partie : seul le Q&A en fil est perdu
-                log.exception('analyse non ancrée pour le Q&A en fil')
+        await _post_with_thread(interaction, reply, public=public, quiet=quiet, extra=extra)
     except discord.HTTPException:  # la commande a déjà pris effet : on ne la rejoue pas
         log.exception('followup %s échoué', command)
 
 
+async def _post_with_thread(interaction: discord.Interaction, reply: CmdReply, *, public: bool, quiet: dict,
+                            extra: dict) -> None:
+    """Envoie la réponse : premier paragraphe dans le salon puis fil ouvert dessous si reply.thread demandé,
+    sinon les messages directement. Un fil refusé (permission, commande lancée dans un fil) retombe dans le salon.
+    Ancre les ids envoyés pour le Q&A en fil quand reply.anchor est posé."""
+    settings: Settings = interaction.client.settings
+    store: Store = interaction.client.store
+    answers = bool(reply.anchor and public and settings.qa_enabled)  # un message visible de toi seul ne peut pas porter de fil
+    ask = '\n-# 🧵 une question ? pose-la ici en mentionnant le bot'
+    sent, rest = [], reply.content
+    if reply.thread and public:  # le premier paragraphe dans le salon, la suite dans un fil ouvert dessous par le bot
+        head, _, tail = reply.content.partition('\n\n**')
+        first = await interaction.followup.send(truncate(f'🔎 **{md_escape(reply.thread)}**\n{head}', CONTENT_MAX), **quiet)
+        sent, rest = [first], f'**{tail}' if tail else ''
+        try:
+            await interaction.client.http.start_thread_with_message(interaction.channel_id, first.id, name=reply.thread,
+                                                                    auto_archive_duration=1440)
+            thread = interaction.client.get_partial_messageable(first.id, type=discord.ChannelType.public_thread)
+            for part in qa_mod.split_reply(rest + ask * answers):
+                await thread.send(part, **quiet)
+            rest = ''
+        except (discord.HTTPException, AttributeError):  # fil refusé : tout reste dans le salon
+            log.warning('fil non créé sous la réponse à %s : la suite reste dans le salon', reply.status)
+            ask = '\n-# 🧵 une question ? ouvre un fil sous ce message et mentionne le bot'
+    if rest:
+        content = rest + ask * answers
+        parts = qa_mod.split_reply(content) if reply.long else [truncate(content, CONTENT_MAX)]
+        sent += [await interaction.followup.send(part, ephemeral=not public, **(extra if n == 0 else {}), **quiet)
+                 for n, part in enumerate(parts)]
+    if answers:  # un fil ouvert sur un message porte son id : chaque message de la réponse mène au même contexte
+        try:
+            store.discord_messages_save([m.id for m in sent if getattr(m, 'id', None)], reply.anchor, 'analyse')
+        except Exception:  # la réponse est partie : seul le Q&A en fil est perdu
+            log.exception('analyse non ancrée pour le Q&A en fil')
+
+
 async def run_bot(settings: Settings, store: Store | None = None, *, unregister: bool = False) -> None:
     """Démarre le bot (bloquant). `unregister=True` : PUT la liste vide sur la guilde puis sort."""
-    from . import metrics as M
 
     own_store = store is None
     store = store or Store(settings.db_path)

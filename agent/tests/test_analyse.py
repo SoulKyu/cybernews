@@ -10,7 +10,7 @@ import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
-from cybernews_agent import analyse, qa
+from cybernews_agent.delivery import analyse, qa
 from cybernews_agent.config import Settings
 from cybernews_agent.store import Store
 
@@ -77,7 +77,7 @@ async def test_an_identifier_is_searched_enriched_and_explained_by_the_configure
         return 'TEXTE DE L\'AVIS'
 
     async with searx(seen) as client:
-        text, status, context = await analyse.analyse('CVE-2026-114938', store, settings, model=model(calls), client=client, read_page=read_page)
+        text, status, context = await analyse.analyse(settings, store, 'CVE-2026-114938', model=model(calls), client=client, read_page=read_page)
     assert status == 'ok' and seen[0] == 'CVE-2026-114938' and 1 < len(seen) <= 3
     assert read == ['https://www.cert.ssi.gouv.fr/avis/CERTFR-2026-AVI-1/']                # seul l'éditeur listé est lu
     instructions, prompt, model_settings = calls[0]
@@ -98,7 +98,7 @@ async def test_a_link_is_read_then_its_identifiers_are_searched(store, settings)
         return 'Billet sur CVE-2026-1111 et GHSA-69v7-pwxv-xxr3, encore CVE-2026-1111.' if 'blog.example' in url else ''
 
     async with searx(seen) as client:
-        text, status, context = await analyse.analyse('https://blog.example/post', store, settings, model=model(calls), client=client, read_page=read_page)
+        text, status, context = await analyse.analyse(settings, store, 'https://blog.example/post', model=model(calls), client=client, read_page=read_page)
     assert status == 'ok' and seen == ['CVE-2026-1111', 'GHSA-69v7-pwxv-xxr3']             # requêtes tirées de la page, par le code
     assert 'Billet sur CVE-2026-1111' in calls[0][0] and 'https://blog.example/post' in text
     assert 'Billet sur CVE-2026-1111' in json.loads(context.read_text())['page']
@@ -111,7 +111,7 @@ async def test_an_unreadable_link_or_a_bad_subject_costs_no_model_call(store, se
         return ''
 
     for subject in ('https://blog.example/post', 'http://x', ''):
-        text, status, context = await analyse.analyse(subject, store, settings, model=model(calls), client=None, read_page=read_page)
+        text, status, context = await analyse.analyse(settings, store, subject, model=model(calls), client=None, read_page=read_page)
         assert status == 'bad_request' and text and context is None
     assert calls == []
 
@@ -119,7 +119,7 @@ async def test_an_unreadable_link_or_a_bad_subject_costs_no_model_call(store, se
 async def test_without_search_the_model_answers_from_the_facts_alone(store, settings):
     settings.search_url = ''
     calls = []
-    text, status, _context = await analyse.analyse('CVE-2026-9', store, settings, model=model(calls, 'Probable (de mémoire).'), client=None)
+    text, status, _context = await analyse.analyse(settings, store, 'CVE-2026-9', model=model(calls, 'Probable (de mémoire).'), client=None)
     assert status == 'ok' and 'Sources web' not in text and 'aucune recherche web' in calls[0][0]
 
 
@@ -129,7 +129,7 @@ async def test_a_model_failure_is_reported_not_raised(store, settings):
 
     seen = []
     async with searx(seen) as client:
-        text, status, context = await analyse.analyse('CVE-2026-114938', store, settings, model=FunctionModel(boom), client=client)
+        text, status, context = await analyse.analyse(settings, store, 'CVE-2026-114938', model=FunctionModel(boom), client=client)
     assert status == 'error' and 'RuntimeError' not in text and context is None
 
 
@@ -137,7 +137,7 @@ async def test_a_thread_under_an_analysis_is_answered_with_the_analysis_as_conte
     """Le fil ouvert sous une /analyse publique : même Q&A que sous une alerte, avec l'analyse et ses sources en contexte."""
     seen, calls = [], []
     async with searx(seen) as client:
-        _text, _status, context = await analyse.analyse('CVE-2026-114938', store, settings, model=model(calls, 'Verdict : RCE dans le décodeur.'), client=client)
+        _text, _status, context = await analyse.analyse(settings, store, 'CVE-2026-114938', model=model(calls, 'Verdict : RCE dans le décodeur.'), client=client)
     store.discord_messages_save(['9001'], context, 'analyse')
     settings.qa_enabled, settings.discord_guild_id = True, '42'
     asked = []
@@ -165,7 +165,7 @@ def planner(seen: list, line='SSHole OpenSSH faille | ssh-hole CVE') -> Function
 
 
 async def test_a_sentence_is_turned_into_queries_then_resolved_to_its_cve(store, settings, tmp_path):
-    from cybernews_agent.report import FeedReport  # noqa: F401  (le rapport passé est un simple JSON sur disque)
+    from cybernews_agent.export.report import FeedReport  # noqa: F401(le rapport passé est un simple JSON sur disque)
 
     past = tmp_path / 'past.json'
     past.write_text(json.dumps({'vulnerabilities': [
@@ -182,7 +182,7 @@ async def test_a_sentence_is_turned_into_queries_then_resolved_to_its_cve(store,
         return httpx.Response(200, json=SSHOLE)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        text, status, context = await analyse.analyse('parle moi de ssh-hole', store, settings, model=model(calls, 'Verdict : confirmé.'),
+        text, status, context = await analyse.analyse(settings, store, 'parle moi de ssh-hole', model=model(calls, 'Verdict : confirmé.'),
                                                       planner=planner(planned), client=client)
     assert status == 'ok' and 'parle moi de ssh-hole' in planned[0]
     assert searched[:2] == ['SSHole OpenSSH faille', 'ssh-hole CVE']                         # la phrase n'est pas envoyée telle quelle

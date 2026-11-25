@@ -8,18 +8,17 @@ from pydantic_ai.models.test import TestModel
 from library_agent.agent import (
     AgentDeps,
     build_agent,
-    find_series,
     force_search,
     indexer_health,
     jellyseerr_request,
     movie_report,
-    norm_title,
     queue_report,
     recent_history,
     series_report,
     system_status,
 )
 from library_agent.arr import ArrClients
+from library_agent.media import find_series, norm_title
 from library_agent.config import Settings
 
 SONARR = 'http://sonarr.sonarr.svc.cluster.local:8989'
@@ -275,6 +274,6 @@ async def test_new_tools_are_declared_with_their_arguments_and_say_what_they_are
     schema = seen['tools']['chercher_sous_titres'].parameters_json_schema
     assert set(schema['properties']) == {'type_media', 'titre', 'saison', 'episode', 'langue'} and schema['required'] == ['type_media', 'titre']
     assert 'AJOUTE' in seen['tools']['chercher_sous_titres'].description
-    assert deps.state['step'] == 'Je regarde les téléchargements…'  # montré à l'utilisateur pendant l'attente
+    assert deps.state.step == 'Je regarde les téléchargements…'  # montré à l'utilisateur pendant l'attente
     returned = [p.content for m in result.new_messages() for p in m.parts if isinstance(p, ToolReturnPart)]
     assert returned == ['suivi des téléchargements non configuré (QBITTORRENT_URL / QBITTORRENT_API_KEY)']

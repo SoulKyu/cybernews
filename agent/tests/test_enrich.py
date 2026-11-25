@@ -5,8 +5,8 @@ import httpx
 import respx
 
 from cybernews_agent.config import Settings
-from cybernews_agent.enrich import enrich_report, epss_score, ensure_kev_fresh, extract_cves, refresh_kev
-from cybernews_agent.report import FeedReport, Vulnerability
+from cybernews_agent.enrich import enrich_report, epss_scores, ensure_kev_fresh, extract_cves, refresh_kev
+from cybernews_agent.report_schema import FeedReport, Vulnerability
 from cybernews_agent.store import Store
 
 KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
@@ -65,7 +65,7 @@ async def test_refresh_kev_caches(tmp_path):
     store = Store(tmp_path / 's.db')
     settings = Settings(mistral_api_key='k', kev_url=KEV_URL)
     async with httpx.AsyncClient() as client:
-        n = await refresh_kev(client, settings, store)
+        n = await refresh_kev(settings, store, client)
     assert n == 1
     kev = store.kev_all()
     assert 'CVE-2026-1' in kev
@@ -79,8 +79,8 @@ async def test_ensure_kev_fresh_skips_when_fresh(tmp_path):
     store = Store(tmp_path / 's.db')
     settings = Settings(mistral_api_key='k', kev_url=KEV_URL)
     async with httpx.AsyncClient() as client:
-        await ensure_kev_fresh(client, settings, store)
-        await ensure_kev_fresh(client, settings, store)  # 2e appel: cache frais → pas de re-fetch
+        await ensure_kev_fresh(settings, store, client)
+        await ensure_kev_fresh(settings, store, client)  # 2e appel: cache frais → pas de re-fetch
     assert route.call_count == 1
     store.close()
 
@@ -93,8 +93,8 @@ async def test_epss_cached(tmp_path):
     store = Store(tmp_path / 's.db')
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        s1 = await epss_score(client, 'CVE-2026-1', settings, store)
-        s2 = await epss_score(client, 'CVE-2026-1', settings, store)  # cache
+        s1 = (await epss_scores(client, ['CVE-2026-1'], settings, store)).get('CVE-2026-1')
+        s2 = (await epss_scores(client, ['CVE-2026-1'], settings, store)).get('CVE-2026-1')  # cache
     assert s1 == s2 == 0.42
     assert route.call_count == 1
     store.close()
@@ -106,7 +106,7 @@ async def test_epss_failure_returns_none(tmp_path):
     store = Store(tmp_path / 's.db')
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        assert await epss_score(client, 'CVE-2026-1', settings, store) is None
+        assert (await epss_scores(client, ['CVE-2026-1'], settings, store)).get('CVE-2026-1') is None
     store.close()
 
 
@@ -134,7 +134,7 @@ def test_a_flaw_without_cve_keeps_the_exploitation_the_analysis_reports():
     selon l'éditeur, sortait « aucune exploitée, P3 sous 14 j »)."""
     from datetime import UTC, datetime
 
-    from cybernews_agent.report import FeedReport, Vulnerability
+    from cybernews_agent.report_schema import FeedReport, Vulnerability
 
     report = FeedReport(feed_name='t', generated_at=datetime(2026, 11, 22, tzinfo=UTC), period='2026-11-22', vulnerabilities=[
         Vulnerability(identifier='GLINET-GOODCLOUD-2026-11', severity='critical', exploited_in_wild=True),

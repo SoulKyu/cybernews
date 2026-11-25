@@ -2,7 +2,11 @@
 
 
 class RateLimiter:
-    """Cooldown par utilisateur + plafond global par minute, en mémoire (1 replica)."""
+    """Cooldown par utilisateur + plafond global par minute, en mémoire (1 replica).
+
+    Dupliqué à l'identique dans agent/src/cybernews_agent/delivery/limits.py (déployable séparé) :
+    tout correctif de cooldown/plafond doit être porté dans les deux fichiers.
+    """
 
     def __init__(self, cooldown_s: float, per_minute: int) -> None:
         self.cooldown_s = cooldown_s
@@ -22,3 +26,8 @@ class RateLimiter:
         self._last[sender_id] = now
         self._global.append(now)
         return True
+
+    def cooldown_left(self, user_id: str, now: float) -> float:
+        """Secondes restantes de cooldown pour cet utilisateur (0 si aucune ; n'enregistre rien)."""
+        last = self._last.get(user_id)
+        return max(0.0, self.cooldown_s - (now - last)) if last is not None else 0.0

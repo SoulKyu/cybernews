@@ -13,7 +13,8 @@ from urllib.parse import urlparse
 import httpx
 
 from .config import Settings
-from .report import FeedReport, Vulnerability
+from .feeds import stream_public
+from .report_schema import SEVERITY_ORDER, FeedReport, Vulnerability
 from .store import Store
 
 log = logging.getLogger('cybernews.enrich')
@@ -50,7 +51,6 @@ def url_host_public(url: str) -> bool:
 
 async def _get_capped(client: httpx.AsyncClient, url: str, *, params: dict | None = None, max_bytes: int) -> httpx.Response:
     """GET avec plafond de taille (évite OOM sur un payload géant/hijacké)."""
-    from .feeds import stream_public
 
     async with stream_public(client, url, params=params, timeout=60) as resp:
         resp.raise_for_status()
@@ -66,7 +66,7 @@ async def _get_capped(client: httpx.AsyncClient, url: str, *, params: dict | Non
         return httpx.Response(resp.status_code, content=b''.join(chunks), headers=headers)
 
 
-async def refresh_kev(client: httpx.AsyncClient, settings: Settings, store: Store) -> int:
+async def refresh_kev(settings: Settings, store: Store, client: httpx.AsyncClient) -> int:
     """Télécharge le catalogue KEV CISA (JSON, taille cappée) et le met en cache. Retourne le nb d'entrées."""
     if not url_host_public(settings.kev_url):
         raise ValueError(f'kev_url non autorisée (hôte privé/interdit): {settings.kev_url}')
@@ -82,7 +82,7 @@ async def refresh_kev(client: httpx.AsyncClient, settings: Settings, store: Stor
     return len(entries)
 
 
-async def ensure_kev_fresh(client: httpx.AsyncClient, settings: Settings, store: Store) -> None:
+async def ensure_kev_fresh(settings: Settings, store: Store, client: httpx.AsyncClient) -> None:
     fetched_at = store.get_meta('kev_fetched_at')
     stale = True
     if fetched_at:
@@ -94,7 +94,7 @@ async def ensure_kev_fresh(client: httpx.AsyncClient, settings: Settings, store:
             stale = True
     if stale or not store.kev_all():
         try:
-            await refresh_kev(client, settings, store)
+            await refresh_kev(settings, store, client)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
             # un KEV corrompu ne doit pas tuer tout le run : on garde le cache existant
             log.warning('KEV refresh failed (%s: %s), cache existant conservé', type(e).__name__, e)
@@ -131,11 +131,6 @@ async def epss_scores(
     return out
 
 
-async def epss_score(client: httpx.AsyncClient, cve: str, settings: Settings, store: Store) -> float | None:
-    """Score EPSS d'une seule CVE (compat)."""
-    return (await epss_scores(client, [cve], settings, store)).get(cve.upper())
-
-
 def facts_block(cves: list[str], kev: dict[str, dict], epss: dict[str, float]) -> str:
     """Ce que le système sait de chaque CVE, pour l'analyste et les relecteurs : sans cela une CVE listée au KEV était
     déclarée « identifiant non vérifié »."""
@@ -157,7 +152,6 @@ def enrich_report(report: FeedReport, kev: dict[str, dict], epss: dict[str, floa
     Règles : CVE listée KEV → exploited_in_wild=True, kev_listed=True ; non-KEV → exploited_in_wild=False
     (le LLM ne peut pas inventer un in-the-wild) ; EPSS ≥ 0.9 → critical, ≥ 0.5 → high minimum.
     """
-    order = {'unknown': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
     for v in report.vulnerabilities:
         cves = extract_cves(v.identifier)
         cve = cves[0].upper() if cves else v.identifier.upper()
@@ -173,6 +167,6 @@ def enrich_report(report: FeedReport, kev: dict[str, dict], epss: dict[str, floa
             v.epss = score
             if score >= 0.9:
                 v.severity = 'critical'
-            elif score >= 0.5 and order.get(v.severity, 0) < 3:
+            elif score >= 0.5 and SEVERITY_ORDER.get(v.severity, 0) < 3:
                 v.severity = 'high'
     return report

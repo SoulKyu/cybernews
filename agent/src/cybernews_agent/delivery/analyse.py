@@ -20,10 +20,11 @@ import httpx
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
-from . import qa
-from .config import Settings
-from .enrich import epss_scores, extract_cves
-from .store import Store
+from . import qa 
+from ..config import Settings
+from ..models import mistral_responses
+from ..enrich import epss_scores, extract_cves
+from ..store import Store
 
 log = logging.getLogger('cybernews.analyse')
 
@@ -119,11 +120,10 @@ async def plan_queries(subject: str, settings: Settings, planner: Model | None =
         return fallback
     try:
         if planner is None:
-            from .models import mistral_responses
-
+        
             planner = mistral_responses(settings.qa_model, settings)
         async with asyncio.timeout(30):
-            out = await Agent(planner, instructions=PLAN_PROMPT, model_settings=qa._model_settings(settings)).run(f'<subject>\n{subject}\n</subject>')
+            out = await Agent(planner, instructions=PLAN_PROMPT, model_settings=qa.model_settings(settings)).run(f'<subject>\n{subject}\n</subject>')
         line = (str(out.output or '').strip().splitlines() or [''])[-1]
         proposal = qa.split_proposal(f'[[recherche: {line}]]')[1]
         if not proposal or {i.upper() for i in identifiers(proposal)} - {i.upper() for i in identifiers(subject)}:
@@ -147,7 +147,7 @@ def _save_context(settings: Settings, context: dict) -> Path | None:
         return None
 
 
-async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | None = None,
+async def analyse(settings: Settings, store: Store, raw: str, *, model: Model | None = None,
                   planner: Model | None = None, client: httpx.AsyncClient | None = None, read_page=None) -> tuple[str, str, Path | None]:
     """(texte, statut, contexte) — statut : ok | bad_request | error ; contexte : fichier gardé pour répondre aux
     questions posées en fil sous l'analyse (None sans analyse). Ne lève jamais."""
@@ -169,7 +169,12 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
             if not page:
                 return 'Je n\'ai pas pu lire ce lien : il faut une page publique en https, sans redirection.', 'bad_request', None
         ids = identifiers(page if kind == 'url' else subject)
-        queries = ids[:qa.MAX_QUERIES] if kind == 'url' else await plan_queries(subject, settings, planner) if settings.search_url else []
+        if kind == 'url':
+            queries = ids[:qa.MAX_QUERIES]
+        elif settings.search_url:
+            queries = await plan_queries(subject, settings, planner)
+        else:
+            queries = []
         results: list[dict] = []
         if settings.search_url and queries:
             deep = settings.model_copy(update={'search_read_pages': settings.analyse_read_pages, 'search_page_chars': settings.analyse_page_chars})
@@ -182,7 +187,7 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
                         precise = await qa.research(queries[-2:], deep, client, read=False)
                         results = list({r['url']: r for r in precise + results}.values())
                 results = results[:MAX_RESULTS]
-                await qa._read_pages(results, deep, client, read_page)
+                await qa.read_pages(results, deep, client, read_page)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 log.exception('/analyse : recherche web en échec')
         cves = [i for i in ids if i.upper().startswith('CVE-')][:5]
@@ -190,12 +195,11 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
         facts = _facts(cves, epss, store)
         blocks = [f'<facts>\n{json.dumps(facts, ensure_ascii=False, indent=1)}\n</facts>']
         if page:
-            blocks.append(f'<page url={json.dumps(subject)}>\n{qa._delimit(page)}\n</page>')
-        blocks.append(f'<web_results queries={json.dumps(queries, ensure_ascii=False)}>\n{qa._delimit(json.dumps(qa.numbered(results), ensure_ascii=False, indent=1))}\n</web_results>'
+            blocks.append(f'<page url={json.dumps(subject)}>\n{qa.delimit_report(page)}\n</page>')
+        blocks.append(f'<web_results queries={json.dumps(queries, ensure_ascii=False)}>\n{qa.delimit_report(json.dumps(qa.numbered(results), ensure_ascii=False, indent=1))}\n</web_results>'
                       if results else '<web_results>aucune recherche web : réponds avec les faits' + (', la page' if page else '') + ' et ta mémoire, en le disant.</web_results>')
         if model is None:
-            from .models import mistral_responses
-
+        
             model = mistral_responses(settings.analyse_model, settings)
         effort = {'openai_reasoning_effort': settings.analyse_reasoning_effort} if settings.analyse_reasoning_effort else None
         async with asyncio.timeout(settings.analyse_timeout_s):
@@ -204,7 +208,8 @@ async def analyse(raw: str, store: Store, settings: Settings, *, model: Model | 
         text = qa.with_sources(str(result.output or ''), results)
         if kind == 'url':
             text += f'\nLien analysé : <{subject}>'
-        log.info('/analyse : sujet=%r requêtes=%s sources=%d pages lues=%d tokens=%d durée=%.0fs', subject, queries, len(results),
+        log.info('/analyse : sujet=<masqué, %d car.> requêtes=%s sources=%d pages lues=%d tokens=%d durée=%.0fs',
+                 len(subject), queries, len(results),
                  sum('page' in r for r in results), result.usage.total_tokens, time.monotonic() - started)
         return text, 'ok', _save_context(settings, {
             'kind': 'analyse', 'subject': subject, 'generated_at': datetime.now().astimezone().isoformat(), 'analysis': text,

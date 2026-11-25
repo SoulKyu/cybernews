@@ -8,7 +8,7 @@ et 'prefix' (vendeur, frontière gauche seulement). Jamais de regex utilisateur 
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Iterable
+from typing import Iterable, Literal, TypedDict
 
 # termes trop larges pour être utiles seuls — warning d'entrée, pas de blocage
 AMBIGUOUS_TERMS = {
@@ -24,6 +24,12 @@ _VERSION_TOKEN = re.compile(r'v?\d[\d.]*')
 _LEFT = r'(?<![a-z0-9])'
 
 
+def normalize_title(title: str) -> str:
+    """Normalisation de titre partagée (triage, subjects) : NFKD, minuscules, hors [a-z0-9] → espace."""
+    t = unicodedata.normalize('NFKD', title.lower())
+    return re.sub(r'[^a-z0-9]+', ' ', t).strip()
+
+
 def normalize(s: str) -> str:
     """NFKD + lower + ponctuation→espace + collapse + retrait des tokens version/nombres courts.
 
@@ -35,11 +41,29 @@ def normalize(s: str) -> str:
     return ' '.join(tok for tok in t.split() if len(tok) >= 2 and not _VERSION_TOKEN.fullmatch(tok))
 
 
+RuleKind = Literal['term', 'prefix']
+
+
+class WatchlistRow(TypedDict, total=False):
+    """Ligne de la table tech_whitelist telle que la rend Store.watchlist_all / whitelist_rows."""
+    id: int
+    scope: str
+    pattern: str
+    norm: str
+    kind: str
+    aliases: list[str]
+    source: str
+    added_by: str
+    added_at: str
+    hits: int
+    last_hit: str | None
+
+
 @dataclass
 class CompiledRule:
     pattern: str  # forme d'affichage (saisie d'origine)
     norm: str
-    kind: str  # 'term' | 'prefix'
+    kind: RuleKind
     aliases: list[str] = field(default_factory=list)  # normalisés, norm incluse
     ambiguous: bool = False
     id: int | None = None  # ligne store (pour bump hits)
@@ -51,6 +75,13 @@ class CompiledRule:
             self._re = re.compile(_LEFT + f'(?:{alts})' + ('' if self.kind == 'prefix' else r'(?![a-z0-9])'))
         return self._re
 
+    def add_aliases(self, new_aliases: Iterable[str]) -> None:
+        """Fusionne des alias normalisés et invalide le cache regex (seul propriétaire de _re)."""
+        merged = sorted({*self.aliases, *new_aliases})
+        if merged != self.aliases:
+            self.aliases = merged
+            self._re = None
+
 
 # Allowlist de formats d'avis réels (et non "MOT-chiffre" générique, qui rejetait RHEL-9, SHA-256, ISO-27001)
 _CVE_LIKE_RE = re.compile(
@@ -60,7 +91,12 @@ _CVE_LIKE_RE = re.compile(
 )
 
 
-def compile_rules(rows: Iterable[dict], max_entries: int = DEFAULT_MAX_ENTRIES) -> tuple[list[CompiledRule], list[str]]:
+def is_advisory_id(text: str) -> bool:
+    """True si `text` a la forme d'un identifiant d'avis réel (CVE, GHSA, RHSA…), pas d'un mot-chiffre générique."""
+    return bool(_CVE_LIKE_RE.match(text))
+
+
+def compile_rules(rows: Iterable[WatchlistRow], max_entries: int = DEFAULT_MAX_ENTRIES) -> tuple[list[CompiledRule], list[str]]:
     """Compile les lignes du store (pattern/kind/aliases) en règles matchables.
 
     Retourne (rules, warnings) : patterns < 3 chars ou aliases < 3 chars ignorés avec warning,

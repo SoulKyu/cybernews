@@ -1,6 +1,6 @@
 import httpx
 import respx
-from test_pipeline import fake_models, make_settings, write_feeds
+from conftest import fake_models, make_settings, write_feeds
 
 from cybernews_agent.pipeline import run_once
 from cybernews_agent.store import Store
@@ -67,7 +67,7 @@ async def test_split_escalation_after_digest_is_a_single_escalade(tmp_path):
     respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
         ('CVE-2026-3333 now actively exploited in the wild', 'https://x.test/baz2', 'exploited in the wild'))))
     reports = await run_once(settings, models=fake_models())
-    assert len(reports) == 1 and reports[0][0].alert_kind == 'escalade'
+    assert len(reports) == 1 and reports[0][0].alert_kind == 'escalate'
     respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
         ('Again CVE-2026-3333 exploited in the wild', 'https://x.test/baz3', 'exploited in the wild'))))
     assert await run_once(settings, models=fake_models()) == []       # déjà alerté : jamais deux fois
@@ -76,7 +76,7 @@ async def test_split_escalation_after_digest_is_a_single_escalade(tmp_path):
 @respx.mock
 async def test_split_failed_delivery_does_not_mark_alerted(tmp_path, monkeypatch):
     from cybernews_agent import pipeline
-    from cybernews_agent.discord import DeliveryResult
+    from cybernews_agent.delivery.discord import DeliveryResult
 
     async def failing(*_a, **_k):
         return [DeliveryResult(False)]
@@ -110,7 +110,7 @@ async def test_split_zero_day_citing_an_already_alerted_cve_still_alerts(tmp_pat
         ('New zero-day CVE-2026-9999 actively exploited, bypasses CVE-2026-1111 fix', 'https://x.test/zd',
          'exploited in the wild'))))
     reports = await run_once(settings, models=fake_models())
-    assert len(reports) == 1 and reports[0][0].alert_kind in ('alert', 'escalade')   # la nouvelle CVE n'est pas avalée
+    assert len(reports) == 1 and reports[0][0].alert_kind in ('alert', 'escalate', 'escalade')   # la nouvelle CVE n'est pas avalée
     respx.get(A_URL).mock(return_value=httpx.Response(200, content=rss(
         ('Recap mentions CVE-2026-1111 exploited in the wild again', 'https://x.test/recap', 'exploited in the wild'))))
     assert await run_once(settings, models=fake_models()) == []                       # que de l'ancien : silence
@@ -146,7 +146,7 @@ RUMOUR = ('AI model discovers 0-day vulnerabilities in a popular mobile OS', 'ht
 
 def analyst_finding(vulns: list[dict]) -> dict:
     from pydantic_ai.models.test import TestModel
-    from test_pipeline import report_args
+    from conftest import report_args
 
     return {**fake_models(), 'analyst': TestModel(custom_output_args={**report_args(), 'vulnerabilities': vulns})}
 

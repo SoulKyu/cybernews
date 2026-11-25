@@ -46,7 +46,7 @@ def test_dedup_key_cve_vs_title():
 # ---------- PR-A: whitelist boost ----------
 
 def test_score_whitelist_boost_and_tags():
-    from cybernews_agent.watchlist import compile_rules
+    from cybernews_agent.intel.watchlist import compile_rules
 
     rules, _ = compile_rules([{'pattern': 'kubernetes', 'kind': 'term', 'aliases': ['k8s']}])
     feed = FeedConfig(name='w', url='u', weight=2.0)

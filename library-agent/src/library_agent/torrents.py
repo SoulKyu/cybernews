@@ -7,7 +7,7 @@ Complète la file d'attente de Sonarr/Radarr : avancement, vitesse, temps restan
 from typing import Any
 
 from .arr import ArrClients
-from .media import _norm
+from .media import norm_title
 
 MAX_LINES = 15
 DONE = 'terminé'
@@ -46,9 +46,9 @@ async def downloads_report(clients: ArrClients, title: str = '') -> str:
         return 'suivi des téléchargements non configuré (QBITTORRENT_URL / QBITTORRENT_API_KEY)'
     torrents = await clients.qbittorrent.get('/api/v2/torrents/info', params={'sort': 'added_on', 'reverse': 'true', 'limit': 300})
     torrents = [t for t in torrents or [] if isinstance(t, dict)]
-    words = _norm(title).split()
+    words = norm_title(title).split()
     if words:
-        found = [t for t in torrents if all(w in _norm(str(t.get('name'))).split() for w in words)]
+        found = [t for t in torrents if all(w in norm_title(str(t.get('name'))).split() for w in words)]
         if not found:
             return f'aucun téléchargement ne correspond à « {title} » (ni en cours, ni terminé récemment)'
         head = f'Téléchargements pour « {title} »'

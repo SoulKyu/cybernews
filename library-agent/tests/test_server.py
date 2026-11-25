@@ -12,6 +12,7 @@ import pytest
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 
 from library_agent import server as S
+from library_agent.agent import ConversationState, PendingActions
 from library_agent.config import Settings
 from library_agent.jellyfin import JellyfinError, JellyfinUser
 
@@ -90,6 +91,17 @@ async def test_sso_denied_by_allowlist(tmp_path, monkeypatch):
     reply = await S.api_sso(app, None, 'jf-token')
     assert reply.status == 403 and reply.set_token is None
     assert app.store.db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0] == 0
+    app.store.close()
+
+
+async def test_sso_is_rate_limited_globally(tmp_path, monkeypatch):
+    """/api/sso fait un appel amont par tentative : un plafond global le protège, sans bloquer les reconnexions légitimes."""
+    app = make_app(tmp_path, global_per_minute=1)
+    monkeypatch.setattr(S, 'verify_token', fake_auth(MARIE))
+    assert (await S.api_sso(app, None, 'jf-token')).status == 200
+    limited = await S.api_sso(app, None, 'jf-token')
+    assert limited.status == 429 and 'Doucement' in limited.body['error']
+    assert app.store.db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0] == 1  # la tentative refusée n'ouvre rien
     app.store.close()
 
 
@@ -472,8 +484,8 @@ async def test_each_message_is_a_new_turn_of_the_users_own_conversation_state(tm
 
     class FakeAgent:
         async def run(self, text, deps, message_history):
-            seen.append((deps.state['turn'], id(deps.state)))
-            deps.state['action'] = {'kept': text}
+            seen.append((deps.state.turn, id(deps.state)))
+            deps.state.actions = PendingActions(turn=deps.state.turn, expires=0, items=[{'kept': text}])
 
             class Result:
                 output = 'ok'
@@ -490,7 +502,7 @@ async def test_each_message_is_a_new_turn_of_the_users_own_conversation_state(tm
     await S.run_agent(app, 'jf:paul', 'Paul', 'un')
     assert [turn for turn, _ in seen] == [1, 2, 1]
     assert seen[0][1] == seen[1][1] != seen[2][1]  # même état d'un message à l'autre, jamais partagé entre utilisateurs
-    assert app.states['jf:marie']['action'] == {'kept': 'deux'} and app.states['jf:paul']['action'] == {'kept': 'un'}
+    assert app.states['jf:marie'].actions.items == [{'kept': 'deux'}] and app.states['jf:paul'].actions.items == [{'kept': 'un'}]
     app.store.close()
 
 
@@ -500,12 +512,12 @@ async def test_reset_erases_the_users_own_history_and_pending_action(tmp_path, m
     token = await login(app)
     for thread in ('jf:id-1', 'jf:autre'):
         app.store.save_history(thread, [ModelRequest(parts=[UserPromptPart('une question')])])
-        app.states[thread] = {'turn': 4, 'action': {'kind': 'remplacement'}}
+        app.states[thread] = ConversationState(turn=4)
     reply = await S.api_reset(app, token)
     assert reply.status == 200 and reply.body == {}
     assert (await S.api_history(app, token)).body == {'messages': []}
     assert 'jf:id-1' not in app.states  # une action proposée ne survit pas à l'effacement
-    assert len(app.store.load_history('jf:autre')) == 1 and app.states['jf:autre']['turn'] == 4  # jamais celle d'un autre
+    assert len(app.store.load_history('jf:autre')) == 1 and app.states['jf:autre'].turn == 4  # jamais celle d'un autre
     assert app.store.db.execute("SELECT COUNT(*) FROM audit WHERE action='reset'").fetchone()[0] == 1  # l'audit, lui, reste
     assert (await S.api_reset(app, 'jeton-invente')).status == 401
     app.store.close()
@@ -614,7 +626,7 @@ async def test_status_tells_what_the_agent_is_doing_only_while_it_works(tmp_path
 
     class FakeAgent:
         async def run(self, text, deps, message_history):
-            deps.state['step'] = 'Je regarde les fichiers…'  # ce que fait un outil en démarrant
+            deps.state.step = 'Je regarde les fichiers…'  # ce que fait un outil en démarrant
             deps.follow('Dune', {'app': 'radarr', 'id': 1})
             seen.append((await S.api_status(app, token)).body)
 
@@ -646,6 +658,7 @@ async def test_admin_view_asks_jellyfin_every_time(tmp_path, monkeypatch):
     assert (await S.api_admin(app, 'jeton-invente')).status == 403
     monkeypatch.setattr(S, 'verify_token', fake_auth(JellyfinUser(id='id-9', name='Guillaume', admin=True)))
     view = await S.api_admin(app, 'jf-token')
-    assert view.status == 200 and view.body['events'][0]['action'] == 'signalement'
+    actions = [e['action'] for e in view.body['events']]
+    assert view.status == 200 and actions[0] == 'admin_view' and 'signalement' in actions  # la vue admin est auditée, comme les autres actions sensibles
     assert (await S.api_sso(app, None, 'jf-token')).body == {'name': 'Guillaume', 'admin': True}
     app.store.close()

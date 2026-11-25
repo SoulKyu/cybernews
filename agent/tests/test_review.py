@@ -5,8 +5,8 @@ from pydantic_ai.models.test import TestModel
 
 from cybernews_agent.agent import AnalystDeps
 from cybernews_agent.config import Settings
-from cybernews_agent.report import FeedReport
-from cybernews_agent.review import build_reviewer, review_and_fix
+from cybernews_agent.report_schema import FeedReport
+from cybernews_agent.export.review import build_reviewer, review_and_fix
 
 
 def draft() -> FeedReport:
@@ -112,7 +112,7 @@ async def test_review_and_fix_missing_reviewer_model_raises():
     import pytest
 
     settings = make_settings()
-    with pytest.raises(ValueError, match='no model instance'):
+    with pytest.raises(ValueError, match="pas d'instance dans reviewer_models"):
         await review_and_fix(
             draft(),
             settings,

@@ -8,15 +8,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+import pytest
 import respx
 from pydantic_ai.models.test import TestModel
 
 from cybernews_agent.config import Settings
-from cybernews_agent.discord import build_report_embed, _delta_tag
-from cybernews_agent.pipeline import compute_changes, run_once
-from cybernews_agent.report import Change, FeedReport, Vulnerability, render_markdown
+from cybernews_agent.delivery.discord import build_report_embed, _delta_tag
+from cybernews_agent.reporting import compute_changes
+from cybernews_agent.pipeline import run_once
+from cybernews_agent.report_schema import Change, FeedReport, Vulnerability
+from cybernews_agent.export.report import render_markdown
 from cybernews_agent.store import Store
-from test_pipeline import FIXTURE, fake_models, make_settings, write_feeds
+from conftest import FIXTURE, fake_models, make_settings, write_feeds
 
 GOOD_URL = 'https://example.com/rss'
 
@@ -79,7 +82,7 @@ async def test_run_once_computes_delta_and_writes_stix(tmp_path):
     ])
     store.close()
     # modèles factices avec une vulnérabilité CVE-2026-9999 (match avec le rapport précédent)
-    from test_pipeline import report_args, verdict_args
+    from conftest import report_args, verdict_args
 
     args = report_args()
     args['vulnerabilities'] = [
@@ -108,9 +111,16 @@ def test_metrics_server_healthz_and_metrics():
 
     M.set_poll_interval(600)  # seuil dead-man explicite (d'autres tests peuvent l'avoir remis à 0)
     M.start_metrics_server(0)  # port 0 = port libre choisi par l'OS
-    time.sleep(0.2)
     port = M._servers[0].server_address[1]  # port 0 -> port réellement bindé
     base = f'http://127.0.0.1:{port}'
+    for _ in range(100):  # attend que le serveur accepte vraiment (pas de sleep fixe)
+        try:
+            urllib.request.urlopen(f'{base}/livez', timeout=1)
+            break
+        except Exception:
+            time.sleep(0.02)
+    else:
+        raise AssertionError('metrics server jamais prêt')
     with urllib.request.urlopen(f'{base}/livez', timeout=3) as r:
         assert r.status == 200
     M.heartbeat()
@@ -146,7 +156,7 @@ def test_golden_markdown_and_embed():
     embed = json.dumps(build_report_embed(report), ensure_ascii=False, sort_keys=True)
     md_golden = GOLDEN / 'report.md'
     embed_golden = GOLDEN / 'report.embed.json'
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     text = '\n\n'.join(build_text_messages(report))
     text_golden = GOLDEN / 'report.discord.txt'
@@ -315,7 +325,7 @@ def test_kev_empty_payload_rejected(tmp_path):
         async def go():
             async with httpx.AsyncClient() as client:
                 try:
-                    await refresh_kev(client, settings, store)
+                    await refresh_kev(settings, store, client)
                     return False
                 except ValueError:
                     return True
@@ -326,7 +336,7 @@ def test_kev_empty_payload_rejected(tmp_path):
 
 
 def test_compute_changes_adv_key_matches_store():
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.export.report import Vulnerability as V
 
     report = make_report()
     report.vulnerabilities = [V(identifier='GHSA-1234-abcd', severity='high')]
@@ -337,10 +347,14 @@ def test_compute_changes_adv_key_matches_store():
 
 
 def test_service_gated_on_metrics_enabled():
+    import shutil
     import subprocess
 
-    out = subprocess.run(['helm', 'template', 'helm/cybernews-agent', '--set', 'metrics.enabled=false'],
-                         capture_output=True, text=True, cwd='.')
+    if not shutil.which('helm'):
+        pytest.skip('helm not installed')
+    chart = Path(__file__).resolve().parents[1] / 'helm' / 'cybernews-agent'  # indépendant du cwd de pytest
+    out = subprocess.run(['helm', 'template', str(chart), '--set', 'metrics.enabled=false'],
+                         capture_output=True, text=True, check=True)
     assert 'kind: Service\n' not in out.stdout.replace('ServiceAccount', '')
-    out2 = subprocess.run(['helm', 'template', 'helm/cybernews-agent'], capture_output=True, text=True, cwd='.')
+    out2 = subprocess.run(['helm', 'template', str(chart)], capture_output=True, text=True, check=True)
     assert 'prometheus.io/scrape' in out2.stdout

@@ -1,15 +1,18 @@
 """Sous-projet B : carte d'architecture par couches (pré-filtrage et priorité orientés platform engineer).
 
-Pur : pas d'I/O hors lecture/écriture du YAML de graine. Ne pas importer store/bot ici.
+Pur : pas d'I/O hors lecture/écriture du YAML de graine. Ne pas
+importer store/bot ici.
 """
 
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from .watchlist import MIN_LEN, CompiledRule, compile_rules, normalize
 
 EXPOSURES = ('internet', 'internal', 'restricted')
+Exposure = Literal['internet', 'internal', 'restricted']
 DEFAULT_SLA = {'P1': '24 h', 'P2': '72 h', 'P3': '14 j', 'P4': '30 j'}
 MAX_NAME_LEN = 100
 MAX_ALIASES = 10
@@ -58,7 +61,7 @@ def dependents_map(deps: dict[str, list[str]]) -> dict[str, int]:
     return counts
 
 
-def assess(*, kev: bool, exploited: bool, cvss: float | None, epss: float | None, exposure: str,
+def assess(*, kev: bool, exploited: bool, cvss: float | None, epss: float | None, exposure: Exposure,
            transversal: bool, dependents: int, sla: dict[str, str] | None = None) -> Assessment:
     """Priorité et délai de correction : signal de base, puis remontée par exposition et rayon d'impact."""
     reasons: list[str] = []
@@ -156,7 +159,7 @@ def load_seed(path: Path) -> dict:
 class Layer:
     id: str
     label: str
-    exposure: str
+    exposure: Exposure
     transversal: bool
     depends_on: list[str]
     dependents: int = 0

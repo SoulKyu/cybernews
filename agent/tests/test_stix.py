@@ -1,8 +1,8 @@
 import json
 from datetime import UTC, datetime
 
-from cybernews_agent.report import FeedReport, Vulnerability
-from cybernews_agent.stix import build_stix_bundle, ioc_type, write_stix
+from cybernews_agent.report_schema import FeedReport, Vulnerability
+from cybernews_agent.export.stix import build_stix_bundle, ioc_type, write_stix
 
 
 def test_ioc_type_classification():
@@ -56,8 +56,8 @@ def test_write_stix(tmp_path):
 
 
 def test_stix_pattern_escapes_quotes():
-    from cybernews_agent.stix import ioc_type, build_stix_bundle
-    from cybernews_agent.report import AttackerPerspective
+    from cybernews_agent.export.stix import ioc_type, build_stix_bundle
+    from cybernews_agent.report_schema import AttackerPerspective
 
     r = make_report()
     r.attacker_perspective = AttackerPerspective(

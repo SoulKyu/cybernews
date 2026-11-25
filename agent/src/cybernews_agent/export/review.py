@@ -5,8 +5,8 @@ from datetime import datetime
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
-from .agent import AnalystDeps, build_analyst
-from .config import Settings
+from ..agent import AnalystDeps, build_analyst
+from ..config import Settings
 from .report import FeedReport, ReviewVerdict, review_view
 
 log = logging.getLogger('cybernews.review')
@@ -70,7 +70,7 @@ async def review_and_fix(
     published report always has verdicts covering its latest draft. Returns (report, verdicts, tokens).
     """
     if settings.review_max_iterations < 1:
-        raise ValueError('review_max_iterations must be >= 1, otherwise reports are published unreviewed')
+        raise ValueError('review_max_iterations doit être >= 1, sinon les rapports partiraient sans relecture')
     analyst = build_analyst(analyst_model)
     current = draft
     verdicts: list[ReviewVerdict] = []
@@ -81,7 +81,7 @@ async def review_and_fix(
         rejected: list[ReviewVerdict] = []
         missing = [name for name in settings.reviewer_models if name not in reviewer_models]
         if missing:
-            raise ValueError(f'reviewer model {missing[0]!r} has no model instance in reviewer_models')
+            raise ValueError(f'le modèle relecteur {missing[0]!r} n\'a pas d\'instance dans reviewer_models')
         text = f'{context}\n\n<draft>\n{review_view(current)}\n</draft>'.strip()
         # en parallèle et bornés : un relecteur lent ou muet ne retient pas l'alerte, les autres avis suffisent
         asked = [name for name in settings.reviewer_models if name not in silent]

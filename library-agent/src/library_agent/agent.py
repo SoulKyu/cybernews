@@ -8,15 +8,16 @@ l'agent n'en sont que des wrappers qui rendent une chaîne (un tool ne lève jam
 import functools
 import re
 import time
-import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import Model
 
 from . import media, subtitles, torrents
+from .media import MediaType
 from .arr import ArrClients, ArrError
 from .config import Settings
 
@@ -24,38 +25,12 @@ from .config import Settings
 # retoucher pour changer son ton, pas le code.
 SYSTEM_PROMPT = (Path(__file__).parent / 'soul.md').read_text(encoding='utf-8')
 
-_NON_ALNUM = re.compile(r'[^a-z0-9]+')
 _TOOL_NAMES = re.compile(r'\b(?:Sonarr|Radarr|Prowlarr|Jellyseerr|Overseerr|Seerr|Jellyfin|Bazarr|qBittorrent)\b', re.IGNORECASE)
 
 
 def plain_words(text: str) -> str:
     """Filet de sécurité derrière soul.md : aucun nom de logiciel n'arrive à l'utilisateur, qui ne connaît que LA TV."""
     return _TOOL_NAMES.sub('LA TV', text)
-
-
-def norm_title(s: str) -> str:
-    s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode()
-    return _NON_ALNUM.sub(' ', s.lower()).strip()
-
-
-def _pick(d: dict[str, Any], keys: list[str]) -> dict[str, Any]:
-    return {k: d[k] for k in keys if k in d}
-
-
-def _best_match(items: list[dict[str, Any]], title: str, keys: list[str]) -> dict[str, Any] | None:
-    """Match exact (normalisé) puis substring ; None si aucun candidat."""
-    target = norm_title(title)
-    if not target:
-        return None
-    for it in items:
-        for k in keys:
-            if k in it and norm_title(str(it[k])) == target:
-                return it
-    for it in items:
-        for k in keys:
-            if k in it and target in norm_title(str(it[k])):
-                return it
-    return None
 
 
 # ---------- lecture (fonctions pures) ----------
@@ -82,23 +57,34 @@ async def system_status(clients: ArrClients) -> str:
     return '\n'.join(out)
 
 
-async def find_series(clients: ArrClients, title: str) -> dict[str, Any] | None:
-    series = await clients.sonarr.get('/api/v3/series')
-    return _best_match(series, title, ['title', 'sortTitle', 'originalTitle'])
+def _queue_lines(queue: object, limit: int = 10) -> list[str]:
+    """Lignes 'File d'attente' pour un payload /api/v3/queue (dict avec records)."""
+    items = queue.get('records', []) if isinstance(queue, dict) else []
+    return [
+        f'{q.get("title")} [{q.get("status")}/{q.get("trackedDownloadStatus")}] '
+        f'{(q.get("messages") or [{}])[0].get("message", "")}'[:160]
+        for q in items[:limit]
+    ]
 
 
-async def find_movie(clients: ArrClients, title: str) -> dict[str, Any] | None:
-    movies = await clients.radarr.get('/api/v3/movie')
-    return _best_match(movies, title, ['title', 'sortTitle', 'originalTitle'])
+def _history_lines(history: list, limit: int = 8, with_lang: bool = True) -> list[str]:
+    """Lignes 'Historique récent' pour un payload /api/v3/history/*."""
+    recent = sorted(history, key=lambda h: h.get('date', ''), reverse=True)[:limit]
+    return [
+        f'{h.get("date", "")[:10]} eventType={h.get("eventType")} {h.get("sourceTitle", "")} '
+        + (f'qualité={h.get("data", {}).get("quality", "")} langues={h.get("data", {}).get("languages", "")}'
+           if with_lang else f'qualité={h.get("data", {}).get("quality", "")}')[:200]
+        for h in recent
+    ]
 
 
 async def series_report(clients: ArrClients, title: str) -> str:
-    s = await find_series(clients, title)
+    s = await media.find_series(clients, title)
     if not s:
         lookup = await clients.sonarr.get('/api/v3/series/lookup', params={'term': title})
         if not lookup:
             return f'aucune série trouvée pour « {title} » dans Sonarr (ni en bibliothèque ni via lookup TVDB/TMDB)'
-        best = _best_match(lookup, title, ['title', 'originalTitle']) or lookup[0]
+        best = media.best_match(lookup, title, ['title', 'originalTitle']) or lookup[0]
         return (f'« {title} » n\'est PAS dans la bibliothèque Sonarr. Résultat lookup le plus proche : '
                 f'{best.get("title")} ({best.get("year")}, tvdbId={best.get("tvdbId")}) — à ajouter via Jellyseerr si souhaité')
     sid = s['id']
@@ -126,27 +112,22 @@ async def series_report(clients: ArrClients, title: str) -> str:
         for e in missing[:40]:
             by_season.setdefault(e.get('seasonNumber', 0), []).append(f'S{e.get("seasonNumber"):02d}E{e.get("episodeNumber"):02d} {e.get("title", "")}')
         lines.append('Épisodes manquants: ' + '; '.join(f'S{s}: {", ".join(eps[:8])}' for s, eps in sorted(by_season.items()))[:1500])
-    q_items = queue.get('records', []) if isinstance(queue, dict) else []
-    if q_items:
-        lines.append('File d\'attente: ' + '; '.join(
-            f'{q.get("title")} [{q.get("status")}/{q.get("trackedDownloadStatus")}] '
-            f'{(q.get("messages") or [{}])[0].get("message", "")}'[:160] for q in q_items[:10]))
-    if history:
-        recent = sorted(history, key=lambda h: h.get('date', ''), reverse=True)[:8]
-        lines.append('Historique récent: ' + '; '.join(
-            f'{h.get("date", "")[:10]} eventType={h.get("eventType")} {h.get("sourceTitle", "")} '
-            f'qualité={h.get("data", {}).get("quality", "")} langues={h.get("data", {}).get("languages", "")}'[:200]
-            for h in recent))
+    q_lines = _queue_lines(queue)
+    if q_lines:
+        lines.append('File d\'attente: ' + '; '.join(q_lines))
+    h_lines = _history_lines(history, with_lang=True)
+    if h_lines:
+        lines.append('Historique récent: ' + '; '.join(h_lines))
     return '\n'.join(lines)
 
 
 async def movie_report(clients: ArrClients, title: str) -> str:
-    m = await find_movie(clients, title)
+    m = await media.find_movie(clients, title)
     if not m:
         lookup = await clients.radarr.get('/api/v3/movie/lookup', params={'term': title})
         if not lookup:
             return f'aucun film trouvé pour « {title} » dans Radarr (ni en bibliothèque ni via lookup TMDB)'
-        best = _best_match(lookup, title, ['title', 'originalTitle']) or lookup[0]
+        best = media.best_match(lookup, title, ['title', 'originalTitle']) or lookup[0]
         return (f'« {title} » n\'est PAS dans la bibliothèque Radarr. Résultat lookup le plus proche : '
                 f'{best.get("title")} ({best.get("year")}, tmdbId={best.get("tmdbId")}) — à ajouter via Jellyseerr si souhaité')
     mid = m['id']
@@ -158,18 +139,11 @@ async def movie_report(clients: ArrClients, title: str) -> str:
         f'hasFile={m.get("hasFile")}, path={m.get("path")}',
         f'Profil qualité: {qp.get("name")} (id={m.get("qualityProfileId")}), minimumAvailability={m.get("minimumAvailability")}',
     ]
-    q_items = queue.get('records', []) if isinstance(queue, dict) else []
-    if q_items:
-        lines.append('File d\'attente: ' + '; '.join(
-            f'{q.get("title")} [{q.get("status")}/{q.get("trackedDownloadStatus")}] '
-            f'{(q.get("messages") or [{}])[0].get("message", "")}'[:160] for q in q_items[:10]))
-    else:
-        lines.append('File d\'attente: vide pour ce film')
-    if history:
-        recent = sorted(history, key=lambda h: h.get('date', ''), reverse=True)[:8]
-        lines.append('Historique récent: ' + '; '.join(
-            f'{h.get("date", "")[:10]} eventType={h.get("eventType")} {h.get("sourceTitle", "")} '
-            f'qualité={h.get("data", {}).get("quality", "")}'[:200] for h in recent))
+    q_lines = _queue_lines(queue)
+    lines.append('File d\'attente: ' + ('; '.join(q_lines) if q_lines else 'vide pour ce film'))
+    h_lines = _history_lines(history, with_lang=False)
+    if h_lines:
+        lines.append('Historique récent: ' + '; '.join(h_lines))
     return '\n'.join(lines)
 
 
@@ -235,17 +209,15 @@ async def jellyseerr_search(clients: ArrClients, query: str) -> str:
     return '\n'.join(lines)
 
 
-async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, seasons: str = 'all',
-                             on_request: Any = None) -> str:
+async def jellyseerr_request(clients: ArrClients, media_type: MediaType, title: str, seasons: str = 'all',
+                             on_request: Callable[[str, dict[str, Any]], None] | None = None) -> str:
     """Cherche sur Jellyseerr puis pose la demande (idempotent : si déjà demandé, le dit).
     `on_request(titre, référence)` est appelé quand une demande existe à la sortie, pour le suivi (followup.py).
 
     Ne pose JAMAIS de demande sur un match ambigu : sans correspondance (exacte ou substring),
     rend la liste des candidats pour que l'utilisateur précise.
     """
-    media_type = media_type.lower()
-    if media_type not in ('movie', 'tv'):
-        return f'media_type doit être "movie" ou "tv" (reçu {media_type!r})'
+    media_type = media.validated_media_type(media_type)
     if media_type == 'tv' and seasons != 'all':
         parts = [s.strip() for s in seasons.split(',') if s.strip()]
         if not parts or not all(p.isdigit() for p in parts):
@@ -258,7 +230,7 @@ async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, s
                if r.get('mediaType') == media_type]
     if not results:
         return f'jellyseerr: aucun résultat {media_type} pour « {title} »'
-    best = _best_match(results, title, ['title', 'name', 'originalTitle'])
+    best = media.best_match(results, title, ['title', 'name', 'originalTitle'])
     if best is None:
         cands = '; '.join(f'{r.get("title") or r.get("name")} ({r.get("releaseDate", "")[:4]}, id={r.get("id")})'
                           for r in results[:5])
@@ -269,7 +241,6 @@ async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, s
         if on_request is not None:
             on_request(str(best.get('title') or best.get('name')), {'app': 'seerr', 'type': media_type, 'tmdb': media_id})
     # dédup : pagine les demandes existantes (take=200 ne suffit pas au-delà)
-    seen: set[tuple[str, int]] = set()
     for skip in range(0, 1000, 200):
         existing = await clients.jellyseerr.get('/api/v1/request', params={'take': 200, 'skip': skip})
         page = existing.get('results', []) if isinstance(existing, dict) else []
@@ -280,7 +251,6 @@ async def jellyseerr_request(clients: ArrClients, media_type: str, title: str, s
                 return (f'« {best.get("title") or best.get("name")} » est DÉJÀ demandé sur Jellyseerr '
                         f'(request id={req.get("id")}, statut={req.get("status")}, '
                         f'demandé par {req.get("requestedBy", {}).get("displayName", "?")})')
-            seen.add((mi.get('mediaType', ''), mi.get('tmdbId', 0)))
         if len(page) < 200:
             break
     body: dict[str, Any] = {'mediaType': media_type, 'mediaId': media_id}
@@ -296,13 +266,13 @@ async def force_search(clients: ArrClients, media_type: str, title: str) -> str:
     """Relance une recherche manuelle (commande *arr) sur un média existant."""
     media_type = media_type.lower()
     if media_type == 'tv':
-        s = await find_series(clients, title)
+        s = await media.find_series(clients, title)
         if not s:
             return f'série « {title} » inconnue de Sonarr (l\'ajouter d\'abord)'
         await clients.sonarr.post('/api/v3/command', {'name': 'SeriesSearch', 'seriesId': s['id']})
         return f'recherche relancée sur Sonarr pour « {s.get("title")} » (SeriesSearch id={s["id"]})'
     if media_type == 'movie':
-        m = await find_movie(clients, title)
+        m = await media.find_movie(clients, title)
         if not m:
             return f'film « {title} » inconnu de Radarr (l\'ajouter d\'abord)'
         await clients.radarr.post('/api/v3/command', {'name': 'MoviesSearch', 'movieIds': [m['id']]})
@@ -314,15 +284,37 @@ async def force_search(clients: ArrClients, media_type: str, title: str) -> str:
 
 
 @dataclass
+class PendingActions:
+    """Actions proposées dans un message, confirmables d'un seul oui au message suivant."""
+    turn: int
+    expires: float
+    items: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class Releases:
+    """Résultat de la dernière recherche manuelle, encore valide pour `expires`."""
+    items: list[dict[str, Any]]
+    turn: int
+    expires: float
+
+
+@dataclass
+class ConversationState:
+    """État de la conversation, gardé par le serveur d'un message à l'autre."""
+    turn: int = 1
+    step: str | None = None  # ce que l'agent fait en ce moment, montré à l'utilisateur pendant l'attente
+    actions: PendingActions | None = None
+    releases: Releases | None = None
+
+
+@dataclass
 class AgentDeps:
     clients: ArrClients
     settings: Settings
-    audit: Any = None  # callable(action: str, detail: str) — renseigné par le serveur (SQLite + métrique)
-    follow: Any = None  # callable(label: str, ref: dict) — demande à suivre jusqu'à son arrivée (followup.py)
-    # État de la conversation, gardé par le serveur d'un message à l'autre : 'turn' (numéro du message en cours),
-    # 'actions' (actions proposées, en attente de confirmation), 'releases' (dernière recherche manuelle),
-    # 'step' (ce que l'agent fait en ce moment, montré à l'utilisateur pendant l'attente).
-    state: dict[str, Any] = field(default_factory=lambda: {'turn': 1})
+    audit: Callable[[str, str], None] | None = None  # renseigné par le serveur (SQLite + métrique)
+    follow: Callable[[str, dict[str, Any]], None] | None = None  # demande à suivre jusqu'à son arrivée (followup.py)
+    state: ConversationState = field(default_factory=ConversationState)
 
 
 ACTION_TTL_S = 900  # une proposition non confirmée s'éteint ; elle ne vaut de toute façon que pour le message suivant
@@ -350,7 +342,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         def register(fn):
             @functools.wraps(fn)
             async def run(ctx: RunContext[AgentDeps], *args, **kwargs):
-                ctx.deps.state['step'] = step
+                ctx.deps.state.step = step
                 return await fn(ctx, *args, **kwargs)
             return agent.tool(run)
         return register
@@ -467,18 +459,18 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         except Exception as e:  # un tool ne lève jamais
             return _failure(e)
         if releases:
-            ctx.deps.state['releases'] = {'items': releases, 'turn': ctx.deps.state.get('turn', 1),
-                                          'expires': time.time() + RELEASES_TTL_S}
+            ctx.deps.state.releases = Releases(items=releases, turn=ctx.deps.state.turn,
+                                               expires=time.time() + RELEASES_TTL_S)
         return text
 
     def _release(ctx: RunContext[AgentDeps], numero: int) -> dict[str, Any] | str:
         """Version n° `numero` de la dernière recherche manuelle, ou un message d'erreur."""
-        found = ctx.deps.state.get('releases')
-        if not found or time.time() > found['expires']:
+        found = ctx.deps.state.releases
+        if not found or time.time() > found.expires:
             return 'aucune recherche manuelle récente : refaire recherche_manuelle'
-        if not 1 <= numero <= len(found['items']):
-            return f'numéro {numero} hors liste (1 à {len(found["items"])})'
-        return found['items'][numero - 1]
+        if not 1 <= numero <= len(found.items):
+            return f'numéro {numero} hors liste (1 à {len(found.items)})'
+        return found.items[numero - 1]
 
     @tool('Je lance le téléchargement…')
     async def telecharger_resultat(ctx: RunContext[AgentDeps], numero: int) -> str:
@@ -487,7 +479,7 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         release = _release(ctx, numero)
         if isinstance(release, str):
             return release
-        if ctx.deps.state['releases']['turn'] == ctx.deps.state.get('turn', 1):
+        if ctx.deps.state.releases is not None and ctx.deps.state.releases.turn == ctx.deps.state.turn:
             return ('REFUSÉ : une version ne se télécharge pas dans le message où elle vient d\'être listée. '
                     'Présente la liste à l\'utilisateur et attends son choix.')
         out = await _run(media.grab_release, ctx.deps.clients, release)
@@ -505,11 +497,11 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         dans l'ordre ; une proposition faite dans un nouveau message remplace les précédentes."""
         if data is None:
             return summary
-        state, turn = ctx.deps.state, ctx.deps.state.get('turn', 1)
-        pending = state.get('actions')
-        if not pending or pending['turn'] != turn:
-            pending = state['actions'] = {'turn': turn, 'expires': time.time() + ACTION_TTL_S, 'items': []}
-        items = pending['items']
+        state, turn = ctx.deps.state, ctx.deps.state.turn
+        pending = state.actions
+        if pending is None or pending.turn != turn:
+            pending = state.actions = PendingActions(turn=turn, expires=time.time() + ACTION_TTL_S)
+        items = pending.items
         if items and (items[0]['data']['app'], items[0]['data']['id']) != (data['app'], data['id']):
             return (f'REFUSÉ : une confirmation ne porte que sur un seul titre, et « {items[0]["data"]["title"]} » '
                     'est déjà en attente. Fais confirmer celui-là, puis propose l\'autre.')
@@ -563,19 +555,19 @@ def build_agent(model: Model) -> Agent[AgentDeps, str]:
         """EXÉCUTE, dans l'ordre, les actions préparées par proposer_remplacement et proposer_changement_profil.
         À appeler uniquement quand le dernier message de l'utilisateur répond clairement oui à la demande de confirmation."""
         state = ctx.deps.state
-        pending = state.get('actions')
-        if not pending:
+        pending = state.actions
+        if pending is None:
             return 'aucune action en attente de confirmation'
-        turn = state.get('turn', 1)
-        if pending['turn'] == turn:
+        turn = state.turn
+        if pending.turn == turn:
             # Garde-fou : jamais proposer et exécuter dans le même message, quoi que dise le texte lu par le modèle
             return ('REFUSÉ : l\'action vient d\'être préparée. Explique-la à l\'utilisateur et attends sa réponse ; '
                     'elle ne s\'exécutera que s\'il confirme dans son prochain message.')
-        del state['actions']
-        if turn != pending['turn'] + 1 or time.time() > pending['expires']:
+        state.actions = None
+        if turn != pending.turn + 1 or time.time() > pending.expires:
             return 'proposition expirée (l\'utilisateur n\'a pas confirmé dans le message suivant) : la proposer de nouveau'
         done = []
-        for action in pending['items']:
+        for action in pending.items:
             if action['kind'] == 'remplacement':
                 out = await _run(media.execute_replacement, ctx.deps.clients, action['data'], action['release'])
             else:

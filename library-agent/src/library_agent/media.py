@@ -6,38 +6,84 @@ execute_*() applique des données déjà résolues (identifiants), sans rien ré
 l'utilisateur confirme (garde-fou dans agent.py). Rien ici ne retire un titre de la médiathèque.
 """
 
+import re
+import unicodedata
 from collections import Counter
-from typing import Any
+from typing import Any, Literal, cast
 
 from .arr import ArrClient, ArrClients, ArrError
 
 SEARCH_TIMEOUT_S = 75.0  # une recherche manuelle interroge toutes les sources : bien plus long qu'un appel ordinaire
 MAX_RELEASES = 12
 BAD_TYPE = 'type_media doit être "movie" (film) ou "tv" (série)'
+MediaType = Literal['movie', 'tv']
 
 
-def _norm(title: str) -> str:
-    from .agent import norm_title  # import tardif : agent.py importe ce module
-    return norm_title(title)
+def _check_type(media_type: str) -> None:
+    if media_type not in ('movie', 'tv'):
+        raise ValueError(BAD_TYPE)
 
 
-async def _find(clients: ArrClients, media_type: str, title: str) -> dict[str, Any] | None:
-    from .agent import find_movie, find_series
+def validated_media_type(value: str) -> MediaType:
+    """Normalise ('Movie' → 'movie') puis valide contre le vocabulaire fermé ; lève ValueError(BAD_TYPE) sinon."""
+    mt = value.lower()
+    if mt not in ('movie', 'tv'):
+        raise ValueError(BAD_TYPE)
+    return cast(MediaType, mt)
+
+
+_NON_ALNUM = re.compile(r'[^a-z0-9]+')
+
+
+def norm_title(s: str) -> str:
+    s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode()
+    return _NON_ALNUM.sub(' ', s.lower()).strip()
+
+
+def best_match(items: list[dict[str, Any]], title: str, keys: list[str]) -> dict[str, Any] | None:
+    """Match exact (normalisé) puis substring ; None si aucun candidat."""
+    target = norm_title(title)
+    if not target:
+        return None
+    for it in items:
+        for k in keys:
+            if k in it and norm_title(str(it[k])) == target:
+                return it
+    for it in items:
+        for k in keys:
+            if k in it and target in norm_title(str(it[k])):
+                return it
+    return None
+
+
+async def find_series(clients: ArrClients, title: str) -> dict[str, Any] | None:
+    series = await clients.sonarr.get('/api/v3/series')
+    return best_match(series, title, ['title', 'sortTitle', 'originalTitle'])
+
+
+async def find_movie(clients: ArrClients, title: str) -> dict[str, Any] | None:
+    movies = await clients.radarr.get('/api/v3/movie')
+    return best_match(movies, title, ['title', 'sortTitle', 'originalTitle'])
+
+
+async def find_media(clients: ArrClients, media_type: MediaType, title: str) -> dict[str, Any] | None:
+    _check_type(media_type)
     return await (find_movie(clients, title) if media_type == 'movie' else find_series(clients, title))
 
 
-async def _find_exact(clients: ArrClients, media_type: str, title: str, year: int = 0) -> tuple[dict[str, Any] | None, str]:
+async def _find_exact(clients: ArrClients, media_type: MediaType, title: str, year: int = 0) -> tuple[dict[str, Any] | None, str]:
     """Pour ce qui modifie : le titre exact, et un seul. Sinon (None, message listant les candidats) : on ne remplace
     jamais « à peu près le bon titre », ni le mauvais des deux films du même nom."""
+    _check_type(media_type)
     client, path = (clients.radarr, '/api/v3/movie') if media_type == 'movie' else (clients.sonarr, '/api/v3/series')
     items = await client.get(path)
-    wanted = _norm(title)
-    exact = [i for i in items if wanted and wanted in {_norm(str(i.get(k, ''))) for k in ('title', 'originalTitle')}]
+    wanted = norm_title(title)
+    exact = [i for i in items if wanted and wanted in {norm_title(str(i.get(k, ''))) for k in ('title', 'originalTitle')}]
     if year:
         exact = [i for i in exact if i.get('year') == year]
     if len(exact) == 1:
         return exact[0], ''
-    near = exact or [i for i in items if wanted and wanted in _norm(str(i.get('title', '')))]
+    near = exact or [i for i in items if wanted and wanted in norm_title(str(i.get('title', '')))]
     listed = '; '.join(f'{i.get("title")} ({i.get("year")})' for i in near[:6])
     if exact:
         return None, f'plusieurs titres s\'appellent « {title} » : {listed}. Demander à l\'utilisateur lequel, puis préciser l\'année.'
@@ -69,12 +115,12 @@ def _file_line(f: dict[str, Any]) -> str:
 # ---------- lecture ----------
 
 
-async def file_info(clients: ArrClients, media_type: str, title: str, season: int = 0) -> str:
+async def file_info(clients: ArrClients, media_type: MediaType, title: str, season: int = 0) -> str:
     """Langue, sous-titres, qualité et format des fichiers présents. Série : résumé par saison, ou détail d'une saison."""
     media_type = media_type.lower()
     if media_type not in ('movie', 'tv'):
         return BAD_TYPE
-    item = await _find(clients, media_type, title)
+    item = await find_media(clients, media_type, title)
     if not item:
         return f'« {title} » est introuvable dans la médiathèque'
     if media_type == 'movie':
@@ -106,7 +152,7 @@ def _allowed(profile: dict[str, Any]) -> list[str]:
     return [(i.get('quality') or {}).get('name') or i.get('name') or '?' for i in profile.get('items') or [] if i.get('allowed')]
 
 
-async def quality_profiles(clients: ArrClients, media_type: str, title: str = '') -> str:
+async def quality_profiles(clients: ArrClients, media_type: MediaType, title: str = '') -> str:
     """Profils de qualité existants (qualités acceptées, de la moins bonne à la meilleure) et profil actuel d'un titre."""
     media_type = media_type.lower()
     if media_type not in ('movie', 'tv'):
@@ -116,7 +162,7 @@ async def quality_profiles(clients: ArrClients, media_type: str, title: str = ''
     lines = [f'Profils de qualité ({"films" if media_type == "movie" else "séries"}) :']
     lines += [f'{p.get("name")} : {", ".join(_allowed(p)) or "aucune qualité"}' for p in profiles]
     if title:
-        item = await _find(clients, media_type, title)
+        item = await find_media(clients, media_type, title)
         if not item:
             lines.append(f'« {title} » est introuvable dans la médiathèque')
         else:
@@ -125,13 +171,13 @@ async def quality_profiles(clients: ArrClients, media_type: str, title: str = ''
     return '\n'.join(lines)
 
 
-async def manual_search(clients: ArrClients, media_type: str, title: str, season: int = 0,
+async def manual_search(clients: ArrClients, media_type: MediaType, title: str, season: int = 0,
                         episode: int = 0) -> tuple[str, list[dict[str, Any]]]:
     """Versions disponibles sur les sources, sans rien télécharger. Rend (texte numéroté, versions dans le même ordre)."""
     media_type = media_type.lower()
     if media_type not in ('movie', 'tv'):
         return BAD_TYPE, []
-    item = await _find(clients, media_type, title)
+    item = await find_media(clients, media_type, title)
     if not item:
         return f'« {title} » est introuvable dans la médiathèque (le demander d\'abord)', []
     if media_type == 'movie':
@@ -198,7 +244,7 @@ def _grabbed_ids(history: list[dict[str, Any]], episode_ids: set[int] | None = N
                    and (episode_ids is None or h.get('episodeId') in episode_ids)})
 
 
-async def plan_replacement(clients: ArrClients, media_type: str, title: str, season: int = 0,
+async def plan_replacement(clients: ArrClients, media_type: MediaType, title: str, season: int = 0,
                            episode: int = 0, year: int = 0) -> tuple[str, dict[str, Any] | None]:
     """Prépare le remplacement des fichiers d'un film, d'une saison ou d'un épisode. Ne modifie rien."""
     media_type = media_type.lower()
@@ -285,7 +331,7 @@ async def execute_replacement(clients: ArrClients, data: dict[str, Any], release
 # ---------- profil de qualité ----------
 
 
-async def plan_profile_change(clients: ArrClients, media_type: str, title: str, profile: str,
+async def plan_profile_change(clients: ArrClients, media_type: MediaType, title: str, profile: str,
                               year: int = 0) -> tuple[str, dict[str, Any] | None]:
     """Prépare le changement de profil de qualité d'un film ou d'une série. Ne modifie rien."""
     media_type = media_type.lower()
@@ -296,9 +342,9 @@ async def plan_profile_change(clients: ArrClients, media_type: str, title: str, 
         return problem, None
     client = clients.radarr if media_type == 'movie' else clients.sonarr
     profiles = await client.get('/api/v3/qualityprofile')
-    wanted = _norm(profile)
-    target = (next((p for p in profiles if _norm(p.get('name', '')) == wanted), None)
-              or next((p for p in profiles if wanted and wanted in _norm(p.get('name', ''))), None))
+    wanted = norm_title(profile)
+    target = (next((p for p in profiles if norm_title(p.get('name', '')) == wanted), None)
+              or next((p for p in profiles if wanted and wanted in norm_title(p.get('name', ''))), None))
     names = ', '.join(p.get('name', '?') for p in profiles)
     if target is None:
         return f'profil « {profile} » inconnu. Profils existants : {names}', None

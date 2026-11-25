@@ -86,7 +86,7 @@ def test_each_model_gets_its_own_reasoning_effort():
 
 
 def test_reviewers_can_have_their_own_effort():
-    from cybernews_agent.pipeline import build_models
+    from cybernews_agent.models import build_models
 
     s = Settings(mistral_api_key='k', analyst_model='a', reviewer_models='r1,r2', reasoning_efforts='a=high,r1=max,r2=max',
                  review_reasoning_efforts='r1=high')

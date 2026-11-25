@@ -5,8 +5,8 @@ from pathlib import Path
 import discord
 import pytest
 
-from cybernews_agent import bot as B
-from cybernews_agent.bot import CmdContext, handle, reset_rate_limit
+from cybernews_agent.delivery import bot as B
+from cybernews_agent.delivery.bot import CmdContext, handle, reset_rate_limit
 from cybernews_agent.config import Settings
 from cybernews_agent.store import Store
 
@@ -49,20 +49,20 @@ def ctx(**kw) -> CmdContext:
 
 
 async def test_dm_is_ignored_but_audited(store, settings):
-    reply = await handle(ctx(guild_id=None, command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings)
+    reply = await handle(ctx(guild_id=None, command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), settings, store)
     assert reply.content == '' and reply.status == 'denied'
-    assert store._db.execute("SELECT status FROM bot_commands WHERE interaction_id = 'i-1'").fetchone()[0] == 'denied'
+    assert store.bot_command('i-1')['status'] == 'denied'
     assert store.feed_state('cert-fr') is None  # aucune écriture
 
 
 async def test_foreign_guild_denied(store, settings):
-    reply = await handle(ctx(guild_id='999'), store, settings)
+    reply = await handle(ctx(guild_id='999'), settings, store)
     assert reply.content == '' and reply.status == 'denied'
 
 
 async def test_mutation_from_non_admin_channel_denied(store, settings):
     reply = await handle(
-        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, channel_id='555'), store, settings
+        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, channel_id='555'), settings, store
     )
     assert reply.status == 'denied'
     assert store.feed_state('cert-fr') is None
@@ -71,14 +71,14 @@ async def test_mutation_from_non_admin_channel_denied(store, settings):
 async def test_open_admin_channel_lets_its_members_write_without_manage_guild(store, settings):
     settings.discord_admin_channel_open = True
     opts = {'name': 'cert-fr', 'duration': '1h'}
-    assert (await handle(ctx(command='feed pause', options=opts, is_manager=False), store, settings)).status == 'ok'
+    assert (await handle(ctx(command='feed pause', options=opts, is_manager=False), settings, store)).status == 'ok'
     B.reset_rate_limit()   # le salon reste la porte : ailleurs, refusé même pour qui gère le serveur
-    assert (await handle(ctx(command='feed pause', options=opts, channel_id='555', interaction_id='o-2'), store, settings)).status == 'denied'
+    assert (await handle(ctx(command='feed pause', options=opts, channel_id='555', interaction_id='o-2'), settings, store)).status == 'denied'
 
 
 async def test_mutation_without_manage_guild_denied(store, settings):
     reply = await handle(
-        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, is_manager=False), store, settings
+        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}, is_manager=False), settings, store
     )
     assert reply.status == 'denied'
     assert store.feed_state('cert-fr') is None
@@ -87,7 +87,7 @@ async def test_mutation_without_manage_guild_denied(store, settings):
 async def test_empty_admin_allowlist_disables_writes(store, settings):
     settings.discord_admin_channel_ids = []
     reply = await handle(
-        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings
+        ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), settings, store
     )
     assert reply.status == 'denied' and 'désactivées' in reply.content
     assert store.feed_state('cert-fr') is None
@@ -95,23 +95,23 @@ async def test_empty_admin_allowlist_disables_writes(store, settings):
 
 async def test_read_only_command_needs_no_admin_channel(store, settings):
     settings.discord_admin_channel_ids = []
-    reply = await handle(ctx(command='stats', channel_id='555'), store, settings)
+    reply = await handle(ctx(command='stats', channel_id='555'), settings, store)
     assert reply.status == 'ok'
 
 
 async def test_duplicate_interaction_id_is_idempotent(store, settings):
-    first = await handle(ctx(interaction_id='dup'), store, settings)
-    second = await handle(ctx(interaction_id='dup'), store, settings)
+    first = await handle(ctx(interaction_id='dup'), settings, store)
+    second = await handle(ctx(interaction_id='dup'), settings, store)
     assert first.status == 'ok'
     assert second.status == 'duplicate'
-    rows = store._db.execute('SELECT COUNT(*) FROM bot_commands').fetchone()[0]
+    rows = store.bot_commands_count()
     assert rows == 1
 
 
 async def test_stats_shows_runs_and_no_secrets(store, settings):
     store.record_run(datetime.now(UTC), ok=True, error=None, tokens=1200)
     store.record_run(datetime.now(UTC), ok=False, error='boom', tokens=300)
-    reply = await handle(ctx(command='stats'), store, settings)
+    reply = await handle(ctx(command='stats'), settings, store)
     assert '1 ok' in reply.content and '1 erreur' in reply.content
     assert '1500' in reply.content
     assert 'super-secret-token' not in reply.content
@@ -121,7 +121,7 @@ async def test_stats_shows_runs_and_no_secrets(store, settings):
 
 async def test_stats_reports_feed_health(store, settings):
     store.feed_state_update('cert-fr', last_success=datetime.now(UTC).isoformat(), consecutive_failures=0)
-    reply = await handle(ctx(command='stats'), store, settings)
+    reply = await handle(ctx(command='stats'), settings, store)
     assert 'cert-fr' in reply.content and 'ok (dernier fetch' in reply.content
 
 
@@ -133,7 +133,7 @@ async def test_cve_known(store, settings):
         {'kind': 'vuln', 'key': 'cve:CVE-2026-1234', 'title': 'CVE-2026-1234', 'severity': 'critical',
          'exploited_in_wild': True},
     ])
-    reply = await handle(ctx(command='cve', options={'id': 'cve-2026-1234'}), store, settings)
+    reply = await handle(ctx(command='cve', options={'id': 'cve-2026-1234'}), settings, store)
     assert reply.status == 'ok'
     assert 'CVE-2026-1234' in reply.content
     assert 'KEV : oui' in reply.content and 'rançongiciel' in reply.content
@@ -143,53 +143,53 @@ async def test_cve_known(store, settings):
 
 
 async def test_cve_unknown(store, settings):
-    reply = await handle(ctx(command='cve', options={'id': 'CVE-2020-0001'}), store, settings)
+    reply = await handle(ctx(command='cve', options={'id': 'CVE-2020-0001'}), settings, store)
     assert 'KEV : non listée' in reply.content
     assert 'Aucun rapport passé' in reply.content
 
 
 async def test_cve_rejects_garbage(store, settings):
-    reply = await handle(ctx(command='cve', options={'id': 'rm -rf /**'}), store, settings)
+    reply = await handle(ctx(command='cve', options={'id': 'rm -rf /**'}), settings, store)
     assert reply.status == 'bad_request'
 
 
 async def test_feed_list(store, settings):
     store.feed_pause('cert-fr', (datetime.now(UTC) + timedelta(hours=2)).isoformat())
-    reply = await handle(ctx(command='feed list'), store, settings)
+    reply = await handle(ctx(command='feed list'), settings, store)
     assert 'cert-fr' in reply.content and 'en pause' in reply.content
     assert 'hackernews' in reply.content
 
 
 async def test_feed_pause_then_resume(store, settings):
-    paused = await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '2h'}), store, settings)
+    paused = await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '2h'}), settings, store)
     assert paused.status == 'ok'
     assert store.feed_state('cert-fr')['paused_until'] is not None
     assert store.feed_state('cert-fr')['disabled_until'] is None  # distinct du backoff
 
     resumed = await handle(
-        ctx(command='feed resume', options={'name': 'cert-fr'}, interaction_id='i-2', user_id='u-2'), store, settings
+        ctx(command='feed resume', options={'name': 'cert-fr'}, interaction_id='i-2', user_id='u-2'), settings, store
     )
     assert resumed.status == 'ok'
     assert store.feed_state('cert-fr')['paused_until'] is None  # sentinelle contournée par feed_resume
 
 
 async def test_feed_pause_requires_duration(store, settings):
-    reply = await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': ''}), store, settings)
+    reply = await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': ''}), settings, store)
     assert reply.status == 'bad_request'
     assert store.feed_state('cert-fr') is None
 
 
 async def test_feed_pause_unknown_feed_is_escaped(store, settings):
     reply = await handle(
-        ctx(command='feed pause', options={'name': 'evil**name**', 'duration': '1h'}), store, settings
+        ctx(command='feed pause', options={'name': 'evil**name**', 'duration': '1h'}), settings, store
     )
     assert reply.status == 'bad_request'
     assert '\\*\\*name\\*\\*' in reply.content  # md_escape sur l'entrée utilisateur
 
 
 async def test_rate_limit_cooldown(store, settings):
-    first = await handle(ctx(interaction_id='r1'), store, settings)
-    second = await handle(ctx(interaction_id='r2'), store, settings)
+    first = await handle(ctx(interaction_id='r1'), settings, store)
+    second = await handle(ctx(interaction_id='r2'), settings, store)
     assert first.status == 'ok'
     assert second.status == 'rate_limited'
 
@@ -198,7 +198,7 @@ async def test_rate_limit_global_per_minute(store, settings):
     settings.bot_command_cooldown_s = 0
     settings.bot_max_commands_per_min = 3
     statuses = [
-        (await handle(ctx(interaction_id=f'g{i}', user_id=f'u{i}'), store, settings)).status for i in range(5)
+        (await handle(ctx(interaction_id=f'g{i}', user_id=f'u{i}'), settings, store)).status for i in range(5)
     ]
     assert statuses == ['ok', 'ok', 'ok', 'rate_limited', 'rate_limited']
 
@@ -206,7 +206,7 @@ async def test_rate_limit_global_per_minute(store, settings):
 async def test_watch_list_without_table(store, settings):
     store._db.execute('DROP TABLE IF EXISTS tech_whitelist')  # simule un schéma sans la table
     store._db.commit()
-    reply = await handle(ctx(command='whitelist list'), store, settings)
+    reply = await handle(ctx(command='whitelist list'), settings, store)
     assert 'non activée' in reply.content
 
 
@@ -216,17 +216,17 @@ async def test_watch_list_reads_whitelist_when_present(store, settings):
     )
     store._db.execute("INSERT INTO tech_whitelist (pattern, norm, kind, hits, added_by, added_at) VALUES ('kubernetes', 'kubernetes', 'term', 3, 'u', '2026-11-06')")
     store._db.commit()
-    reply = await handle(ctx(command='whitelist list'), store, settings)
+    reply = await handle(ctx(command='whitelist list'), settings, store)
     assert 'kubernetes' in reply.content and '3 hit' in reply.content
 
 
 async def test_unknown_command(store, settings):
-    reply = await handle(ctx(command='nope'), store, settings)
+    reply = await handle(ctx(command='nope'), settings, store)
     assert reply.status == 'unknown'
 
 
 async def test_audit_row_has_options_and_status(store, settings):
-    await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), store, settings)
+    await handle(ctx(command='feed pause', options={'name': 'cert-fr', 'duration': '1h'}), settings, store)
     row = store._db.execute(
         'SELECT command, options, guild_id, channel_id, user_id, status FROM bot_commands'
     ).fetchone()
@@ -240,7 +240,7 @@ async def test_handler_never_raises_on_broken_store(store, settings, monkeypatch
         raise RuntimeError('db gone')
 
     monkeypatch.setattr(store, 'runs_summary', boom)
-    reply = await handle(ctx(), store, settings)
+    reply = await handle(ctx(), settings, store)
     assert reply.status == 'error'
     assert 'db gone' not in reply.content  # pas de détail interne dans la réponse
 
@@ -255,6 +255,13 @@ async def test_commands_registered(store, settings):
     assert payload['stats']['default_member_permissions'] is None
     subs = {o['name'] for o in payload['feed']['options']}
     assert subs == {'list', 'pause', 'resume', 'add', 'remove'}
+    # toute sous-commande mutante (salon admin) doit être couverte par MUTATING, et réciproquement
+    registered = {f"{c['name']} {o['name']}" for c in payload.values() if c.get('options')
+                  for o in c['options']}
+    admin_subs = {f"{c['name']} {o['name']}" for c in payload.values() if c.get('options')
+                  for o in c['options'] if 'salon admin' in (o.get('description') or '')}
+    assert admin_subs <= B.MUTATING, f"sous-commandes admin hors MUTATING: {admin_subs - B.MUTATING}"
+    assert B.MUTATING <= registered, f"entrées MUTATING sans sous-commande enregistrée: {B.MUTATING - registered}"
 
 
 async def test_on_ready_syncs_guild_scoped_only(store, settings, monkeypatch):
@@ -368,11 +375,11 @@ async def test_concurrent_retry_executes_command_once(store, settings, monkeypat
 
     monkeypatch.setattr(B, '_dispatch', slow_dispatch)
     c = ctx(command='stats', interaction_id='retry-1')
-    first, retry = await asyncio.gather(handle(c, store, settings), handle(c, store, settings))
+    first, retry = await asyncio.gather(handle(c, settings, store), handle(c, settings, store))
     assert len(calls) == 1
     assert sorted([first.status, retry.status]) == ['duplicate', 'ok']
-    row = store._db.execute("SELECT status FROM bot_commands WHERE interaction_id = 'retry-1'").fetchone()
-    assert row[0] == 'ok'  # statut final écrit après exécution, pas 'in_progress'
+    row = store.bot_command('retry-1')
+    assert row['status'] == 'ok'  # statut final écrit après exécution, pas 'in_progress'
 
 
 async def test_dispatch_error_finalizes_audit_row(store, settings, monkeypatch):
@@ -380,10 +387,10 @@ async def test_dispatch_error_finalizes_audit_row(store, settings, monkeypatch):
         raise RuntimeError('kaboom')
 
     monkeypatch.setattr(B, '_dispatch', boom)
-    reply = await handle(ctx(command='stats', interaction_id='err-1'), store, settings)
+    reply = await handle(ctx(command='stats', interaction_id='err-1'), settings, store)
     assert reply.status == 'error' and 'kaboom' not in reply.content  # pas de fuite interne
-    row = store._db.execute("SELECT status, error FROM bot_commands WHERE interaction_id = 'err-1'").fetchone()
-    assert row[0] == 'error' and 'kaboom' in row[1]
+    row = store.bot_command('err-1')
+    assert row['status'] == 'error' and 'kaboom' in row['error']
 
 
 # --- review Opus : M11 (adaptateur discord.py), M7 (token sans guilde) ---
@@ -408,7 +415,7 @@ class _FakeFollowup:
         self.calls.append(('followup', content, kw))
 
 
-def _interaction(calls, store, settings, guild_id=GUILD):
+def _interaction(calls, settings, store, guild_id=GUILD):
     from types import SimpleNamespace
 
     return SimpleNamespace(
@@ -428,7 +435,7 @@ async def test_serve_defers_before_handling_then_follows_up(store, settings, mon
         return B.CmdReply('pong')
 
     monkeypatch.setattr(B, 'handle', fake_handle)
-    await B._serve(_interaction(calls, store, settings), 'stats')
+    await B._serve(_interaction(calls, settings, store), 'stats')
     assert [c[0] for c in calls] == ['defer', 'handle', 'followup']
     assert calls[0][1]['ephemeral'] is True and calls[0][1]['thinking'] is True
     _, content, kw = calls[2]
@@ -441,9 +448,9 @@ async def test_serve_leaves_foreign_guild_and_dm_unacknowledged(store, settings,
     """Autre guilde / DM : ni defer ni followup ni audit. Une autre instance peut partager le token et servir
     cette guilde : un defer ici lui prendrait l'interaction, qui resterait sans réponse."""
     calls = []
-    await B._serve(_interaction(calls, store, settings, guild_id=guild_id), 'stats')
+    await B._serve(_interaction(calls, settings, store, guild_id=guild_id), 'stats')
     assert calls == []
-    assert store._db.execute('SELECT count(*) FROM bot_commands').fetchone()[0] == 0
+    assert store.bot_commands_count() == 0
 
 
 async def test_watch_warns_when_token_set_without_guild(monkeypatch, settings, tmp_path, caplog):
@@ -487,7 +494,7 @@ async def test_serve_swallows_double_ack_and_skips_the_handler(store, settings, 
         return B.CmdReply('pong')
 
     monkeypatch.setattr(B, 'handle', fake_handle)
-    interaction = _interaction(calls, store, settings)
+    interaction = _interaction(calls, settings, store)
 
     async def boom(**_kw):
         raise _http_error('Interaction has already been acknowledged')
@@ -506,7 +513,7 @@ async def test_serve_logs_a_failed_followup_instead_of_raising(store, settings, 
 
     monkeypatch.setattr(B, 'handle', fake_handle)
     calls = []
-    interaction = _interaction(calls, store, settings)
+    interaction = _interaction(calls, settings, store)
 
     async def boom(_content, **_kw):
         raise _http_error('Unknown Webhook')
@@ -519,14 +526,14 @@ async def test_serve_logs_a_failed_followup_instead_of_raising(store, settings, 
 
 async def test_serve_truncates_to_the_discord_content_limit(store, settings, monkeypatch):
     """S2 : /stats ou /feed list sur beaucoup de flux dépasse 2000 unités → 400 non géré."""
-    from cybernews_agent.discord import CONTENT_MAX
+    from cybernews_agent.delivery.discord import CONTENT_MAX
 
     async def fake_handle(_c, _st, _se):
         return B.CmdReply('x' * (CONTENT_MAX + 500))
 
     monkeypatch.setattr(B, 'handle', fake_handle)
     calls = []
-    await B._serve(_interaction(calls, store, settings), 'stats')
+    await B._serve(_interaction(calls, settings, store), 'stats')
     sent = next(c for c in calls if c[0] == 'followup')[1]
     assert len(sent) <= CONTENT_MAX
 
@@ -540,7 +547,7 @@ async def test_denied_command_survives_a_failing_audit_write(store, settings, mo
     monkeypatch.setattr(B, '_record', boom)
     reply = await handle(
         ctx(command='feed pause', channel_id='999', options={'name': 'cert-fr', 'duration': '1h'}),
-        store, settings,
+        settings, store,
     )
     assert reply.status == 'denied' and 'Canal non autorisé' in reply.content
 
@@ -558,7 +565,7 @@ def test_commands_are_registered_on_the_guild(store, settings):
 async def test_whitelist_add_then_remove(store, settings):
     added = await handle(
         ctx(command='whitelist add', options={'pattern': 'Kubernetes', 'kind': 'term', 'aliases': 'k8s, kube'}),
-        store, settings,
+        settings, store,
     )
     assert added.status == 'ok', added.content
     row = store.watchlist_all()[0]
@@ -567,7 +574,7 @@ async def test_whitelist_add_then_remove(store, settings):
 
     removed = await handle(
         ctx(command='whitelist remove', options={'pattern': 'kubernetes'}, interaction_id='i-2', user_id='u-2'),
-        store, settings,
+        settings, store,
     )
     assert removed.status == 'ok'
     assert store.watchlist_all() == []
@@ -575,9 +582,9 @@ async def test_whitelist_add_then_remove(store, settings):
 
 async def test_whitelist_writes_need_admin_channel_and_manage_guild(store, settings):
     opts = {'pattern': 'fortios', 'kind': 'term'}
-    wrong_channel = await handle(ctx(command='whitelist add', options=opts, channel_id='999'), store, settings)
+    wrong_channel = await handle(ctx(command='whitelist add', options=opts, channel_id='999'), settings, store)
     not_manager = await handle(ctx(command='whitelist remove', options=opts, interaction_id='i-2', is_manager=False),
-                               store, settings)
+                               settings, store)
     assert wrong_channel.status == not_manager.status == 'denied'
     assert store.watchlist_all() == []
 
@@ -590,15 +597,15 @@ async def test_whitelist_writes_need_admin_channel_and_manage_guild(store, setti
     {'pattern': 'fortios', 'aliases': ','.join(f'alias{i}' for i in range(11))},  # 10 alias max
 ])
 async def test_whitelist_add_rejects_bad_input(store, settings, opts):
-    reply = await handle(ctx(command='whitelist add', options=opts), store, settings)
+    reply = await handle(ctx(command='whitelist add', options=opts), settings, store)
     assert reply.status == 'bad_request'
     assert store.watchlist_all() == []
 
 
 async def test_whitelist_add_duplicate(store, settings):
-    first = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    first = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), settings, store)
     settings.bot_command_cooldown_s = 0
-    dup = await handle(ctx(command='whitelist add', options={'pattern': 'FortiOS'}, interaction_id='i-2'), store, settings)
+    dup = await handle(ctx(command='whitelist add', options={'pattern': 'FortiOS'}, interaction_id='i-2'), settings, store)
     assert first.status == 'ok'
     assert dup.status == 'bad_request' and 'déjà dans la whitelist' in dup.content
     assert len(store.watchlist_all()) == 1
@@ -607,16 +614,16 @@ async def test_whitelist_add_duplicate(store, settings):
 async def test_whitelist_add_cap(store, settings):
     settings.whitelist_max_entries = 1
     settings.bot_command_cooldown_s = 0
-    await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
-    full = await handle(ctx(command='whitelist add', options={'pattern': 'exchange'}, interaction_id='i-2'), store, settings)
-    again = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}, interaction_id='i-3'), store, settings)
+    await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), settings, store)
+    full = await handle(ctx(command='whitelist add', options={'pattern': 'exchange'}, interaction_id='i-2'), settings, store)
+    again = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}, interaction_id='i-3'), settings, store)
     assert full.status == 'bad_request' and 'Whitelist pleine' in full.content
     assert 'déjà dans la whitelist' in again.content  # le doublon est signalé comme tel, même à pleine capacité
     assert len(store.watchlist_all()) == 1
 
 
 async def test_whitelist_remove_unknown(store, settings):
-    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'nope-nope'}), store, settings)
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'nope-nope'}), settings, store)
     assert reply.status == 'bad_request'
 
 
@@ -627,7 +634,7 @@ async def test_serve_public_reply_is_visible_to_the_channel(store, settings, mon
         return B.CmdReply('pong')
 
     monkeypatch.setattr(B, 'handle', fake_handle)
-    await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
+    await B._serve(_interaction(calls, settings, store), 'cve', {'id': 'CVE-2026-1'}, public=True)
     assert calls[0][1]['ephemeral'] is False  # la visibilité se décide au defer, pas au followup
     assert calls[1][2]['ephemeral'] is False
     assert calls[1][2]['allowed_mentions'].everyone is False
@@ -680,7 +687,7 @@ def test_manage_guild_comes_from_the_interaction_payload():
 
 async def test_whitelist_remove_refuses_gitops_seed(store, settings):
     store.watchlist_add('fortios', source='values')
-    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'fortios'}), store, settings)
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'fortios'}), settings, store)
     assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
     assert len(store.watchlist_all()) == 1
 
@@ -688,14 +695,14 @@ async def test_whitelist_remove_refuses_gitops_seed(store, settings):
 async def test_whitelist_remove_reports_every_deleted_kind(store, settings):
     store.watchlist_add('forti', kind='term', source='bot')
     store.watchlist_add('forti', kind='prefix', source='bot')
-    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), store, settings)
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), settings, store)
     assert reply.status == 'ok' and 'term' in reply.content and 'prefix' in reply.content
     assert store.watchlist_all() == []
 
 
 async def test_whitelist_add_refused_when_whitelist_disabled(store, settings):
     settings.whitelist_enabled = False
-    reply = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), store, settings)
+    reply = await handle(ctx(command='whitelist add', options={'pattern': 'fortios'}), settings, store)
     assert reply.status == 'bad_request' and 'WHITELIST_ENABLED' in reply.content
     assert store.watchlist_all() == []
 
@@ -704,19 +711,19 @@ async def test_whitelist_add_refused_when_whitelist_disabled(store, settings):
 async def test_whitelist_writes_without_table(store, settings, command):
     store._db.execute('DROP TABLE tech_whitelist')
     store._db.commit()
-    reply = await handle(ctx(command=command, options={'pattern': 'fortios'}), store, settings)
+    reply = await handle(ctx(command=command, options={'pattern': 'fortios'}), settings, store)
     assert reply.status == 'bad_request' and 'non activée' in reply.content
 
 
 async def test_whitelist_add_drops_short_aliases_before_storing(store, settings):
-    await handle(ctx(command='whitelist add', options={'pattern': 'kubernetes', 'aliases': 'k8s,k'}), store, settings)
+    await handle(ctx(command='whitelist add', options={'pattern': 'kubernetes', 'aliases': 'k8s,k'}), settings, store)
     assert store.watchlist_all()[0]['aliases'] == ['k8s']
 
 
 async def test_public_flag_is_audited(store, settings, monkeypatch):
     calls = []
-    await B._serve(_interaction(calls, store, settings), 'cve', {'id': 'CVE-2026-1'}, public=True)
-    opts = json.loads(store._db.execute('SELECT options FROM bot_commands').fetchone()[0])
+    await B._serve(_interaction(calls, settings, store), 'cve', {'id': 'CVE-2026-1'}, public=True)
+    opts = json.loads(store.bot_command(store._db.execute('SELECT interaction_id FROM bot_commands').fetchone()[0])['options'])
     assert opts == {'id': 'CVE-2026-1', 'public': 'True'}
 
 
@@ -725,7 +732,7 @@ async def test_whitelist_remove_refuses_a_pattern_listed_in_the_seed(store, sett
     la recréerait au cycle suivant — le retrait doit être refusé quand même."""
     store.watchlist_add('FortiOS', source='bot')
     settings.whitelist_seed = ['Kubernetes', 'fortios']
-    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'FORTIOS'}), store, settings)
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'FORTIOS'}), settings, store)
     assert reply.status == 'bad_request' and 'WHITELIST_SEED' in reply.content
     assert len(store.watchlist_all()) == 1
 
@@ -734,13 +741,13 @@ async def test_whitelist_remove_keeps_seed_term_but_removes_bot_prefix(store, se
     """Le seed ne recrée que des `term` : un `prefix` ajouté par le bot reste retirable."""
     store.watchlist_add('forti', kind='term', source='values')
     store.watchlist_add('forti', kind='prefix', source='bot')
-    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), store, settings)
+    reply = await handle(ctx(command='whitelist remove', options={'pattern': 'forti'}), settings, store)
     assert reply.status == 'ok' and 'prefix' in reply.content and 'WHITELIST_SEED' in reply.content
     assert [(r['kind'], r['source']) for r in store.watchlist_all()] == [('term', 'values')]
 
 
 async def test_stats_distinguishes_empty_from_missing_whitelist(store, settings):
-    reply = await handle(ctx(), store, settings)
+    reply = await handle(ctx(), settings, store)
     assert 'Whitelist techno : 0 entrée(s)' in reply.content
 
 
@@ -750,45 +757,45 @@ async def test_stats_distinguishes_empty_from_missing_whitelist(store, settings)
 async def test_analyse_runs_once_at_a_time_and_respects_the_user_cooldown(store, settings, monkeypatch):
     import asyncio
 
-    from cybernews_agent import analyse as A
+    from cybernews_agent.delivery import analyse as A
 
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def slow(subject, _store, _settings, **kw):
+    async def slow(settings, _store, subject, **kw):
         started.set()
         await release.wait()
         return f'analyse de {subject}', 'ok', Path('/data/reports/analyse/x.json')
 
     monkeypatch.setattr(A, 'analyse', slow)
     B.reset_rate_limit()
-    first = asyncio.create_task(handle(ctx(command='analyse', options={'sujet': 'CVE-2026-1'}, interaction_id='a-1', user_id='u-1'), store, settings))
+    first = asyncio.create_task(handle(ctx(command='analyse', options={'sujet': 'CVE-2026-1'}, interaction_id='a-1', user_id='u-1'), settings, store))
     await started.wait()
-    busy = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-2'}, interaction_id='a-2', user_id='u-2'), store, settings)
+    busy = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-2'}, interaction_id='a-2', user_id='u-2'), settings, store)
     assert busy.status == 'rate_limited' and 'en cours' in busy.content
     release.set()
     done = await first
     assert done.content == 'analyse de CVE-2026-1' and done.long and done.anchor == '/data/reports/analyse/x.json'
     assert done.thread == 'Analyse · CVE-2026-1'
-    again = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-3'}, interaction_id='a-3', user_id='u-1'), store, settings)
+    again = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-3'}, interaction_id='a-3', user_id='u-1'), settings, store)
     assert again.status == 'rate_limited' and 'réessaie dans' in again.content
 
 
 async def test_analyse_can_be_disabled(store, settings):
     settings.analyse_enabled = False
     B.reset_rate_limit()
-    reply = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-1'}, interaction_id='a-9'), store, settings)
+    reply = await handle(ctx(command='analyse', options={'sujet': 'CVE-2026-1'}, interaction_id='a-9'), settings, store)
     assert reply.status == 'bad_request'
 
 
 async def test_serve_sends_a_long_reply_in_several_messages(store, settings, monkeypatch):
-    from cybernews_agent.discord import CONTENT_MAX
+    from cybernews_agent.delivery.discord import CONTENT_MAX
 
     async def fake_handle(_c, _st, _se):
         return B.CmdReply(('mot ' * 900).strip(), long=True)
 
     monkeypatch.setattr(B, 'handle', fake_handle)
     calls = []
-    await B._serve(_interaction(calls, store, settings), 'analyse', {'sujet': 'x'})
+    await B._serve(_interaction(calls, settings, store), 'analyse', {'sujet': 'x'})
     sent = [c[1] for c in calls if c[0] == 'followup']
     assert len(sent) == 2 and all(len(part) <= CONTENT_MAX for part in sent) and ' '.join(sent) == ('mot ' * 900).strip()
 
@@ -851,7 +858,7 @@ async def _serve_analysis(store, settings, monkeypatch, tmp_path, *, public=True
 
     monkeypatch.setattr(B, 'handle', fake_handle)
     settings.qa_enabled = True
-    interaction = _interaction([], store, settings)
+    interaction = _interaction([], settings, store)
     interaction.followup, interaction.client = _IdFollowup(), _ThreadClient(settings, store, refuse)
     await B._serve(interaction, 'analyse', {'sujet': 'CVE-2026-1'}, public=public)
     return interaction, str(context)
@@ -891,7 +898,7 @@ def valid_feed(monkeypatch):
     async def validate_feed(url, _settings, _client):
         asked.append(url)
         if 'broken' in url:
-            raise ValueError('ce lien ne renvoie pas un flux RSS ou Atom.')
+            raise B.UserInputError('ce lien ne renvoie pas un flux RSS ou Atom.')
         return 'Blog Sécu', [F.FeedItem(title='Ancien 1', link='https://blog.example/1', guid='g1', published='', summary=''),
                              F.FeedItem(title='Ancien 2', link='https://blog.example/2', guid='g2', published='', summary='', published_ts=1.6e9)]
 
@@ -910,14 +917,14 @@ async def test_feed_add_validates_stores_and_marks_the_existing_articles_as_seen
     from cybernews_agent.feeds import all_feeds
 
     B.reset_rate_limit()
-    reply = await handle(_add(category='alertes', weight='1.5'), store, settings)
+    reply = await handle(_add(category='alertes', weight='1.5'), settings, store)
     assert reply.status == 'ok' and 'Blog Sécu' in reply.content and '2 article' in reply.content
     assert 'Dernier article : 2020-09-13' in reply.content and '90 jours' in reply.content   # flux abandonné : signalé, pas refusé
     added = next(f for f in all_feeds(settings, store) if f.name == 'blog-secu')
     assert (added.url, added.category, added.weight, added.managed) == ('https://blog.example/rss', 'alertes', 1.5, True)
     # pas d'avalanche au premier relevé : ce qui est déjà publié ne sera ni alerté ni mis au digest
     assert all(store.is_seen('blog-secu', hashlib.sha256(guid).hexdigest()) for guid in (b'g1', b'g2'))
-    listed = await handle(ctx(command='feed list', interaction_id='fl-1', user_id='u-2'), store, settings)
+    listed = await handle(ctx(command='feed list', interaction_id='fl-1', user_id='u-2'), settings, store)
     assert '`blog-secu`' in listed.content and 'ajouté ici' in listed.content
 
 
@@ -930,43 +937,43 @@ async def test_feed_add_validates_stores_and_marks_the_existing_articles_as_seen
 ])
 async def test_feed_add_refuses_what_it_cannot_vouch_for(store, settings, valid_feed, options, expected):
     B.reset_rate_limit()
-    reply = await handle(_add(**options), store, settings)
+    reply = await handle(_add(**options), settings, store)
     assert reply.status == 'bad_request' and expected in reply.content
     assert store.feeds_added() == []
 
 
 async def test_feed_add_refuses_a_duplicate_url_and_a_full_list(store, settings, valid_feed):
     B.reset_rate_limit()
-    assert (await handle(_add(), store, settings)).status == 'ok'
+    assert (await handle(_add(), settings, store)).status == 'ok'
     B.reset_rate_limit()
-    twice = await handle(_add(name='autre-nom'), store, settings)
+    twice = await handle(_add(name='autre-nom'), settings, store)
     assert twice.status == 'bad_request' and 'blog-secu' in twice.content
     settings.feeds_max = len(B._feed_names(settings, store))
     B.reset_rate_limit()
-    full = await handle(_add(name='de-trop', url='https://autre.example/rss'), store, settings)
+    full = await handle(_add(name='de-trop', url='https://autre.example/rss'), settings, store)
     assert full.status == 'bad_request' and 'maximum' in full.content
 
 
 async def test_feed_add_and_remove_need_the_admin_channel_and_manage_guild(store, settings, valid_feed):
     for command, options in (('feed add', {'name': 'blog-secu', 'url': 'https://blog.example/rss'}), ('feed remove', {'name': 'blog-secu'})):
         B.reset_rate_limit()
-        assert (await handle(ctx(command=command, options=options, channel_id='555', interaction_id=f'{command}-c'), store, settings)).status == 'denied'
+        assert (await handle(ctx(command=command, options=options, channel_id='555', interaction_id=f'{command}-c'), settings, store)).status == 'denied'
         B.reset_rate_limit()
-        assert (await handle(ctx(command=command, options=options, is_manager=False, interaction_id=f'{command}-m'), store, settings)).status == 'denied'
+        assert (await handle(ctx(command=command, options=options, is_manager=False, interaction_id=f'{command}-m'), settings, store)).status == 'denied'
     assert valid_feed == [] and store.feeds_added() == []                # refusé avant tout appel réseau
 
 
 async def test_feed_remove_only_removes_what_was_added_from_discord(store, settings, valid_feed):
     B.reset_rate_limit()
-    await handle(_add(), store, settings)
+    await handle(_add(), settings, store)
     B.reset_rate_limit()
-    seed = await handle(ctx(command='feed remove', options={'name': 'cert-fr'}, interaction_id='fr-1'), store, settings)
+    seed = await handle(ctx(command='feed remove', options={'name': 'cert-fr'}, interaction_id='fr-1'), settings, store)
     assert seed.status == 'bad_request' and 'configuration' in seed.content
     B.reset_rate_limit()
-    gone = await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-2'), store, settings)
+    gone = await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-2'), settings, store)
     assert gone.status == 'ok' and store.feeds_added() == [] and store.feed_state('blog-secu') is None
     B.reset_rate_limit()
-    assert (await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-3'), store, settings)).status == 'bad_request'
+    assert (await handle(ctx(command='feed remove', options={'name': 'blog-secu'}, interaction_id='fr-3'), settings, store)).status == 'bad_request'
 
 
 async def test_every_interaction_received_is_logged(store, settings, caplog):

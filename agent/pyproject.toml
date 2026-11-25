@@ -3,7 +3,7 @@ name = "cybernews-agent"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-  "pydantic-ai-slim[openai]>=2.66",
+  "pydantic-ai-slim[openai]>=2.70",
   "pydantic-settings",
   "httpx",
   "feedparser",

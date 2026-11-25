@@ -1,4 +1,5 @@
 pydantic-ai/
+.desloppify/
 agent/.venv
 agent/.env
 agent/data/
@@ -9,3 +10,4 @@ library-agent/.venv
 library-agent/.env
 library-agent/data/
 library-agent/.pytest_cache/
+scorecard.png

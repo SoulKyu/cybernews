@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from cybernews_agent.architecture import (
+from cybernews_agent.intel.architecture import (
     DEFAULT_SLA,
     Architecture,
     assess,
@@ -102,7 +102,7 @@ def build(seed_data=None) -> Architecture:
 
 def test_architecture_matches_components_and_picks_most_exposed_layer():
     arch = build()
-    from cybernews_agent.watchlist import match_text
+    from cybernews_agent.intel.watchlist import match_text
 
     tags = match_text('Critical flaw in HAProxy 2.8 and the Linux kernel', arch.rules)
     assert sorted(tags) == ['HAProxy', 'Linux kernel']
@@ -137,7 +137,7 @@ def test_reference_seed_is_valid_and_complete():
          for layer in data['layers'] for c in layer['components']], data['sla'])
     assert len(arch.rules) == total                                                   # aucune entrée ignorée par le moteur
     assert arch.layers['os-hardware'].dependents >= 3 and arch.layers['edge'].dependents == 0
-    from cybernews_agent.watchlist import match_text
+    from cybernews_agent.intel.watchlist import match_text
 
     assert match_text('Critical Kubernetes kubelet flaw (CVE-2026-1)', arch.rules) == ['Kubernetes']
     assert match_text('FortiGate SSL-VPN actively exploited', arch.rules) == ['FortiOS']
@@ -229,7 +229,7 @@ def test_layer_edit_create_and_remove_rules(tmp_path):
 
 
 def test_architecture_built_from_store_matches_text(tmp_path):
-    from cybernews_agent.watchlist import match_text
+    from cybernews_agent.intel.watchlist import match_text
 
     st = store_with_seed(tmp_path)
     st.arch_component_add('Apache Kafka', 'os', ['kafka'], 'discord:1')
@@ -251,7 +251,7 @@ def _vuln(identifier: str, affected: str, **kw) -> dict:
 
 def _models_with(vulns: list[dict]) -> dict:
     from pydantic_ai.models.test import TestModel
-    from test_pipeline import fake_models, report_args
+    from conftest import fake_models, report_args
 
     models = fake_models()
     args = report_args()
@@ -263,7 +263,7 @@ def _models_with(vulns: list[dict]) -> dict:
 async def _run(tmp_path, *, enabled: bool, vulns: list[dict]):
     import httpx
     import respx
-    from test_pipeline import make_settings, write_feeds
+    from conftest import make_settings, write_feeds
     from test_split_delivery import A_URL, rss
 
     from cybernews_agent.pipeline import run_once
@@ -300,9 +300,9 @@ async def test_pipeline_without_architecture_leaves_reports_untouched(tmp_path):
 
 
 def test_load_architecture_unreadable_seed_keeps_current_map(tmp_path):
-    from test_pipeline import make_settings, write_feeds
+    from conftest import make_settings, write_feeds
 
-    from cybernews_agent.pipeline import load_architecture
+    from cybernews_agent.bootstrap import load_architecture
 
     st = store_with_seed(tmp_path)
     s = make_settings(tmp_path, write_feeds(tmp_path, {'a': 'https://x.test/a'})).model_copy(
@@ -345,7 +345,7 @@ def _reference_architecture() -> Architecture:
 
 
 def test_reference_seed_does_not_tag_ordinary_text_and_still_finds_real_products():
-    from cybernews_agent.watchlist import match_text
+    from cybernews_agent.intel.watchlist import match_text
 
     rules = _reference_architecture().rules
     assert [(t, match_text(t, rules)) for t in NOT_TECH if match_text(t, rules)] == []
@@ -378,9 +378,9 @@ def test_alias_union_is_capped_so_the_export_stays_valid(tmp_path):
 
 
 def test_load_architecture_survives_invalid_yaml_and_wrongly_typed_fields(tmp_path):
-    from test_pipeline import make_settings, write_feeds
+    from conftest import make_settings, write_feeds
 
-    from cybernews_agent.pipeline import load_architecture
+    from cybernews_agent.bootstrap import load_architecture
 
     st = store_with_seed(tmp_path)
     s = make_settings(tmp_path, write_feeds(tmp_path, {'a': 'https://x.test/a'}))
@@ -392,9 +392,9 @@ def test_load_architecture_survives_invalid_yaml_and_wrongly_typed_fields(tmp_pa
 
 
 def test_whitelist_entry_does_not_hide_the_map_component_or_its_aliases(tmp_path):
-    from cybernews_agent.pipeline import load_watch_rules
-    from cybernews_agent.watchlist import match_text
-    from test_pipeline import make_settings, write_feeds
+    from cybernews_agent.bootstrap import load_watch_rules
+    from cybernews_agent.intel.watchlist import match_text
+    from conftest import make_settings, write_feeds
 
     st = Store(tmp_path / 'state.db')
     st.arch_seed(validate_seed(seed()))
@@ -412,7 +412,7 @@ def test_whitelist_entry_does_not_hide_the_map_component_or_its_aliases(tmp_path
 def test_epss_for_priority_comes_from_the_catalogue_not_the_model():
     from types import SimpleNamespace
 
-    from cybernews_agent.pipeline import _trusted_epss
+    from cybernews_agent.reporting import _trusted_epss
 
     v = SimpleNamespace(identifier='CVE-2026-1111', epss=0.9)                        # valeur inventée par le modèle
     assert _trusted_epss(v, {}, enrichment_enabled=True) is None

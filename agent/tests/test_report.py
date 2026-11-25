@@ -1,7 +1,8 @@
 import pytest
 from datetime import UTC, datetime
 
-from cybernews_agent.report import FeedReport, ReviewVerdict, render_markdown
+from cybernews_agent.report_schema import FeedReport, ReviewVerdict
+from cybernews_agent.export.report import render_markdown
 
 
 def sample_report() -> FeedReport:
@@ -110,7 +111,7 @@ def test_render_markdown_watchlist_section_only_when_non_empty():
     ('CERTFR-2026-AVI-1021', 'CERTFR-2026-AVI-1021'),
 ])
 def test_identifier_is_kept_bare(raw, expected):
-    from cybernews_agent.report import Vulnerability
+    from cybernews_agent.report_schema import Vulnerability
 
     assert Vulnerability(identifier=raw, severity='high').identifier == expected
 
@@ -122,7 +123,7 @@ def test_identifier_is_kept_bare(raw, expected):
     ('High', 'high'), ('élevée', 'unknown'), ('', 'unknown'),
 ])
 def test_severity_is_one_of_the_five_levels(raw, expected):
-    from cybernews_agent.report import Vulnerability
+    from cybernews_agent.report_schema import Vulnerability
 
     assert Vulnerability(identifier='X', severity=raw).severity == expected
 
@@ -138,7 +139,7 @@ def test_attack_steps_lose_their_own_numbering_and_sources_their_annotations():
 
 
 def test_reviewers_read_what_the_analyst_wrote_and_nothing_the_system_fills():
-    from cybernews_agent.report import review_view
+    from cybernews_agent.export.report import review_view
 
     r = sample_report()
     r.vulnerabilities[0].kev_listed, r.vulnerabilities[0].layer, r.vulnerabilities[0].watch_tags = True, 'Réseau & front', ['nginx']
