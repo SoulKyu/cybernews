@@ -1,5 +1,5 @@
 from cybernews_agent.store import Store
-from cybernews_agent.subjects import Subject, decide, has_patch_hint, material_state, title_key
+from cybernews_agent.intel.subjects import Subject, decide, has_patch_hint, material_state, title_key
 
 
 def subj(**kw) -> Subject:

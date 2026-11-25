@@ -4,7 +4,7 @@
 # Images de base épinglées par digest, tenues à jour par Dependabot.
 FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS build
+FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY --from=uv /uv /usr/local/bin/uv
 COPY requirements.txt /tmp/requirements.txt
@@ -12,7 +12,7 @@ COPY requirements.txt /tmp/requirements.txt
 RUN uv venv /app/.venv \
     && uv pip install --python /app/.venv/bin/python --require-hashes --no-deps -r /tmp/requirements.txt
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
 # correctifs de sécurité Debian publiés après la dernière reconstruction de l'image officielle (ex. zlib1g) ;
 # le gate Trivy de la CI vérifie le résultat, le smoke test qu'elle démarre
 RUN apt-get update \

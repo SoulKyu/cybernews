@@ -1,7 +1,7 @@
 """Sous-titres via Bazarr (API /api, en-tête X-API-KEY) : état, téléchargement, recalage.
 
 Bazarr range les films et épisodes sous les identifiants de Radarr et de Sonarr : on retrouve d'abord le titre
-dans ces applications (media._find), puis on interroge Bazarr avec son identifiant.
+dans ces applications (media.find_media), puis on interroge Bazarr avec son identifiant.
 Rien ici ne supprime de fichier : un téléchargement ajoute un fichier de sous-titres à côté de la vidéo.
 
 Deux comportements de Bazarr (1.6) constatés sur l'instance réelle, dont ce module dépend :
@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 from .arr import ArrClient, ArrClients, ArrError
-from .media import BAD_TYPE, _find
+from .media import BAD_TYPE, find_media
 
 NOT_CONFIGURED = 'sous-titres non configurés (BAZARR_API_KEY)'
 SETTLE_TIMEOUT_S = 90.0  # attente de la file de tâches de Bazarr ; au-delà on rend ce qui est fait à ce moment-là
@@ -54,7 +54,7 @@ async def _entries(clients: ArrClients, media_type: str, title: str, season: int
         return BAD_TYPE
     if clients.bazarr is None:
         return NOT_CONFIGURED
-    item = await _find(clients, media_type, title)
+    item = await find_media(clients, media_type, title)
     if not item:
         return f'« {title} » est introuvable dans la médiathèque'
     if media_type == 'movie':
@@ -84,7 +84,7 @@ async def subtitle_report(clients: ArrClients, media_type: str, title: str, seas
     return '\n'.join([f'Sous-titres de {label} :'] + [_line(e) for e in entries[:MAX_BATCH]])
 
 
-async def _watch(bazarr: ArrClient, parent: dict[str, Any], lang: str) -> str | None:
+async def _ensure_lang_profile(bazarr: ArrClient, parent: dict[str, Any], lang: str) -> str | None:
     """Donne au titre un profil de langue contenant `lang` s'il n'en a pas. Rend un message d'erreur, ou None."""
     current = (await bazarr.get(f'/api/{parent["kind"]}', params={f'{parent["key"]}[]': parent['id']}) or {}).get('data') or [{}]
     if current[0].get('profileId'):
@@ -125,7 +125,7 @@ async def fetch_subtitles(clients: ArrClients, media_type: str, title: str, seas
     if not todo:
         return f'{label} : les sous-titres en {_lang(lang)} sont déjà là'
     bazarr = clients.bazarr
-    refused = await _watch(bazarr, parent, lang)
+    refused = await _ensure_lang_profile(bazarr, parent, lang)
     if refused:
         return refused
     wanted = {'language': lang, 'forced': 'False', 'hi': 'False'}

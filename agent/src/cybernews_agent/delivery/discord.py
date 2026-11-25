@@ -8,13 +8,18 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
-from .report import FeedItemSummary, FeedReport, Vulnerability, md_escape, safe_url
+from .discord_text import (
+    CVE_IN_TEXT, DELTA_EMOJI, DELTA_LABELS, UNKNOWN, URL_IN_TEXT_RE,
+    clean_prose, clen, count_label, cut_on_word, sentence, short_url_label, truncate, version,
+)
+from .discord_components import build_component_messages
+from ..report_schema import SEVERITY_ORDER, FeedItemSummary, FeedReport, Vulnerability
+from ..export.report import md_escape, safe_url
 
 log = logging.getLogger('cybernews.discord')
 # l'URL du webhook EST son secret et httpx la logue en INFO : on la tait dès l'import, quel que soit le point d'entrée
 logging.getLogger('httpx').setLevel(logging.WARNING)
 
-_SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'unknown': 0}
 _SEVERITY_COLOR = {
     'critical': 0xE74C3C,  # rouge
     'high': 0xE67E22,      # orange
@@ -38,28 +43,10 @@ MAX_RETRY_AFTER_S = 30.0  # cap server-supplied retry_after so the watcher is ne
 MAX_RATE_LIMIT_HITS = 5  # 429s get their own budget, separate from the 3 transport retries
 
 
-def _clen(s: str) -> int:
-    """UTF-16 code-unit length — what Discord actually counts against its limits."""
-    return len(s.encode('utf-16-le')) // 2
-
-
-def _truncate(s: str, max_units: int) -> str:
-    """Tronque à max_units unités UTF-16 sans jamais couper une paire supplétive (surrogate)."""
-    while _clen(s) > max_units and s:
-        s = s[:-1]
-    if s and '\ud800' <= s[-1] <= '\udbff':  # surrogate haut orphelin → on le retire
-        s = s[:-1]
-    return s
-
-
-def _fit(s: str, max_units: int) -> str:
-    return _truncate(s, max_units)
-
-
 def _code_cell(text: str, width: int) -> str:
     """Cell text for a monospace code-block table: no backticks, padded/truncated to width UTF-16 units."""
-    cell = _truncate(text.replace('`', "'").replace('\n', ' '), width)
-    return cell + ' ' * (width - _clen(cell))  # pad by units: astral chars count double
+    cell = truncate(text.replace('`', "'").replace('\n', ' '), width)
+    return cell + ' ' * (width - clen(cell))  # pad by units: astral chars count double
 
 
 def _md_table(headers: list[str], rows: list[list[str]], widths: list[int]) -> str:
@@ -73,43 +60,45 @@ def _md_table(headers: list[str], rows: list[list[str]], widths: list[int]) -> s
     return '\n'.join(lines)
 
 
-def _chunk_code_block(title: str, text: str) -> list[dict]:
-    """Wrap a (possibly multi-part) code block in fields of <= 1024 UTF-16 units."""
-    if not text:
-        return []
-    parts = []
+def _chunk_lines(lines: list[str], budget: int) -> list[str]:
+    """Découpe des lignes en blocs de <= budget unités UTF-16 ; une ligne trop longue est coupée
+    en dur (par unités UTF-16, sans perte, sans couper de paire supplétive)."""
+    chunks: list[str] = []
     current = ''
-    budget = FIELD_VALUE_MAX - 8  # -8 for the ``` fences
-    for line in text.split('\n'):
-        while _clen(line) > budget:  # hard-split oversized lines, lossless (by UTF-16 units)
+    for line in lines:
+        while clen(line) > budget:
             if current:
-                parts.append(current)
+                chunks.append(current)
                 current = ''
-            piece = line[:budget]
-            while _clen(piece) > budget:
-                piece = piece[:-1]
-            parts.append(piece)
+            piece = truncate(line[:budget], budget)
+            chunks.append(piece)
             line = line[len(piece):]
         candidate = f'{current}\n{line}' if current else line
-        if _clen(candidate) > budget and current:
-            parts.append(current)
+        if clen(candidate) > budget and current:
+            chunks.append(current)
             current = line
         else:
             current = candidate
     if current:
-        parts.append(current)
-    fields = []
+        chunks.append(current)
+    return chunks
+
+
+def _chunk_code_block(title: str, text: str) -> list[dict]:
+    """Wrap a (possibly multi-part) code block in fields of <= 1024 UTF-16 units."""
+    if not text:
+        return []
+    parts = _chunk_lines(text.split('\n'), FIELD_VALUE_MAX - 8)  # -8 pour les balises ```
     n = len(parts)
-    for i, part in enumerate(parts):
-        name = title if n == 1 else f'{title} ({i + 1}/{n})'
-        fields.append({'name': _truncate(name, FIELD_NAME_MAX), 'value': f'```\n{part}\n```', 'inline': False})
-    return fields
+    return [{'name': truncate(title if n == 1 else f'{title} ({i + 1}/{n})', FIELD_NAME_MAX),
+             'value': f'```\n{part}\n```', 'inline': False}
+            for i, part in enumerate(parts)]
 
 
 def _top_severity(report: FeedReport) -> str:
     return max(
         (v.severity for v in report.vulnerabilities),
-        key=lambda s: _SEVERITY_ORDER.get(s, 0),
+        key=lambda s: SEVERITY_ORDER.get(s, 0),
         default='none',
     )
 
@@ -120,32 +109,11 @@ def _chunk_field(name: str, lines: list[str]) -> list[dict]:
     Lines longer than the limit are hard-split — a single oversized line would produce
     an oversized field value, Discord would 400, and the whole report message would be lost.
     """
-    if not lines:
-        return []
-    chunks: list[str] = []
-    current = ''
-    for line in lines:
-        while _clen(line) > FIELD_VALUE_MAX:  # hard-split oversized single lines (by UTF-16 units, no loss)
-            if current:
-                chunks.append(current)
-                current = ''
-            piece = _fit(line[:FIELD_VALUE_MAX], FIELD_VALUE_MAX)
-            chunks.append(piece)
-            line = line[len(piece):]
-        candidate = f'{current}\n{line}' if current else line
-        if _clen(candidate) > FIELD_VALUE_MAX and current:
-            chunks.append(current)
-            current = line
-        else:
-            current = candidate
-    if current:
-        chunks.append(current)
+    chunks = _chunk_lines(lines, FIELD_VALUE_MAX) if lines else []
     n = len(chunks)
-    fields = []
-    for i, chunk in enumerate(chunks):
-        fname = name if n == 1 else f'{name} ({i + 1}/{n})'
-        fields.append({'name': _truncate(fname, FIELD_NAME_MAX), 'value': chunk, 'inline': False})
-    return fields
+    return [{'name': truncate(name if n == 1 else f'{name} ({i + 1}/{n})', FIELD_NAME_MAX),
+             'value': chunk, 'inline': False}
+            for i, chunk in enumerate(chunks)]
 
 
 def _delta_tag(report: FeedReport) -> str:
@@ -200,7 +168,7 @@ def build_report_embed(report: FeedReport) -> dict:
             fields += _chunk_field('📦 Produits affectés', [f'- {md_escape(p)}' for p in affected[:15]])
     # Liens importants en liens masqués cliquables, juste après le tableau
     link_lines = [
-        f'- {md_escape(it.title[:80])} · [{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})'
+        f'- {md_escape(it.title[:80])} · [{md_escape(short_url_label(it.link))}]({safe_url(it.link)})'
         if it.link.startswith(('http://', 'https://'))
         else f'- {md_escape(it.title[:80])}'
         for it in report.items[:10]
@@ -228,12 +196,12 @@ def build_report_embed(report: FeedReport) -> dict:
     if len(fields) > FIELD_MAX_COUNT:
         log.warning('embed %s: %d fields dropped (25 max)', report.feed_name, len(fields) - FIELD_MAX_COUNT)
         fields = fields[:FIELD_MAX_COUNT]
-    author = _truncate(f'Veille CTI — {report.feed_name}', EMBED_AUTHOR_MAX)
+    author = truncate(f'Veille CTI — {report.feed_name}', EMBED_AUTHOR_MAX)
     tag = _delta_tag(report)
-    title = _truncate(f'{tag + " " if tag else ""}Rapport du {report.period}', EMBED_TITLE_MAX)
-    description = _truncate('\n'.join(desc_lines), EMBED_DESC_MAX)
+    title = truncate(f'{tag + " " if tag else ""}Rapport du {report.period}', EMBED_TITLE_MAX)
+    description = truncate('\n'.join(desc_lines), EMBED_DESC_MAX)
     reviewers = ' '.join(f'{"✅" if r.approved else "❌"} {md_escape(r.reviewer_model)}' for r in report.reviews)
-    footer_text = _truncate(
+    footer_text = truncate(
         f'cybernews-agent • période {report.period} • {report.run_tokens} tokens'
         + (f' • reviewers : {reviewers}' if reviewers else ''),
         FOOTER_MAX,
@@ -253,88 +221,25 @@ def build_report_embed(report: FeedReport) -> dict:
         dropped = embed['fields'].pop()
         log.warning('embed %s: field %r dropped to fit the 6000-unit Discord limit', report.feed_name, dropped['name'])
     if _embed_size(embed) > EMBED_TOTAL_MAX:  # still over (huge description): truncate it
-        embed['description'] = _truncate(embed['description'], EMBED_TOTAL_MAX - (_embed_size(embed) - _clen(embed['description'])))
+        embed['description'] = truncate(embed['description'], EMBED_TOTAL_MAX - (_embed_size(embed) - clen(embed['description'])))
     return embed
 
 
 def _embed_size(e: dict) -> int:
     return (
-        _clen(e['author']['name'])
-        + _clen(e['title'])
-        + _clen(e['description'])
-        + _clen(e['footer']['text'])
-        + sum(_clen(f['name']) + _clen(f['value']) for f in e['fields'])
+        clen(e['author']['name'])
+        + clen(e['title'])
+        + clen(e['description'])
+        + clen(e['footer']['text'])
+        + sum(clen(f['name']) + clen(f['value']) for f in e['fields'])
     )
 
 
-_DELTA_EMOJI = {'new': '🆕', 'updated': '🔄', 'escalated': '⬆️', 'resolved': '✅'}
 CONTENT_MAX = 2000  # limite du champ content Discord (unités UTF-16)
 SUPPRESS_EMBEDS = 1 << 2  # pas d'aperçu des liens : le site source affichait un encart géant
 
 
-_URL_IN_TEXT_RE = re.compile(r'https?://\S+', re.IGNORECASE)
-
-
-def _short_url_label(url: str) -> str:
-    """Label court pour un lien masqué : domaine, sans www."""
-    try:
-        host = (urlparse(url).hostname or url)[:40]
-    except ValueError:  # URL malformée venue d'un flux : pas de libellé plutôt qu'un rapport perdu
-        return ''
-    return host.removeprefix('www.')  # échappement au call site (évite le double escape)
-
-
-def _clean_prose(text: str, max_len: int) -> str:
-    """Prose compacte : URLs remplacées par leur domaine (jamais d'URL longue %20 en clair), tronquée."""
-    text = _URL_IN_TEXT_RE.sub(lambda m: _short_url_label(m.group(0)), text)
-    return _truncate(text, max_len)
-
-
-_VERSION_RE = re.compile(r'^(KB\d+|v?\d+(?:\.\d+)+[-\w]*)', re.IGNORECASE)
-_SENTENCE_END_RE = re.compile(r'(?<=[.!?])\s')
-_UNKNOWN = '—'
-_DELTA_LABELS = {  # (singulier, pluriel), dans l'ordre d'affichage
-    'escalated': ('aggravée', 'aggravées'), 'updated': ('mise à jour', 'mises à jour'), 'new': ('nouvelle', 'nouvelles'),
-    'resolved': ('résolue', 'résolues'),
-}
 MAX_SOURCE_URL = 300  # au-delà, le lien serait coupé entre deux messages : on l'écarte
-
-
-def _count_label(vulns: list) -> str:
-    """« 2 CVE » seulement si ce sont des CVE : une faille sans identifiant CVE n'en est pas une."""
-    n = len(vulns)
-    if all(v.identifier.upper().startswith('CVE-') for v in vulns):
-        return f'{n} CVE'
-    return f'{n} vulnérabilité' + 's' * (n > 1)
-
-
-def _version(text: str) -> str:
-    """Token version/KB en tête du texte (« 7.4.5 ou supérieur » → « 7.4.5 »), sinon '' : jamais de prose."""
-    m = _VERSION_RE.match(text.strip())
-    return m.group(0) if m else ''
-
-
-def _cut_on_word(text: str, max_units: int) -> str:
-    """Tronque sur une frontière de mot avec « … » : jamais « malveilla »."""
-    text = ' '.join(text.split())
-    if _clen(text) <= max_units:
-        return text
-    head = _truncate(text, max_units - 1)
-    if ' ' in head:
-        head = head[: head.rindex(' ')]
-    return head.rstrip(' ,;:—-') + '…'
-
-
-def _sentence(v: Vulnerability) -> str:
-    """Phrase de la puce : `summary` du modèle, sinon la 1re phrase de la description.
-    Une fin de phrase exige une majuscule derrière et 20 caractères devant : « e.g. », « v1.2. » ne coupent pas."""
-    text = _URL_IN_TEXT_RE.sub(lambda m: _short_url_label(m.group(0)), (v.summary or '').strip() or v.description)
-    text = ' '.join(text.split())
-    for m in _SENTENCE_END_RE.finditer(text):
-        if m.start() >= 20 and text[m.end():m.end() + 1].isupper():
-            text = text[: m.start()]
-            break
-    return _cut_on_word(text, 120)
 
 
 _CVE_HEADERS = ['CVE', 'SEV', 'CVSS', 'EPSS', 'KEV', 'PATCH']
@@ -344,11 +249,11 @@ def _cve_rows(vulns: list, default_patch: str) -> list[list[str]]:
     return [
         [
             v.identifier,
-            {'critical': 'CRIT', 'high': 'HIGH', 'medium': 'MED', 'low': 'LOW'}.get(v.severity, _UNKNOWN),
-            f'{v.cvss:.1f}' if v.cvss is not None else _UNKNOWN,
-            f'{v.epss:.0%}' if v.epss is not None else _UNKNOWN,
+            {'critical': 'CRIT', 'high': 'HIGH', 'medium': 'MED', 'low': 'LOW'}.get(v.severity, UNKNOWN),
+            f'{v.cvss:.1f}' if v.cvss is not None else UNKNOWN,
+            f'{v.epss:.0%}' if v.epss is not None else UNKNOWN,
             'oui' if v.kev_listed else 'non',
-            (_version(v.patch or '') or default_patch or _UNKNOWN)[:12],
+            (version(v.patch or '') or default_patch or UNKNOWN)[:12],
         ]
         for v in vulns
     ]
@@ -357,7 +262,7 @@ def _cve_rows(vulns: list, default_patch: str) -> list[list[str]]:
 def _cve_widths(vulns: list, default_patch: str) -> list[int]:
     """Largeurs calculées sur TOUTES les CVE : tous les blocs ont la même largeur de ligne (découpage exact)."""
     rows = [_CVE_HEADERS, *_cve_rows(vulns, default_patch)]
-    widths = [max(_clen(r[i]) for r in rows) for i in range(len(_CVE_HEADERS))]
+    widths = [max(clen(r[i]) for r in rows) for i in range(len(_CVE_HEADERS))]
     widths[0] = min(widths[0], 40)
     return widths
 
@@ -367,12 +272,11 @@ def _cve_table(vulns: list, default_patch: str, widths: list[int]) -> str:
     return _md_table(_CVE_HEADERS, _cve_rows(vulns, default_patch), widths)
 
 
-_CVE_IN_TEXT = re.compile(r'CVE-\d{4}-\d{4,}', re.IGNORECASE)
 
 
 def _item_line(it: FeedItemSummary) -> str:
-    link = f'[{md_escape(_short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
-    return f'• {md_escape(_cut_on_word(_clean_prose(it.title, 300), 100))}' + (f' {link}' if link else '')
+    link = f'[{md_escape(short_url_label(it.link))}]({safe_url(it.link)})' if it.link.startswith(('http://', 'https://')) else ''
+    return f'• {md_escape(cut_on_word(clean_prose(it.title, 300), 100))}' + (f' {link}' if link else '')
 
 
 def build_text_messages(report: FeedReport) -> list[str]:
@@ -390,21 +294,21 @@ def build_text_messages(report: FeedReport) -> list[str]:
             vulns.append(v)
     vulns.sort(key=lambda v: v.priority or 'P9')  # P1 d'abord ; sans carte tout est vide, l'ordre est inchangé
 
-    emoji, label = {'alert': ('🚨', 'ALERTE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI'),
+    emoji, label = {'alert': ('🚨', 'ALERTE CTI'), 'escalate': ('⬆️', 'ESCALADE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI'),  # 'escalade' = rapports legacy
                     'digest': ('📰', 'Digest CTI')}.get(report.alert_kind, ('🛡️', 'Veille CTI'))
-    header = f'{emoji} **{label} — {md_escape(report.feed_name)}** · {report.period} · {_count_label(vulns)}'
+    header = f'{emoji} **{label} — {md_escape(report.feed_name)}** · {report.period} · {count_label(vulns)}'
     n_watch = sum(1 for v in vulns if v.watch_tags)
     if n_watch:  # PR-A — compte de CVE taguées (pas de technos), masqué si 0
         header += f' · 🎯 {n_watch} sur votre périmètre'
-    elif report.alert_kind in ('alert', 'escalade') and vulns:
+    elif report.alert_kind in ('alert', 'escalate', 'escalade') and vulns:
         header += ' · hors périmètre'
     delta = ''
     if report.changes:
         counts: dict[str, int] = {}
         for c in report.changes:
             counts[c.kind] = counts.get(c.kind, 0) + 1
-        labels = [f'{n} {_DELTA_LABELS[k][1] if n > 1 else _DELTA_LABELS[k][0]}'
-                  for k in _DELTA_LABELS if (n := counts.get(k))]
+        labels = [f'{n} {DELTA_LABELS[k][1] if n > 1 else DELTA_LABELS[k][0]}'
+                  for k in DELTA_LABELS if (n := counts.get(k))]
         delta = '📊 Δ : ' + ' · '.join(labels) if labels else ''
 
     change_by_cve = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
@@ -415,25 +319,25 @@ def build_text_messages(report: FeedReport) -> list[str]:
         # mitigation de niveau rapport : n'est attribuable à un CVE que si le rapport n'en a qu'un (S4)
         if report.mitigations and len(vulns) == 1:
             # seul le token version/KB, jamais la prose qui suit (« 7.4.5 ou supérieur » → « 7.4.5 »)
-            default_patch = _version(report.mitigations[0])
+            default_patch = version(report.mitigations[0])
         # lignes par bloc dérivées de la largeur d'une ligne (identique dans tous les blocs), en laissant
         # la place de l'en-tête + ligne Δ pour que le 1er bloc parte avec l'en-tête au lieu d'un message seul
         widths = _cve_widths(vulns, default_patch)
         row_units = sum(widths) + 3 * len(widths) + 2  # '| ' + cellules jointes par ' | ' + ' |' + saut de ligne
-        ROWS_PER_BLOCK = max(1, (CONTENT_MAX - _clen(parts[0]) - 20) // row_units - 2)
+        ROWS_PER_BLOCK = max(1, (CONTENT_MAX - clen(parts[0]) - 20) // row_units - 2)
         for i in range(0, len(vulns), ROWS_PER_BLOCK):
             chunk = vulns[i : i + ROWS_PER_BLOCK]
             suffix = f' ({i // ROWS_PER_BLOCK + 1})' if len(vulns) > ROWS_PER_BLOCK else ''
             parts.append('```' + suffix + '\n' + _cve_table(chunk, default_patch, widths) + '\n```')
         # une ligne par CVE : produit — phrase ; l'exploitation n'apparaît que si elle est avérée
         for v in vulns[:15]:  # cap des puces ; le tableau reste exhaustif
-            tag = _DELTA_EMOJI.get(change_by_cve.get(v.identifier.strip().upper()), '') if report.changes else ''
+            tag = DELTA_EMOJI.get(change_by_cve.get(v.identifier.strip().upper()), '') if report.changes else ''
             marks = tag + ('🎯' if v.watch_tags else '')
-            line = '• ' + (f'{marks} ' if marks else '') + f'**{md_escape(_cut_on_word(v.identifier, 60))}**'
-            if v.affected and (product := _cut_on_word(_clean_prose(v.affected[0], 200), 40)):
+            line = '• ' + (f'{marks} ' if marks else '') + f'**{md_escape(cut_on_word(v.identifier, 60))}**'
+            if v.affected and (product := cut_on_word(clean_prose(v.affected[0], 200), 40)):
                 line += ' · ' + md_escape(product)
-            if sentence := _sentence(v):
-                line += ' — ' + md_escape(sentence)
+            if bullet := sentence(v):
+                line += ' — ' + md_escape(bullet)
             if v.exploited_in_wild:
                 line += ' · 🔥 exploitée'
             elif v.kev_listed:
@@ -449,8 +353,8 @@ def build_text_messages(report: FeedReport) -> list[str]:
     links: dict[str, str] = {}  # domaine → 1re URL sûre : chaque source une seule fois
     for url in report.sources:
         safe = safe_url(url)
-        if safe.startswith(('http://', 'https://')) and _clen(safe) <= MAX_SOURCE_URL:
-            links.setdefault(_short_url_label(safe), safe)
+        if safe.startswith(('http://', 'https://')) and clen(safe) <= MAX_SOURCE_URL:
+            links.setdefault(short_url_label(safe), safe)
     if links and vulns:
         label = 'Source' if len(links) == 1 else 'Sources'
         shown = ' · '.join(f'[{md_escape(d)}]({u})' for d, u in list(links.items())[:3])
@@ -459,12 +363,12 @@ def build_text_messages(report: FeedReport) -> list[str]:
     digest = []
     if report.alert_kind == 'digest':
         # le digest quotidien n'écarte rien : éléments sans CVE puis une ligne par sujet restant, sur autant de messages que nécessaire
-        bullets += [_item_line(it) for it in report.items if not _CVE_IN_TEXT.search(f'{it.title} {it.summary}')]
+        bullets += [_item_line(it) for it in report.items if not CVE_IN_TEXT.search(f'{it.title} {it.summary}')]
         if report.digest:
             bullets.append(f'🧾 **Autres sujets ({len(report.digest)})**')
             bullets += [_item_line(d) for d in report.digest]
     elif report.digest:
-        digest.append('🧾 Digest : ' + ', '.join(md_escape(_clean_prose(d.title, 60)) for d in report.digest[:5]))
+        digest.append('🧾 Digest : ' + ', '.join(md_escape(clean_prose(d.title, 60)) for d in report.digest[:5]))
 
     # assemblage en messages <= CONTENT_MAX unités, coupure sur les limites de blocs ;
     # blocs séparés par une ligne vide, puces consécutives par un simple saut de ligne
@@ -475,22 +379,22 @@ def build_text_messages(report: FeedReport) -> list[str]:
     current = parts[0]
     for block, sep in blocks:
         candidate = f'{current}{sep}{block}' if current else block
-        if _clen(candidate) > CONTENT_MAX:
+        if clen(candidate) > CONTENT_MAX:
             messages.append(current)
             current = block
         else:
             current = candidate
-        while _clen(current) > CONTENT_MAX:  # hard-split surrogate-safe
-            piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
+        while clen(current) > CONTENT_MAX:  # hard-split surrogate-safe
+            piece = truncate(current[:CONTENT_MAX], CONTENT_MAX)
             messages.append(piece)
             current = current[len(piece):]
-    while _clen(current) > CONTENT_MAX:  # en-tête seul (aucun bloc) : la boucle ci-dessus n'a pas tourné
-        piece = _fit(current[:CONTENT_MAX], CONTENT_MAX)
+    while clen(current) > CONTENT_MAX:  # en-tête seul (aucun bloc) : la boucle ci-dessus n'a pas tourné
+        piece = truncate(current[:CONTENT_MAX], CONTENT_MAX)
         messages.append(piece)
         current = current[len(piece):]
     if current.strip():
         messages.append(current)
-    return messages or [_truncate(header, CONTENT_MAX)]
+    return messages or [truncate(header, CONTENT_MAX)]
 
 
 def build_link_buttons(report: FeedReport) -> list[dict]:
@@ -500,7 +404,7 @@ def build_link_buttons(report: FeedReport) -> list[dict]:
     for it in report.items:
         if it.link and it.link not in seen and it.link.startswith(('http://', 'https://')):
             seen.add(it.link)
-            buttons.append({'type': 2, 'style': 5, 'label': _truncate(it.title, 80) or it.link[:80], 'url': it.link})
+            buttons.append({'type': 2, 'style': 5, 'label': truncate(it.title, 80) or it.link[:80], 'url': it.link})
         if len(buttons) >= MAX_BUTTONS:
             break
     if not buttons:
@@ -628,7 +532,6 @@ async def notify_reports(
         try:
             if fmt in ('text', 'components'):
                 if fmt == 'components':
-                    from .discord_components import build_component_messages  # import tardif : il importe ce module
 
                     payloads = build_component_messages(report)
                 else:

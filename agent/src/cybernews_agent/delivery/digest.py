@@ -4,18 +4,23 @@ import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from typing import cast
+
 import httpx
 from pydantic_ai.models import Model
 
-from . import metrics as M
-from .config import FeedConfig, Settings
+from .. import metrics as M
+from ..config import FeedConfig, Settings
 from .discord import notify_reports
-from .enrich import epss_scores
-from .feeds import FeedItem
-from .pipeline import _anchor_messages, build_models, finalize_report, load_architecture, load_watch_rules
-from .report import Change
-from .store import Store
-from .triage import ScoredItem
+from ..enrich import epss_scores
+from ..feeds import FeedItem
+from ..bootstrap import anchor_messages, load_architecture, load_watch_rules
+from ..models import build_models
+from ..reporting import FeedResult, RunCtx, RunEnv, finalize_report
+from ..store_subjects import QueuePayload
+from ..report_schema import Change
+from ..store import Store
+from ..triage import ScoredItem
 
 log = logging.getLogger('cybernews.digest')
 DIGEST_FEED = 'quotidien'
@@ -24,7 +29,7 @@ DIGEST_RETRY_AFTER = timedelta(hours=1)  # pause après un échec : pas de ré-a
 
 
 def _scored(row: dict) -> ScoredItem:
-    p = row['item']
+    p = cast('QueuePayload', row['item'])
     item = FeedItem(title=p['title'], link=p['link'], guid=p['guid'], published=p['published'],
                     summary=p['summary'], published_ts=p['published_ts'])
     return ScoredItem(item=item, score=p['score'], cves=p['cves'], watch_tags=p['watch_tags'])
@@ -52,14 +57,15 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
     feed = FeedConfig(name=DIGEST_FEED, url='', category='digest')
     arch = load_architecture(settings, store)
     rules = load_watch_rules(settings, store, arch)
-    run_ctx = {'seen': set(), 'corroboration': {}, 'watchlist': rules, 'arch': arch}
+    run_ctx = RunCtx(rules=rules, arch=arch)
     epss_map: dict[str, float] = {}
     if settings.enrichment_enabled:
         cves = sorted({c for s in top for c in s.cves})
         if cves:
             epss_map = await epss_scores(client, cves, settings, store)
+    env = RunEnv(settings=settings, store=store, client=client, models=models)
     report, md_path, _tokens = await finalize_report(
-        feed, top, rest, settings, store, client, models, epss_map=epss_map, run_ctx=run_ctx, rules=rules,
+        feed, top, rest, env, epss_map=epss_map, run_ctx=run_ctx,
         alert_kind='digest', extra_changes=updates,
     )
     delivered = True
@@ -68,7 +74,7 @@ async def run_digest(settings: Settings, store: Store, client: httpx.AsyncClient
                                        thread_token=settings.discord_bot_token if settings.digest_thread else '')
         delivered = bool(results and results[0])
         if delivered:
-            _anchor_messages(store, results[0], md_path.with_suffix('.json'), DIGEST_FEED)
+            anchor_messages(store, results[0], md_path.with_suffix('.json'), DIGEST_FEED)
     if not delivered:
         M.DISCORD_FAILURES.inc()
         log.warning('digest: livraison Discord en échec, file conservée')

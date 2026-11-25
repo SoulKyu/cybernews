@@ -5,10 +5,13 @@ du navigateur et nous l'envoie. On demande à Jellyfin à qui il appartient, pui
 stocké, ni loggué, ni révoqué (c'est la session Jellyfin de l'utilisateur, pas la nôtre).
 """
 
+import logging
 import re
 from dataclasses import dataclass
 
 import httpx
+
+log = logging.getLogger('library_agent.jellyfin')
 
 _TOKEN = re.compile(r'[A-Za-z0-9_-]{1,128}')  # alphabet sûr pour un en-tête ; Jellyfin émet 32 caractères hexadécimaux
 
@@ -33,6 +36,7 @@ async def verify_token(client: httpx.AsyncClient, base_url: str, token: str) -> 
         resp = await client.get(f'{base_url.rstrip("/")}/Users/Me',
                                 headers={'Authorization': f'MediaBrowser Token="{token}"'}, timeout=10.0)
     except httpx.HTTPError as e:
+        log.warning('jellyfin injoignable: %s', type(e).__name__)  # jamais de détail d'URL/jeton côté client
         raise JellyfinError(type(e).__name__) from None
     if resp.status_code in (401, 403):
         return None
@@ -45,6 +49,7 @@ async def verify_token(client: httpx.AsyncClient, base_url: str, token: str) -> 
         disabled = bool(policy.get('IsDisabled', False))
         if not (user.id and user.name):
             raise ValueError
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        log.warning('jellyfin: réponse inattendue (%s, status %s)', type(e).__name__, resp.status_code)
         raise JellyfinError('réponse inattendue') from None
     return None if disabled else user

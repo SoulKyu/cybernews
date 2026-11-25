@@ -1,16 +1,35 @@
 """Où en est ce que l'utilisateur a demandé ou fait remplacer : arrivé, en cours, toujours en recherche.
 
 Lu directement dans Sonarr, Radarr et Jellyseerr, sans passer par le modèle : la page l'affiche à chaque ouverture.
-Une référence (`ref`) dit où regarder :
-  {'app': 'radarr', 'id': 12}                                    un film
-  {'app': 'sonarr', 'id': 7, 'season': 1, 'episode_ids': [...]}  des épisodes d'une saison (tous si la liste manque)
-  {'app': 'seerr', 'type': 'movie' | 'tv', 'tmdb': 603}          une demande d'ajout
+Une référence (`ref`) dit où regarder — contrat typé ci-dessous (sérialisé en JSON par store.add_followup) :
+  RadarrRef  un film, SonarrRef des épisodes d'une saison, SeerrRef une demande d'ajout.
 """
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from .arr import ArrClients
+
+
+class SeerrRef(TypedDict):
+    app: Literal['seerr']
+    type: Literal['movie', 'tv']
+    tmdb: int
+
+
+class RadarrRef(TypedDict):
+    app: Literal['radarr']
+    id: int
+
+
+class SonarrRef(TypedDict):
+    app: Literal['sonarr']
+    id: int
+    season: int
+    episode_ids: list[int]
+
+
+FollowRef = SeerrRef | RadarrRef | SonarrRef
 
 DONE, ACTIVE, WAITING = 'done', 'active', 'waiting'
 
@@ -34,7 +53,7 @@ def _downloading(queue: Any, **only: Any) -> str | None:
     return f'en cours de téléchargement ({round(100 * (1 - left / size))} %)' if size else 'en cours de téléchargement'
 
 
-async def progress(clients: ArrClients, ref: dict[str, Any], since: float) -> tuple[str, str]:
+async def progress(clients: ArrClients, ref: FollowRef, since: float) -> tuple[str, str]:
     """(état, phrase) : état DONE, ACTIVE ou WAITING. Lève ArrError si l'application ne répond pas."""
     if ref['app'] == 'seerr':
         info = await clients.jellyseerr.get(f'/api/v1/{ref["type"]}/{ref["tmdb"]}')

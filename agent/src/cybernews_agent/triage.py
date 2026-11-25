@@ -3,6 +3,7 @@
 Évite de dépenser des tokens LLM sur du bruit et de répéter 3x la même CVE.
 """
 
+import time
 import hashlib
 import re
 import unicodedata
@@ -10,7 +11,7 @@ from dataclasses import dataclass, field
 
 from .config import FeedConfig
 from .feeds import FeedItem
-from .watchlist import CompiledRule, match_text
+from .intel.watchlist import CompiledRule, match_text, normalize_title
 
 # mots-clés à fort signal (poids 10 chacun)
 KEYWORDS = [
@@ -27,12 +28,6 @@ class ScoredItem:
     cves: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     watch_tags: list[str] = field(default_factory=list)  # PR-A: patterns whitelist matchés (title+summary)
-
-
-def normalize_title(title: str) -> str:
-    t = unicodedata.normalize('NFKD', title.lower())
-    t = re.sub(r'[^a-z0-9]+', ' ', t).strip()
-    return t
 
 
 def dedup_key(item: FeedItem, cves: list[str]) -> str:
@@ -65,8 +60,6 @@ def score_item(item: FeedItem, feed: FeedConfig, kev_set: set[str], epss: dict[s
             reasons.append(f'EPSS {top_epss:.2f}')
     # bonus récence : 0-10 selon l'âge en jours (0j = 10)
     if item.published_ts:
-        import time
-
         age_days = max(0.0, (time.time() - item.published_ts) / 86400)
         score += max(0.0, 10 - age_days)
     score *= feed.weight

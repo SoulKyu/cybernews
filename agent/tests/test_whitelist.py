@@ -1,6 +1,6 @@
 """PR-A: moteur whitelist techno — normalisation, compilation, matching (pur, sans I/O)."""
 
-from cybernews_agent.watchlist import AMBIGUOUS_TERMS, CompiledRule, compile_rules, match_text, normalize
+from cybernews_agent.intel.watchlist import AMBIGUOUS_TERMS, CompiledRule, compile_rules, match_text, normalize
 
 
 def row(pattern, kind='term', aliases=(), rid=None):
@@ -225,7 +225,7 @@ from pydantic_ai.models.test import TestModel
 
 from cybernews_agent.config import Settings
 from cybernews_agent.pipeline import run_once
-from test_pipeline import FIXTURE, GOOD_URL, fake_models, make_settings, report_args, verdict_args, write_feeds
+from conftest import FIXTURE, GOOD_URL, fake_models, make_settings, report_args, verdict_args, write_feeds
 
 
 def wl_models(vulns):
@@ -333,13 +333,13 @@ GOLDEN = Path(__file__).parent / 'golden'
 
 def _golden_report():
     from test_delta_metrics_golden import make_report
-    from cybernews_agent.report import Change
+    from cybernews_agent.report_schema import Change
 
     return make_report([Change(kind='new', title='CVE-2026-1', cve='CVE-2026-1')])
 
 
 def test_golden_discord_whitelist_empty_byte_identical():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     report = _golden_report()
     assert report.watch_tags == []  # vide par défaut
@@ -350,7 +350,7 @@ def test_golden_discord_whitelist_empty_byte_identical():
 def test_golden_discord_whitelist_with_hit():
     import os
 
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     report = _golden_report()
     report.vulnerabilities[0].watch_tags = ['Kubernetes']
@@ -432,8 +432,8 @@ async def test_pipeline_hallucinated_watch_tags_dropped_when_whitelist_empty(tmp
     """M1 : watch_tags est dans le schéma de sortie du LLM ; whitelist vide ⇒ aucun tag ne survit."""
     import httpx as _hx
 
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import render_markdown
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import render_markdown
 
     respx.get(GOOD_URL).mock(return_value=_hx.Response(200, content=FIXTURE))
     settings = make_settings(tmp_path, write_feeds(tmp_path, {'t': GOOD_URL}))

@@ -8,7 +8,7 @@ from pydantic_ai.models import Model
 
 from .config import FeedConfig, Settings
 from .feeds import FeedItem, pinned, public_addresses, url_host
-from .report import FeedReport
+from .report_schema import FeedReport
 
 ARTICLE_MAX_CHARS = 8000
 
@@ -78,18 +78,18 @@ async def host_allowed(url: str, allowed_hosts: frozenset[str]) -> bool:
 
 async def fetch_article_text(
     url: str, settings: Settings, client: httpx.AsyncClient, allowed_hosts: frozenset[str]
-) -> str:
+) -> tuple[str, str]:
     """Fetch one article (allowlisted host only, no redirects), strip HTML, truncate.
 
-    Returns an error string on failure — never raises.
+    Retourne (statut, texte) avec statut dans {'ok', 'refused', 'error'} — jamais d'exception.
     """
     addresses = await resolve_allowed(url, allowed_hosts)
     if not addresses:
-        return 'refused: url not in the feed items allowlist or resolves to a private address'
+        return 'refused', 'url not in the feed items allowlist or resolves to a private address'
     try:
         target = httpx.URL(url)
     except httpx.InvalidURL:
-        return 'refused: malformed url'
+        return 'refused', 'malformed url'
     error: Exception | None = None
     for address in addresses:  # toutes validées : on essaie la suivante si l'une est injoignable (IPv6 sans route…)
         pin = pinned(target, address)
@@ -100,7 +100,7 @@ async def fetch_article_text(
                 headers={'Host': pin['host'], 'User-Agent': settings.http_user_agent}, extensions=pin['extensions'],
             ) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
-                    return 'refused: redirects are not followed'
+                    return 'refused', 'redirects are not followed'
                 resp.raise_for_status()
                 chunks: list[bytes] = []
                 size = 0
@@ -109,14 +109,14 @@ async def fetch_article_text(
                     size += len(chunk)
                     if size >= settings.fetch_max_bytes:
                         break
-            return _strip_html(b''.join(chunks).decode('utf-8', errors='replace'))[:ARTICLE_MAX_CHARS]
+            return 'ok', _strip_html(b''.join(chunks).decode('utf-8', errors='replace'))[:ARTICLE_MAX_CHARS]
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             error = e
         except httpx.HTTPError as e:
-            return f'fetch error: {e}'
+            return 'error', str(e)
         except Exception as e:  # lien de flux malformé (port hors plage…) : l'outil ne doit jamais lever
-            return f'fetch error: {type(e).__name__}'
-    return f'fetch error: {type(error).__name__} on every address'
+            return 'error', type(e).__name__
+    return 'error', f'{type(error).__name__} on every address'
 
 
 def format_items(items: list[FeedItem]) -> str:
@@ -151,15 +151,15 @@ def build_analyst(model: Model) -> Agent[AnalystDeps, FeedReport]:
         """Fetch the full text of one article. Only links from the current feed items are fetchable."""
         if ctx.deps.client is None:
             return 'refused: no http client configured'
-        text = await fetch_article_text(url, ctx.deps.settings, ctx.deps.client, ctx.deps.allowed_hosts)
-        if not text.startswith(('refused:', 'fetch error:')):
+        status, text = await fetch_article_text(url, ctx.deps.settings, ctx.deps.client, ctx.deps.allowed_hosts)
+        if status == 'ok':
             ctx.deps.fetched[url] = text
-        return text
+        return text if status == 'ok' else f'{status}: {text}'
 
     return agent
 
 
-async def analyze_feed(
+async def analyse_feed(
     feed: FeedConfig,
     items: list[FeedItem],
     model: Model,

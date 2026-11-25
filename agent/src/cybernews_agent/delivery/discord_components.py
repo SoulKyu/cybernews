@@ -14,20 +14,21 @@ jamais des instructions : tout passe par md_escape / safe_url.
 import re
 from dataclasses import dataclass, field
 
-from .discord import (
-    _CVE_IN_TEXT,
-    _DELTA_EMOJI,
-    _DELTA_LABELS,
-    _clean_prose,
-    _clen,
-    _count_label,
-    _cut_on_word,
-    _sentence,
-    _short_url_label,
-    _truncate,
-    _version,
+from .discord_text import (
+    CVE_IN_TEXT,
+    DELTA_EMOJI,
+    DELTA_LABELS,
+    clean_prose,
+    clen,
+    count_label,
+    cut_on_word,
+    sentence,
+    short_url_label,
+    truncate,
+    version,
 )
-from .report import FeedItemSummary, FeedReport, Vulnerability, md_escape, safe_url
+from ..report_schema import FeedItemSummary, FeedReport, Vulnerability
+from ..export.report import md_escape, safe_url
 
 IS_COMPONENTS_V2 = 1 << 15
 SUPPRESS_NOTIFICATIONS = 1 << 12
@@ -46,7 +47,7 @@ _SEVERITY = {  # sévérité → (pastille, libellé, (singulier, pluriel), coul
     'low': ('🔵', 'Faible', ('faible', 'faibles'), GREY, 3),
 }
 _UNKNOWN_SEV = ('⚪', 'Non classée', ('non classée', 'non classées'), GREY, 4)
-_KIND = {'alert': ('🚨', 'ALERTE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI')}
+_KIND = {'alert': ('🚨', 'ALERTE CTI'), 'escalate': ('⬆️', 'ESCALADE CTI'), 'escalade': ('⬆️', 'ESCALADE CTI')}  # 'escalade' = rapports legacy
 _GHSA = re.compile(r'^GHSA(-[0-9a-z]{4}){3}$', re.IGNORECASE)
 
 
@@ -85,7 +86,7 @@ def _vulns(report: FeedReport) -> list[Vulnerability]:
 
 
 def _product(v: Vulnerability) -> str:
-    return _cut_on_word(_clean_prose(v.affected[0], 200), 40) if v.affected else ''
+    return cut_on_word(clean_prose(v.affected[0], 200), 40) if v.affected else ''
 
 
 MAX_PATCH = 24  # « 7.4.5-1 », « KB5041585 » : au-delà ce n'est plus une version, et la fiche déborderait
@@ -98,7 +99,7 @@ def _patch(v: Vulnerability, default: str) -> str:
     """La version en tête du champ, sinon la première qu'il contient (« KVM : 1.10.3+ (RM10…) » était affiché « non
     communiqué »). Un champ sans version (« Mettre à jour ») reste un conseil, pas un correctif nommé."""
     text = v.patch or ''
-    return (_version(text) or (m.group(0) if (m := _ANY_VERSION.search(text)) else '') or default)[:MAX_PATCH]
+    return (version(text) or (m.group(0) if (m := _ANY_VERSION.search(text)) else '') or default)[:MAX_PATCH]
 
 
 def _exploitation(v: Vulnerability) -> str:
@@ -107,7 +108,7 @@ def _exploitation(v: Vulnerability) -> str:
 
 def _short(text: str, n: int = 40) -> str:
     """Champ court échappé : borné AVANT l'échappement, qui peut doubler la longueur."""
-    return md_escape(_cut_on_word(_clean_prose(text, 400), n))
+    return md_escape(cut_on_word(clean_prose(text, 400), n))
 
 
 def _priority(v: Vulnerability) -> str:
@@ -122,14 +123,14 @@ def _sources(report: FeedReport) -> list[tuple[str, str]]:
     out: dict[str, str] = {}  # URL → domaine affiché
     for url in report.sources:
         safe = safe_url(url)
-        if safe.startswith(('http://', 'https://')) and _clen(safe) <= MAX_BUTTON_URL and (label := _short_url_label(safe)):
+        if safe.startswith(('http://', 'https://')) and clen(safe) <= MAX_BUTTON_URL and (label := short_url_label(safe)):
             out.setdefault(safe, label)
     return [(d, u) for u, d in out.items()][:MAX_SOURCES]
 
 
-def _item_line(it: FeedItemSummary) -> str:
-    title = md_escape(_cut_on_word(_clean_prose(it.title, 300), 100))
-    if it.link.startswith(('http://', 'https://')) and (label := _short_url_label(it.link)):
+def _component_item_line(it: FeedItemSummary) -> str:  # format liste components V2 (« - »)
+    title = md_escape(cut_on_word(clean_prose(it.title, 300), 100))
+    if it.link.startswith(('http://', 'https://')) and (label := short_url_label(it.link)):
         return f'- {title} · [{md_escape(label)}]({safe_url(it.link)})'
     return f'- {title}'
 
@@ -152,7 +153,7 @@ class _Message:
 
 def _weight(c: dict) -> tuple[int, int]:
     """(composants, caractères) d'un composant, enfants et accessoire compris."""
-    n, size = 1, _clen(c['content']) if c['type'] == 10 else 0
+    n, size = 1, clen(c['content']) if c['type'] == 10 else 0
     for child in c.get('components', []):
         cn, cs = _weight(child)
         n, size = n + cn, size + cs
@@ -164,7 +165,7 @@ def _text_units(heading: str, lines: list[str]) -> list[_Unit]:
     units: list[_Unit] = []
     current = heading
     for line in lines:
-        if current and _clen(current) + 1 + _clen(line) > CHUNK:
+        if current and clen(current) + 1 + clen(line) > CHUNK:
             units.append(_Unit(_text(current), heading))
             current = ''
         current = f'{current}\n{line}' if current else line
@@ -181,7 +182,7 @@ def _pack(units: list[_Unit], *, overhead: tuple[int, int] = (0, 0), continuatio
     for unit in units:
         n, s = _weight(unit.component)
         if s > limit_s - 200 and unit.component['type'] == 10:  # filet : un seul texte ne doit jamais dépasser
-            unit = _Unit(_text(_truncate(unit.component['content'], limit_s - 200)), unit.heading)
+            unit = _Unit(_text(truncate(unit.component['content'], limit_s - 200)), unit.heading)
             n, s = _weight(unit.component)
         msg = messages[-1]
         if msg.components and (msg.count + n > limit_n or msg.size + s > limit_s):
@@ -210,7 +211,7 @@ def _header(report: FeedReport, vulns: list[Vulnerability]) -> str:
         counts: dict[str, int] = {}
         for c in report.changes:
             counts[c.kind] = counts.get(c.kind, 0) + 1
-        labels = [f'{n} {_plural(n, _DELTA_LABELS[k])}' for k in _DELTA_LABELS if (n := counts.get(k))]
+        labels = [f'{n} {_plural(n, DELTA_LABELS[k])}' for k in DELTA_LABELS if (n := counts.get(k))]
         if labels:
             meta.append('📊 ' + ' · '.join(labels))
     itw = sum(v.exploited_in_wild for v in vulns)
@@ -224,14 +225,14 @@ def _header(report: FeedReport, vulns: list[Vulnerability]) -> str:
         meta.append(f'🎯 {n_watch} dans votre périmètre')
     elif report.alert_kind in _KIND and vulns:
         meta.append('hors périmètre')
-    return (f'## {emoji} {label} — {_short(report.feed_name, 80)} · {_count_label(vulns)}\n-# ' + ' · '.join(meta))
+    return (f'## {emoji} {label} — {_short(report.feed_name, 80)} · {count_label(vulns)}\n-# ' + ' · '.join(meta))
 
 
 def _card(v: Vulnerability, delta: str, default_patch: str) -> dict:
     emoji, label, _forms, color, _rank = _sev(v)
-    title = ' '.join(x for x in (emoji, delta, '🎯' if v.watch_tags else '', md_escape(_cut_on_word(v.identifier, 60))) if x)
+    title = ' '.join(x for x in (emoji, delta, '🎯' if v.watch_tags else '', md_escape(cut_on_word(v.identifier, 60))) if x)
     product = _product(v)
-    line = ' — '.join(x for x in (f'**{md_escape(product)}**' if product else '', md_escape(_sentence(v))) if x)
+    line = ' — '.join(x for x in (f'**{md_escape(product)}**' if product else '', md_escape(sentence(v))) if x)
     patch = _patch(v, default_patch)
     meta = [label, f'CVSS {v.cvss:.1f}' if v.cvss is not None else 'CVSS —',
             f'EPSS {v.epss:.0%}' if v.epss is not None else 'EPSS —', _exploitation(v),
@@ -246,11 +247,11 @@ def _card(v: Vulnerability, delta: str, default_patch: str) -> dict:
 
 
 def _compact_line(v: Vulnerability) -> str:
-    parts = [f'{_sev(v)[0]} **{md_escape(_cut_on_word(v.identifier, 60))}**']
+    parts = [f'{_sev(v)[0]} **{md_escape(cut_on_word(v.identifier, 60))}**']
     if p := _product(v):
         parts.append(md_escape(p))
     line = ' · '.join(parts)
-    if s := _sentence(v):
+    if s := sentence(v):
         line += ' — ' + md_escape(s)
     return f'- {line}' + (f' · {x}' if (x := _exploitation(v)) else '')
 
@@ -258,23 +259,23 @@ def _compact_line(v: Vulnerability) -> str:
 def _alert_messages(report: FeedReport) -> list[dict]:
     vulns = _vulns(report)
     # mitigation de niveau rapport : attribuable à la CVE seulement si le rapport n'en a qu'une
-    default_patch = _version(report.mitigations[0]) if report.mitigations and len(vulns) == 1 else ''
+    default_patch = version(report.mitigations[0]) if report.mitigations and len(vulns) == 1 else ''
     delta = {(c.cve or '').strip().upper(): c.kind for c in report.changes if c.cve}
     units = [_Unit(_text(_header(report, vulns)))]
-    units += [_Unit(_card(v, _DELTA_EMOJI.get(delta.get(v.identifier.strip().upper()), ''), default_patch))
+    units += [_Unit(_card(v, DELTA_EMOJI.get(delta.get(v.identifier.strip().upper()), ''), default_patch))
               for v in vulns[:MAX_CARDS]]
     if rest := vulns[MAX_CARDS:]:
         units += _text_units(f'### Autres CVE ({len(rest)})', [_compact_line(v) for v in rest])
     if not vulns and report.items:
-        units += _text_units('', [_item_line(it) for it in report.items[:10]])
+        units += _text_units('', [_component_item_line(it) for it in report.items[:10]])
     if report.digest and report.alert_kind != 'digest':
         units.append(_Unit(_text('-# 🧾 Aussi : ' + ' · '.join(
-            md_escape(_cut_on_word(_clean_prose(d.title, 200), 60)) for d in report.digest[:5]))))
+            md_escape(cut_on_word(clean_prose(d.title, 200), 60)) for d in report.digest[:5]))))
     messages = _pack(units)
     if sources := _sources(report):
         label = 'Source' if len(sources) == 1 else 'Sources'
         row = {'type': 1, 'components': [
-            {'type': 2, 'style': 5, 'label': _truncate(f'{label} · {d}', 80), 'url': u} for d, u in sources]}
+            {'type': 2, 'style': 5, 'label': truncate(f'{label} · {d}', 80), 'url': u} for d, u in sources]}
         n, _s = _weight(row)
         if messages[-1].count + n > MAX_COMPONENTS:
             messages.append(_Message([_text('-# Sources')], *_weight(_text('-# Sources'))))
@@ -286,10 +287,10 @@ def _alert_messages(report: FeedReport) -> list[dict]:
 
 
 def _digest_line(v: Vulnerability, delta: str, default_patch: str) -> str:
-    ident = md_escape(_cut_on_word(v.identifier, 60))
+    ident = md_escape(cut_on_word(v.identifier, 60))
     ref = f'[{ident}]({link})' if (link := _advisory_link(v.identifier)) else f'**{ident}**'
     line = f'**{md_escape(p)}** · {ref}' if (p := _product(v)) else ref
-    if s := _sentence(v):
+    if s := sentence(v):
         line += ' — ' + md_escape(s)
     extras = [f'`{md_escape(patch)}`' if (patch := _patch(v, default_patch)) else '', _exploitation(v), _priority(v)]
     line += ''.join(f' · {x}' for x in extras if x)
@@ -298,9 +299,9 @@ def _digest_line(v: Vulnerability, delta: str, default_patch: str) -> str:
 
 def _digest_messages(report: FeedReport) -> list[dict]:
     vulns = _vulns(report)
-    default_patch = _version(report.mitigations[0]) if report.mitigations and len(vulns) == 1 else ''
+    default_patch = version(report.mitigations[0]) if report.mitigations and len(vulns) == 1 else ''
     # dans un digest tout est nouveau : on ne marque que ce qui a changé
-    delta = {(c.cve or '').strip().upper(): _DELTA_EMOJI[c.kind]
+    delta = {(c.cve or '').strip().upper(): DELTA_EMOJI[c.kind]
              for c in report.changes if c.cve and c.kind in ('updated', 'escalated', 'resolved')}
     stamp = int(report.generated_at.timestamp())
 
@@ -312,7 +313,7 @@ def _digest_messages(report: FeedReport) -> list[dict]:
     kpi.append(f'🔥 **{itw}** {_plural(itw, ("exploitée", "exploitées"))}')
     kpi.append(f'🎯 **{sum(1 for v in vulns if v.watch_tags)}** périmètre')
     if n_upd := sum(1 for c in report.changes if c.kind == 'updated'):
-        kpi.append(f'🔄 **{n_upd}** {_plural(n_upd, _DELTA_LABELS["updated"])}')
+        kpi.append(f'🔄 **{n_upd}** {_plural(n_upd, DELTA_LABELS["updated"])}')
 
     def line(v: Vulnerability) -> str:
         return _digest_line(v, delta.get(v.identifier.strip().upper(), ''), default_patch)
@@ -332,15 +333,15 @@ def _digest_messages(report: FeedReport) -> list[dict]:
     listed = {v.identifier.strip().upper() for v in vulns}
 
     def already_listed(it: FeedItemSummary) -> bool:  # article dont toutes les CVE ont déjà leur ligne plus haut
-        found = {c.upper() for c in _CVE_IN_TEXT.findall(f'{it.title} {it.summary}')}
+        found = {c.upper() for c in CVE_IN_TEXT.findall(f'{it.title} {it.summary}')}
         return bool(found) and found <= listed
 
     others = [it for it in report.items if not already_listed(it)] + list(report.digest)
     if others:
         units.append(_Unit({'type': 14, 'divider': True, 'spacing': 1}))
-        units += _text_units(f'### 🧾 Autres sujets ({len(others)})', [_item_line(it) for it in others])
+        units += _text_units(f'### 🧾 Autres sujets ({len(others)})', [_component_item_line(it) for it in others])
     units.append(_Unit({'type': 14, 'divider': True, 'spacing': 1}))
-    footer = [_count_label(vulns)]
+    footer = [count_label(vulns)]
     if others:
         footer.append(f'{len(others)} {_plural(len(others), ("autre sujet", "autres sujets"))}')
     footer.append('🧵 une question ? ouvre un fil sous ce message et mentionne le bot')

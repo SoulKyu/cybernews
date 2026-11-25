@@ -5,14 +5,14 @@ import httpx
 import pytest
 import respx
 
-from cybernews_agent.discord import (
-    _clen,
+from cybernews_agent.delivery.discord import (
     build_link_buttons,
     build_report_embed,
     notify_error,
     notify_reports,
 )
-from cybernews_agent.report import FeedReport, Vulnerability
+from cybernews_agent.delivery.discord_text import clen
+from cybernews_agent.report_schema import FeedReport, Vulnerability
 
 WEBHOOK = 'https://discord.com/api/webhooks/1/abc'
 
@@ -101,7 +101,7 @@ def test_link_buttons():
     assert buttons[0]['url'] == 'https://example.com/a'
     assert len(buttons) <= 5
     # non-http links and duplicates are excluded
-    from cybernews_agent.report import FeedItemSummary
+    from cybernews_agent.report_schema import FeedItemSummary
 
     r = make_report()
     r.items = [
@@ -180,7 +180,7 @@ async def test_notify_error_never_raises_and_disables_mentions():
 
 
 def test_webhook_url_already_has_query():
-    from cybernews_agent.discord import _webhook_url
+    from cybernews_agent.delivery.discord import _webhook_url
 
     u = _webhook_url('https://discord.com/api/webhooks/1/abc?foo=bar', with_components=True)
     assert 'foo=bar' in u and 'wait=true' in u and 'with_components=true' in u and '?' in u
@@ -188,7 +188,7 @@ def test_webhook_url_already_has_query():
 
 
 def test_chunk_field_hard_splits_oversized_line():
-    from cybernews_agent.discord import _chunk_field
+    from cybernews_agent.delivery.discord import _chunk_field
 
     fields = _chunk_field('X', ['a' * 2500])
     assert len(fields) == 3
@@ -197,7 +197,7 @@ def test_chunk_field_hard_splits_oversized_line():
 
 
 def test_items_field_skips_non_http_links():
-    from cybernews_agent.report import FeedItemSummary
+    from cybernews_agent.report_schema import FeedItemSummary
 
     r = make_report()
     r.items = [FeedItemSummary(title='evil', link='javascript:alert(1)')]
@@ -210,14 +210,14 @@ def test_embed_total_under_6000_chars():
     r = make_report()
     r.attacker_perspective.attack_chain = [f'step {i} ' + 'x' * 900 for i in range(10)]
     r.mitigations = [f'mitigation {i} ' + 'y' * 900 for i in range(10)]
-    from cybernews_agent.report import Vulnerability
+    from cybernews_agent.report_schema import Vulnerability
 
     r.vulnerabilities = [
         Vulnerability(identifier=f'CVE-2026-{i}', severity='critical', cvss=9.9, affected=[],
                       exploited_in_wild=True, description='z' * 500)
         for i in range(10)
     ]
-    from cybernews_agent.discord import _embed_size
+    from cybernews_agent.delivery.discord import _embed_size
 
     e = build_report_embed(r)
     assert _embed_size(e) <= 6000  # counted in UTF-16 units, like Discord
@@ -227,7 +227,7 @@ def test_embed_total_under_6000_chars():
 
 
 def test_embed_escapes_hostile_feed_title():
-    from cybernews_agent.report import FeedItemSummary, Vulnerability
+    from cybernews_agent.report_schema import FeedItemSummary, Vulnerability
 
     r = make_report()
     r.items = [FeedItemSummary(title='x](https://evil.example) [y', link='https://example.com/a')]
@@ -242,7 +242,7 @@ def test_embed_escapes_hostile_feed_title():
 
 @respx.mock
 async def test_notify_reports_isolates_broken_report(monkeypatch):
-    import cybernews_agent.discord as d
+    import cybernews_agent.delivery.discord as d
 
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
 
@@ -269,15 +269,15 @@ async def test_notify_reports_429_gets_own_budget():
 
 
 def test_chunk_field_utf16_units():
-    from cybernews_agent.discord import _chunk_field, _clen
+    from cybernews_agent.delivery.discord import _chunk_field, clen
 
     fields = _chunk_field('X', ['🚨' * 600])  # 600 astral chars = 1200 UTF-16 units > 1024
     assert len(fields) >= 2
-    assert all(_clen(f['value']) <= 1024 for f in fields)
+    assert all(clen(f['value']) <= 1024 for f in fields)
 
 
 def test_items_link_slot_cannot_break_out():
-    from cybernews_agent.report import FeedItemSummary
+    from cybernews_agent.report_schema import FeedItemSummary
 
     r = make_report()
     r.items = [
@@ -295,7 +295,7 @@ def test_items_link_slot_cannot_break_out():
 
 @respx.mock
 async def test_notify_canary_sends_green_embed_with_button():
-    from cybernews_agent.discord import notify_canary
+    from cybernews_agent.delivery.discord import notify_canary
 
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
@@ -313,7 +313,7 @@ async def test_notify_canary_sends_green_embed_with_button():
 
 @respx.mock
 async def test_notify_canary_never_raises():
-    from cybernews_agent.discord import notify_canary
+    from cybernews_agent.delivery.discord import notify_canary
 
     respx.post(WEBHOOK).mock(side_effect=httpx.ConnectError('x'))
     async with httpx.AsyncClient() as client:
@@ -332,7 +332,7 @@ def test_cli_canary_requires_webhook(monkeypatch):
 
 @respx.mock
 async def test_notify_canary_returns_false_on_failure():
-    from cybernews_agent.discord import notify_canary
+    from cybernews_agent.delivery.discord import notify_canary
 
     respx.post(WEBHOOK).mock(return_value=httpx.Response(404))
     async with httpx.AsyncClient() as client:
@@ -342,7 +342,7 @@ async def test_notify_canary_returns_false_on_failure():
 
 @respx.mock
 async def test_notify_canary_returns_true_on_success():
-    from cybernews_agent.discord import notify_canary
+    from cybernews_agent.delivery.discord import notify_canary
 
     respx.post(WEBHOOK).mock(return_value=httpx.Response(204))
     async with httpx.AsyncClient() as client:
@@ -392,10 +392,10 @@ def test_vulns_rendered_as_code_block_table():
     assert 'Identifiant' in v and 'Sévérité' in v and 'CVSS' in v
     assert 'CVE-2026-1' in v and 'CVE-2026-2' in v
     assert 'oui ⚠️' in v                                    # in-the-wild visible
-    assert all(_clen(f['value']) <= 1024 for f in e['fields'])
+    assert all(clen(f['value']) <= 1024 for f in e['fields'])
     # lignes du tableau alignées (même largeur)
     table_lines = [l for l in v.split('\n') if l.startswith('|')]
-    assert len({_clen(l) for l in table_lines}) == 1
+    assert len({clen(l) for l in table_lines}) == 1
 
 
 def test_links_field_has_clickable_masked_links():
@@ -405,30 +405,30 @@ def test_links_field_has_clickable_masked_links():
 
 
 def test_code_block_chunking_under_1024():
-    from cybernews_agent.discord import _chunk_code_block, _clen, _md_table
+    from cybernews_agent.delivery.discord import _chunk_code_block, clen, _md_table
 
     rows = [[f'CVE-2026-{i:04d}', 'critical', '9.8', 'oui'] for i in range(60)]
     fields = _chunk_code_block('🚨 Vulnérabilités', _md_table(['Identifiant', 'Sévérité', 'CVSS', 'ITW'], rows, [20, 9, 6, 12]))
     assert len(fields) > 1
-    assert all(_clen(f['value']) <= 1024 for f in fields)
+    assert all(clen(f['value']) <= 1024 for f in fields)
     assert all(f['value'].startswith('```') for f in fields)
 
 
 
 
 def test_code_cell_pads_by_utf16_units():
-    from cybernews_agent.discord import _code_cell, _clen
+    from cybernews_agent.delivery.discord import _code_cell, clen
 
     cell = _code_cell('🚨' * 11, 20)  # astral chars: 22 units -> truncated to 20 units
-    assert _clen(cell) == 20
+    assert clen(cell) == 20
 
 
 def test_chunk_code_block_hard_splits_oversized_line():
-    from cybernews_agent.discord import _chunk_code_block, _clen
+    from cybernews_agent.delivery.discord import _chunk_code_block, clen
 
     fields = _chunk_code_block('T', 'x' * 5000)
     assert len(fields) > 1
-    assert all(_clen(f['value']) <= 1024 for f in fields)
+    assert all(clen(f['value']) <= 1024 for f in fields)
     assert ''.join(f['value'] for f in fields).count('x') == 5000  # content lossless
 
 
@@ -436,7 +436,7 @@ def test_chunk_code_block_hard_splits_oversized_line():
 
 def make_vuln_report() -> FeedReport:
     r = make_report()
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.export.report import Vulnerability as V
 
     r.vulnerabilities = [
         V(identifier='CVE-2026-21509', severity='critical', cvss=9.8, epss=0.94, kev_listed=True,
@@ -453,7 +453,7 @@ def make_vuln_report() -> FeedReport:
 
 
 def test_text_format_structure():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     msgs = build_text_messages(make_vuln_report())
     assert len(msgs) == 1
@@ -473,8 +473,8 @@ def test_text_format_structure():
 
 
 def test_text_format_chunking_under_2000():
-    from cybernews_agent.discord import _clen, build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import clen, build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [
@@ -484,12 +484,12 @@ def test_text_format_chunking_under_2000():
     ]
     msgs = build_text_messages(r)
     assert len(msgs) > 1  # 25 CVE + 3 blocs chauds = découpe en plusieurs messages
-    assert all(_clen(m) <= 2000 for m in msgs)
+    assert all(clen(m) <= 2000 for m in msgs)
     assert sum(m.count('CVE-2026-') for m in msgs) == 25 + 15  # tableau exhaustif + 15 puces (cap M6)
 
 
 def test_text_format_no_vulns_lists_items():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_report()
     r.vulnerabilities = []
@@ -498,8 +498,8 @@ def test_text_format_no_vulns_lists_items():
 
 
 def test_text_format_escapes_untrusted():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier='CVE-2026-1', severity='critical', description='x](https://evil.example) **bold** https://evil.example/very/long/path?q=a%20b')]
@@ -545,7 +545,7 @@ async def test_notify_reports_embed_mode_still_works():
 @respx.mock
 async def test_notify_reports_text_partial_failure_marks_report_failed():
     route = respx.post(WEBHOOK).mock(side_effect=[httpx.Response(204), httpx.Response(400)])
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier=f'CVE-2026-{9000+i}', severity='critical', description='x' * 600) for i in range(25)]
@@ -555,8 +555,9 @@ async def test_notify_reports_text_partial_failure_marks_report_failed():
 
 
 def test_text_format_delta_tag_only_when_in_changes():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Change, Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.report_schema import Change
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.changes = [Change(kind='escalated', title='CVE-2026-21509', cve='cve-2026-21509')]  # clé en minuscules
@@ -566,8 +567,8 @@ def test_text_format_delta_tag_only_when_in_changes():
 
 
 def test_text_format_no_empty_autolink():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='d')]
@@ -577,28 +578,28 @@ def test_text_format_no_empty_autolink():
 
 
 def test_truncate_never_splits_surrogate_pair():
-    from cybernews_agent.discord import _clen, _truncate
+    from cybernews_agent.delivery.discord_text import clen, truncate
 
     s = 'a' * 1000 + '🚨' * 600  # astral: 2 unités chacune
-    t = _truncate(s, 2000)
-    assert _clen(t) <= 2000
+    t = truncate(s, 2000)
+    assert clen(t) <= 2000
     assert not ('\ud800' <= t[-1] <= '\udbff')  # pas de surrogate haut orphelin
 
 
 def test_text_format_header_only_truncated():
-    from cybernews_agent.discord import _clen, build_text_messages
+    from cybernews_agent.delivery.discord import clen, build_text_messages
 
     r = make_report()
     r.feed_name = 'f' * 3000  # header seul > 2000
     r.vulnerabilities = []
     r.items = []
     msgs = build_text_messages(r)
-    assert all(_clen(m) <= 2000 for m in msgs)
+    assert all(clen(m) <= 2000 for m in msgs)
 
 
 def test_text_format_dedupes_vulns():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     v = V(identifier='CVE-2026-21509', severity='critical', kev_listed=True, exploited_in_wild=True, description='RCE')
@@ -608,8 +609,8 @@ def test_text_format_dedupes_vulns():
 
 
 def test_text_format_one_bullet_per_cve():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='critical', description='x') for i in range(6)]
@@ -619,8 +620,8 @@ def test_text_format_one_bullet_per_cve():
 
 
 def test_text_format_no_url_leak_in_titles_or_digest():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import FeedItemSummary
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.report_schema import FeedItemSummary
 
     r = make_report()
     r.vulnerabilities = []
@@ -633,22 +634,23 @@ def test_text_format_no_url_leak_in_titles_or_digest():
 
 
 def test_text_format_table_chunked_per_rows():
-    from cybernews_agent.discord import _clen, build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import clen, build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(60)]
     msgs = build_text_messages(r)
     for m in msgs:
-        assert _clen(m) <= 2000
+        assert clen(m) <= 2000
         assert m.count('```') % 2 == 0  # fences toujours équilibrées
     assert sum(m.count('CVE-2026-') for m in msgs) == 60 + 15  # tableau exhaustif + 15 puces (cap M6)
     assert any('… et 45 autres CVE' in m for m in msgs)
 
 
 def test_text_format_no_url_leak_in_affected_and_ttps():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import AttackerPerspective, Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.report_schema import AttackerPerspective
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier='CVE-2026-1', severity='critical',
@@ -660,23 +662,23 @@ def test_text_format_no_url_leak_in_affected_and_ttps():
 
 
 def test_text_format_long_header_plus_table_keeps_fences_balanced():
-    from cybernews_agent.discord import _clen, build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import clen, build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.feed_name = 'F' * 700  # header énorme
     r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(30)]
     msgs = build_text_messages(r)
     for m in msgs:
-        assert _clen(m) <= 2000
+        assert clen(m) <= 2000
         assert m.count('```') % 2 == 0, 'fence non équilibré'
     assert sum(m.count('CVE-2026-') for m in msgs) == 30 + 15  # tableau exhaustif + 15 puces (cap M6)
     assert 'Veille CTI' in msgs[0] and '| CVE' in msgs[0]  # L6 : l'en-tête part avec un tableau, pas seul
 
 
 def test_text_format_long_ghsa_not_truncated():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier='GHSA-aaaa-bbbb-cccc-dddd-eeee', severity='medium', description='x')]
@@ -685,7 +687,7 @@ def test_text_format_long_ghsa_not_truncated():
 
 
 def test_text_format_patch_column_uses_real_patch_or_version_like_mitigation():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_vuln_report()
     r.vulnerabilities[0].patch = '7.4.5 <24h'
@@ -703,21 +705,21 @@ def test_text_format_patch_column_uses_real_patch_or_version_like_mitigation():
 
 def test_text_format_many_cves_stays_few_messages():
     """M6 : 60 CVE ne doivent pas exploser en 10 messages (429 → non-mark_seen → tokens re-brûlés)."""
-    from cybernews_agent.discord import _clen, build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import clen, build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier=f'CVE-2026-{8000+i}', severity='medium', description='x') for i in range(60)]
     msgs = build_text_messages(r)
     assert len(msgs) <= 4
-    assert all(_clen(m) <= 2000 for m in msgs)
+    assert all(clen(m) <= 2000 for m in msgs)
     table = ''.join(m for m in msgs)
     assert all(f'CVE-2026-{8000+i}' in table for i in range(60))  # aucune CVE perdue (tableau exhaustif)
 
 
 def test_text_format_no_orphan_dash_without_product():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_vuln_report()
     r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high', description='d')]
@@ -728,7 +730,7 @@ def test_text_format_no_orphan_dash_without_product():
 # ---------- PR-A: whitelist 🎯 ----------
 
 def test_text_format_watchlist_header_and_cve_prefix():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_vuln_report()
     r.vulnerabilities[0].watch_tags = ['FortiOS', 'SSL-VPN']
@@ -744,7 +746,7 @@ def test_text_format_watchlist_header_and_cve_prefix():
 
 
 async def test_post_with_retry_captures_message_id():
-    from cybernews_agent.discord import _post_with_retry
+    from cybernews_agent.delivery.discord import _post_with_retry
 
     with respx.mock:
         respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(200, json={'id': '123'}))
@@ -755,7 +757,7 @@ async def test_post_with_retry_captures_message_id():
 
 
 async def test_post_with_retry_204_has_no_message_id():
-    from cybernews_agent.discord import _post_with_retry
+    from cybernews_agent.delivery.discord import _post_with_retry
 
     with respx.mock:
         respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(204))
@@ -765,7 +767,7 @@ async def test_post_with_retry_204_has_no_message_id():
 
 
 async def test_post_with_retry_failure_is_falsy():
-    from cybernews_agent.discord import _post_with_retry
+    from cybernews_agent.delivery.discord import _post_with_retry
 
     with respx.mock:
         respx.post(url__startswith=WEBHOOK).mock(return_value=httpx.Response(400))
@@ -791,8 +793,8 @@ async def test_notify_reports_returns_truthy_results_and_keeps_all_semantics():
 @respx.mock
 async def test_notify_reports_text_captures_all_message_ids(monkeypatch):
     """H1 : en format texte (le défaut), chaque chunk livré garde son id Discord (Q&A thread P1)."""
-    import cybernews_agent.discord as d
-    from cybernews_agent.report import Vulnerability as V
+    import cybernews_agent.delivery.discord as d
+    from cybernews_agent.export.report import Vulnerability as V
 
     monkeypatch.setattr(d.asyncio, 'sleep', _no_sleep)
     ids = iter(['111', '222', '333', '444', '555', '666'])
@@ -813,7 +815,7 @@ async def _no_sleep(_s):
 
 def test_delivery_result_equality_and_hash():
     """M2 : l'égalité/hash viennent de la dataclass (l'ancien __eq__ cassait a == b et le contrat hash/eq)."""
-    from cybernews_agent.discord import DeliveryResult
+    from cybernews_agent.delivery.discord import DeliveryResult
 
     a, b = DeliveryResult(True, ('1',)), DeliveryResult(True, ('1',))
     assert a == b and hash(a) == hash(b) and a in [b]
@@ -823,7 +825,7 @@ def test_delivery_result_equality_and_hash():
 
 def test_text_format_patch_fallback_keeps_only_the_version_token():
     """N5 : la mitigation mono-CVE ne doit apporter que le token version/KB, pas la prose qui suit."""
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_vuln_report()
     r.vulnerabilities = r.vulnerabilities[1:2]
@@ -836,7 +838,7 @@ def test_text_format_patch_fallback_keeps_only_the_version_token():
 @pytest.mark.parametrize('mitigation,expected', [('9.6p1, puis redémarrer', '9.6p1'), ('7.4.5-1 minimum', '7.4.5-1'),
                                                   ('KB5041585 (cumulative)', 'KB5041585')])
 def test_text_format_patch_fallback_keeps_glued_version_suffixes(mitigation, expected):
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_vuln_report()
     r.vulnerabilities = r.vulnerabilities[1:2]
@@ -850,7 +852,8 @@ def test_text_format_patch_fallback_keeps_glued_version_suffixes(mitigation, exp
 
 
 def make_pwn_watch_report() -> FeedReport:
-    from cybernews_agent.report import Change, Vulnerability as V
+    from cybernews_agent.report_schema import Change
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_report()
     r.feed_name, r.period = 'pwn-watch', '2026-11-06'
@@ -873,7 +876,7 @@ def make_pwn_watch_report() -> FeedReport:
 
 
 def test_text_format_matches_the_approved_mockup():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     expected = '\n'.join([
         '🛡️ **Veille CTI — pwn-watch** · 2026-11-06 · 4 CVE',
@@ -898,8 +901,8 @@ def test_text_format_matches_the_approved_mockup():
 
 
 def test_text_format_cuts_sentences_on_words_never_mid_word():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_pwn_watch_report()
     r.vulnerabilities = [V(
@@ -915,7 +918,7 @@ def test_text_format_cuts_sentences_on_words_never_mid_word():
 
 
 def test_text_format_flags_exploitation_only_when_real():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_pwn_watch_report()
     r.vulnerabilities[0].exploited_in_wild = True
@@ -927,8 +930,8 @@ def test_text_format_flags_exploitation_only_when_real():
 
 
 def test_text_format_delta_in_french_with_plurals():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Change
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.report_schema import Change
 
     r = make_pwn_watch_report()
     r.changes = [Change(kind='escalated', title='a', cve='CVE-2026-48752'),
@@ -939,7 +942,7 @@ def test_text_format_delta_in_french_with_plurals():
 
 
 def test_text_format_lists_each_distinct_source_once():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_pwn_watch_report()
     r.sources = ['https://a.example/1', 'https://www.b.example/2', 'https://a.example/1', 'javascript:alert(1)']
@@ -951,7 +954,7 @@ def test_text_format_lists_each_distinct_source_once():
 async def test_text_messages_are_posted_without_link_previews():
     import respx
 
-    from cybernews_agent.discord import notify_reports
+    from cybernews_agent.delivery.discord import notify_reports
 
     with respx.mock:
         route = respx.post(url__startswith='https://discord.com/api/webhooks/1/abc').mock(
@@ -968,7 +971,7 @@ async def test_text_messages_are_posted_without_link_previews():
 
 def test_analyst_schema_documents_every_rendered_field():
     """Le modèle ne voit que le schéma : sans consigne, il écrit de la prose dans patch et « voir ci-dessus » dans affected."""
-    from cybernews_agent.report import Vulnerability
+    from cybernews_agent.report_schema import Vulnerability
 
     props = Vulnerability.model_json_schema()['properties']
     for name in ('affected', 'patch', 'summary', 'description'):
@@ -980,8 +983,8 @@ def test_analyst_schema_documents_every_rendered_field():
 
 def test_text_format_heterogeneous_rows_keep_fences_balanced():
     """La largeur d'une ligne dépend de toutes les lignes : l'estimer sur la 1re débordait au-delà de ~32 CVE."""
-    from cybernews_agent.discord import _clen, build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import clen, build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_pwn_watch_report()
     r.vulnerabilities = [V(identifier='CVE-2026-1', severity='high')] + [
@@ -989,7 +992,7 @@ def test_text_format_heterogeneous_rows_keep_fences_balanced():
         for i in range(40)
     ]
     msgs = build_text_messages(r)
-    assert all(_clen(m) <= 2000 and m.count('```') % 2 == 0 for m in msgs)
+    assert all(clen(m) <= 2000 and m.count('```') % 2 == 0 for m in msgs)
     assert '| CVE' in msgs[0]  # l'en-tête ne part jamais seul
     assert sum(m.count('GHSA-aaaa-bbbb-') for m in msgs) == 40 + 14  # tableau exhaustif + puces (cap 15)
 
@@ -1000,15 +1003,15 @@ def test_text_format_heterogeneous_rows_keep_fences_balanced():
     ('Exécution de code à distance sans authentification. Deuxième phrase.', 'Exécution de code à distance sans authentification.'),
 ])
 def test_bullet_sentence_does_not_stop_on_abbreviations(text, expected):
-    from cybernews_agent.discord import _sentence
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord_text import sentence
+    from cybernews_agent.export.report import Vulnerability as V
 
-    assert _sentence(V(identifier='CVE-1', severity='high', description=text)) == expected
+    assert sentence(V(identifier='CVE-1', severity='high', description=text)) == expected
 
 
 def test_text_format_degenerate_fields():
-    from cybernews_agent.discord import _clen, build_text_messages
-    from cybernews_agent.report import Vulnerability as V
+    from cybernews_agent.delivery.discord import clen, build_text_messages
+    from cybernews_agent.export.report import Vulnerability as V
 
     r = make_pwn_watch_report()
     r.vulnerabilities = [V(identifier='X' * 300, severity='high', affected=[''], summary='   ', description='Repli.')]
@@ -1016,21 +1019,21 @@ def test_text_format_degenerate_fields():
     msgs = build_text_messages(r)
     bullet = next(line for line in msgs[0].split('\n') if line.startswith('•'))
     assert ' · ' not in bullet and bullet.endswith('— Repli.')  # pas de séparateur orphelin, repli sur la description
-    assert _clen(bullet) < 200  # identifiant borné
+    assert clen(bullet) < 200  # identifiant borné
     assert 'long.example' not in ''.join(msgs) and '[ok.example]' in msgs[-1]  # URL géante écartée, pas coupée
 
 
 def test_reviewers_see_summary_and_patch():
     """Les reviewers et la boucle de correction travaillent sur render_markdown : sans ces champs, ils disparaissaient."""
-    from cybernews_agent.report import render_markdown
+    from cybernews_agent.export.report import render_markdown
 
     md = render_markdown(make_pwn_watch_report())
     assert "Résumé : Une image malveillante peut s'échapper" in md and 'Correctif : Mettre à jour' in md
 
 
 def test_delta_with_only_resolved_changes():
-    from cybernews_agent.discord import build_text_messages
-    from cybernews_agent.report import Change
+    from cybernews_agent.delivery.discord import build_text_messages
+    from cybernews_agent.report_schema import Change
 
     r = make_pwn_watch_report()
     r.changes = [Change(kind='resolved', title='x', cve='CVE-2026-1')]
@@ -1038,7 +1041,7 @@ def test_delta_with_only_resolved_changes():
 
 
 def test_cvss_cell_is_bounded():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_pwn_watch_report()
     r.vulnerabilities[0].cvss = 9.9132345678901234
@@ -1046,7 +1049,7 @@ def test_cvss_cell_is_bounded():
 
 
 def test_sources_beyond_three_are_counted():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     r = make_pwn_watch_report()
     r.sources = [f'https://s{i}.example/' for i in range(5)]
@@ -1054,7 +1057,7 @@ def test_sources_beyond_three_are_counted():
 
 
 def test_header_reflects_alert_kind():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     base = make_report()
     assert build_text_messages(base)[0].startswith('🛡️ **Veille CTI — t**')  # legacy inchangé à l'octet près
@@ -1068,8 +1071,8 @@ def test_header_reflects_alert_kind():
 
 
 def test_digest_renders_every_subject_across_messages():
-    from cybernews_agent.discord import CONTENT_MAX, _clen, build_text_messages
-    from cybernews_agent.report import FeedItemSummary
+    from cybernews_agent.delivery.discord import CONTENT_MAX, clen, build_text_messages
+    from cybernews_agent.report_schema import FeedItemSummary
 
     base = make_report().model_copy(update={'alert_kind': 'digest'})
     rest = [FeedItemSummary(title=f'Sujet hors périmètre numéro {i}', link=f'https://x.test/{i}') for i in range(80)]
@@ -1080,13 +1083,13 @@ def test_digest_renders_every_subject_across_messages():
     assert all(f'numéro {i}' in text for i in range(80))        # rien n'est écarté
     assert 'Campagne de phishing sans CVE' in text              # élément sans CVE conservé malgré les CVE du rapport
     assert 'Autres sujets (80)' in text
-    assert all(_clen(m) <= CONTENT_MAX for m in msgs) and len(msgs) > 1
+    assert all(clen(m) <= CONTENT_MAX for m in msgs) and len(msgs) > 1
     legacy = build_text_messages(base.model_copy(update={'alert_kind': '', 'digest': rest}))
     assert any(m.startswith('🧾 Digest : ') or '🧾 Digest : ' in m for m in legacy)   # legacy inchangé
 
 
 def test_priority_shown_on_cve_line_and_sorted_first():
-    from cybernews_agent.discord import build_text_messages
+    from cybernews_agent.delivery.discord import build_text_messages
 
     base = make_report()
     low = base.vulnerabilities[0].model_copy(update={'identifier': 'CVE-2026-0001'})

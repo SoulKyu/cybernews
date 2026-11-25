@@ -14,9 +14,9 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
-from .architecture import Architecture
-from .report import Vulnerability
-from .watchlist import CompiledRule, match_text, normalize
+from .intel.architecture import Architecture
+from .report_schema import Vulnerability
+from .intel.watchlist import CompiledRule, match_text, normalize
 
 log = logging.getLogger('cybernews.perimeter')
 

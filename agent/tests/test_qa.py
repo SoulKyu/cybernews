@@ -13,9 +13,9 @@ import respx
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from cybernews_agent import qa
+from cybernews_agent.delivery import qa
 from cybernews_agent.config import Settings
-from cybernews_agent.qa import IncomingMessage, handle_thread_message
+from cybernews_agent.delivery.qa import IncomingMessage, handle_thread_message
 from cybernews_agent.store import Store
 
 GUILD, ALERT_ID, BOT_ID = '42', '9001', '222'
@@ -80,7 +80,7 @@ def test_discord_messages_anchor_a_report(store, report_json):
 
 @respx.mock
 async def test_pipeline_persists_delivered_message_ids(tmp_path):
-    from test_pipeline import FIXTURE, GOOD_URL, fake_models, make_settings, write_feeds
+    from conftest import FIXTURE, GOOD_URL, fake_models, make_settings, write_feeds
 
     respx.get(GOOD_URL).mock(return_value=httpx.Response(200, content=FIXTURE))
     respx.post(url__startswith='https://discord.com/api/webhooks/1/abc').mock(
@@ -130,7 +130,7 @@ async def test_ignored_messages_never_reach_the_llm(store, settings, report_json
 def test_only_a_mention_of_the_bot_addresses_it(mentions, roles, expected):
     from types import SimpleNamespace
 
-    from cybernews_agent.bot import incoming_from_message
+    from cybernews_agent.delivery.bot import incoming_from_message
 
     message, _sent = _discord_message()
     message.mentions = [SimpleNamespace(id=i) for i in mentions]
@@ -140,7 +140,7 @@ def test_only_a_mention_of_the_bot_addresses_it(mentions, roles, expected):
 
 def test_prompt_allows_labelled_general_knowledge():
     """Hors rapport : connaissance générale permise mais étiquetée, et jamais pour conclure « non affecté »."""
-    from cybernews_agent.qa import QA_PROMPT
+    from cybernews_agent.delivery.qa import QA_PROMPT
 
     assert all(level in QA_PROMPT for level in ('« confirmé »', '« probable »', '« inconnu »')) and '(de mémoire)' in QA_PROMPT
     # « X n'est pas dans le rapport » n'est pas une réponse : on raisonne sur les conditions d'exploitation
@@ -256,10 +256,10 @@ def test_purge_old_threads(store):
 
 
 def test_split_reply_respects_the_discord_limit():
-    from cybernews_agent.discord import _clen
+    from cybernews_agent.delivery.discord_text import clen
 
     parts = qa.split_reply('ligne ' * 900)
-    assert len(parts) > 1 and all(_clen(p) <= 2000 for p in parts)
+    assert len(parts) > 1 and all(clen(p) <= 2000 for p in parts)
     assert ' '.join(parts).split() == ('ligne ' * 900).split()
 
 
@@ -267,7 +267,7 @@ def test_split_reply_respects_the_discord_limit():
 
 
 def test_intents_only_widen_when_qa_is_enabled(store, settings):
-    from cybernews_agent.bot import Bot
+    from cybernews_agent.delivery.bot import Bot
 
     qa_on = Bot(settings, store, qa=True).intents
     assert qa_on.guilds and qa_on.guild_messages and qa_on.message_content
@@ -277,7 +277,7 @@ def test_intents_only_widen_when_qa_is_enabled(store, settings):
 async def test_missing_message_content_intent_falls_back_to_slash_commands(store, settings, monkeypatch):
     import discord
 
-    from cybernews_agent import bot as B
+    from cybernews_agent.delivery import bot as B
 
     started = []
 
@@ -324,7 +324,7 @@ def _discord_message(content='Explique', channel_id=ALERT_ID, thread=True, autho
 
 
 async def test_on_message_answers_in_the_thread_without_mentions(store, settings, report_json, monkeypatch):
-    from cybernews_agent.bot import Bot
+    from cybernews_agent.delivery.bot import Bot
 
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
     client = Bot(settings, store, qa=True)
@@ -338,7 +338,7 @@ async def test_on_message_answers_in_the_thread_without_mentions(store, settings
 
 
 async def test_on_message_ignores_unrelated_messages_without_any_api_call(store, settings, report_json, monkeypatch):
-    from cybernews_agent.bot import Bot
+    from cybernews_agent.delivery.bot import Bot
 
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
     client = Bot(settings, store, qa=True)
@@ -353,7 +353,7 @@ async def test_on_message_ignores_unrelated_messages_without_any_api_call(store,
 async def test_bot_joins_threads_opened_on_its_alerts(store, settings, report_json):
     from types import SimpleNamespace
 
-    from cybernews_agent.bot import Bot
+    from cybernews_agent.delivery.bot import Bot
 
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
     client = Bot(settings, store, qa=True)
@@ -444,18 +444,18 @@ def test_purge_also_drops_old_anchors(store, report_json):
 
 
 def test_split_reply_counts_utf16_and_cuts_giant_words():
-    from cybernews_agent.discord import _clen
+    from cybernews_agent.delivery.discord_text import clen
 
     for text in ('🛡️' * 1500, 'x' * 4500):
         parts = qa.split_reply(text)
-        assert len(parts) > 1 and all(_clen(p) <= 2000 for p in parts)
+        assert len(parts) > 1 and all(clen(p) <= 2000 for p in parts)
         assert ''.join(parts) == text
 
 
 async def test_on_ready_joins_anchored_threads_opened_while_offline(store, settings, report_json, monkeypatch):
     from types import SimpleNamespace
 
-    from cybernews_agent.bot import Bot
+    from cybernews_agent.delivery.bot import Bot
 
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
     joined = []
@@ -475,7 +475,7 @@ async def test_on_ready_joins_anchored_threads_opened_while_offline(store, setti
 
 
 async def test_qa_model_init_failure_keeps_slash_commands(store, settings, monkeypatch):
-    from cybernews_agent import bot as B
+    from cybernews_agent.delivery import bot as B
 
     started = []
 
@@ -518,7 +518,7 @@ def test_concurrency_slot_is_per_event_loop():
     import asyncio
 
     async def grab():
-        return qa._slot(2), qa._slot(2)
+        return qa.qa_slot(2), qa.qa_slot(2)
 
     loops = [asyncio.new_event_loop(), asyncio.new_event_loop()]
     try:
@@ -646,7 +646,7 @@ async def test_answer_with_search_without_result_makes_no_llm_call(store, settin
 
 
 async def test_on_message_posts_the_answer_then_the_search_offer(store, settings, report_json, monkeypatch):
-    from cybernews_agent.bot import Bot, SearchOffer
+    from cybernews_agent.delivery.bot import Bot, SearchOffer
 
     settings.search_url = SEARX
     store.discord_messages_save([ALERT_ID], report_json, 'cert-fr')
@@ -664,7 +664,7 @@ async def test_on_message_posts_the_answer_then_the_search_offer(store, settings
 async def test_search_offer_can_only_be_used_by_the_asker_in_this_guild(store, settings):
     from types import SimpleNamespace
 
-    from cybernews_agent.bot import Bot, SearchOffer
+    from cybernews_agent.delivery.bot import Bot, SearchOffer
 
     view = SearchOffer(Bot(settings, store, qa=False), thread_id=ALERT_ID, author_id=7, query='Plex PHP')
     said = []
@@ -744,7 +744,7 @@ async def test_a_page_that_cannot_be_read_leaves_the_snippet(store, settings, re
 
 async def test_read_page_keeps_refusals_and_errors_out_of_the_prompt(settings, monkeypatch):
     async def fetch(url, settings, client, allowed_hosts):
-        return {'https://a.example/r': 'refused: redirects are not followed', 'https://a.example/e': 'fetch error: boom'}.get(url, 'Texte utile')
+        return {'https://a.example/r': ('refused', 'redirects are not followed'), 'https://a.example/e': ('error', 'boom')}.get(url, ('ok', 'Texte utile'))
 
     monkeypatch.setattr(qa, 'fetch_article_text', fetch)
     assert [await qa.read_page(u, settings, None) for u in ('https://a.example/r', 'https://a.example/e', 'https://a.example/ok')] == ['', '', 'Texte utile']

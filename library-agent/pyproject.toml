@@ -3,11 +3,10 @@ name = "library-agent"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-  "pydantic-ai-slim[openai]>=2.66",
+  "pydantic-ai-slim[openai]>=2.70",
   "pydantic-settings",
   "httpx",
   "typer",
-  "pyyaml",
   "prometheus-client>=0.26.0",
 ]
 
@@ -15,7 +14,7 @@ dependencies = [
 library-agent = "library_agent.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "pytest-asyncio", "respx"]
+dev = ["pytest", "pytest-asyncio", "respx", "pyyaml"]  # pyyaml : tests/test_helm.py uniquement
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

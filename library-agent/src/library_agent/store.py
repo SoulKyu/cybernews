@@ -9,6 +9,8 @@ from pathlib import Path
 
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 
+from .followup import FollowRef
+
 SCHEMA_VERSION = 1
 
 _SCHEMA = """
@@ -120,7 +122,7 @@ class Store:
 
     # ---------- demandes à suivre (followup.py dit où elles en sont) ----------
 
-    def add_followup(self, thread_id: str, user_name: str, label: str, ref: dict, now: float | None = None) -> None:
+    def add_followup(self, thread_id: str, user_name: str, label: str, ref: FollowRef, now: float | None = None) -> None:
         """Une demande par titre et par personne : la refaire repart de maintenant."""
         ref_json = json.dumps(ref, sort_keys=True)
         with self.db:

@@ -2,12 +2,29 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable
+from types import EllipsisType
+from typing import Iterable, TypedDict
 
-from .architecture import MAX_ALIASES, has_cycle
-from .report import ReviewVerdict
-from .subjects import NO_CVE_TTL_DAYS, Subject
-from .watchlist import normalize
+from .intel.architecture import MAX_ALIASES, has_cycle
+from .report_schema import ReviewVerdict
+from .intel.subjects import NO_CVE_TTL_DAYS, Subject
+from .store_arch import ArchStoreMixin
+from .store_subjects import SubjectStoreMixin
+from .intel.watchlist import WatchlistRow, normalize
+
+# Sentinelle d'effacement explicite : dans feed_state_update, None conserve la valeur courante,
+# passer CLEAR met le champ à NULL.
+CLEAR: EllipsisType = ...
+
+
+class FeedState(TypedDict, total=False):
+    """Ligne de la table feed_state, telle que la lisent pipeline et bot (colonnes nommées, plus de dict anonyme)."""
+    etag: str | None
+    last_modified: str | None
+    last_success: str | None
+    consecutive_failures: int
+    disabled_until: str | None
+    paused_until: str | None
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS seen_items (
@@ -207,7 +224,7 @@ DECISIONS_RETENTION_DAYS = 30
 BOT_COMMANDS_RETENTION_DAYS = 90
 
 
-class Store:
+class Store(SubjectStoreMixin, ArchStoreMixin):
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._path = db_path
@@ -333,7 +350,7 @@ class Store:
         )
         self._db.commit()
 
-    def feed_state(self, feed: str) -> dict | None:
+    def feed_state(self, feed: str) -> FeedState | None:
         row = self._db.execute(
             'SELECT etag, last_modified, last_success, consecutive_failures, disabled_until, paused_until FROM feed_state WHERE feed = ?',
             (feed,),
@@ -343,17 +360,21 @@ class Store:
         return {'etag': row[0], 'last_modified': row[1], 'last_success': row[2],
                 'consecutive_failures': row[3], 'disabled_until': row[4], 'paused_until': row[5] if len(row) > 5 else None}
 
-    def feed_state_update(self, feed: str, *, etag=None, last_modified=None, last_success=None,
-                          consecutive_failures=None, disabled_until=None, paused_until=... ) -> None:
+    def feed_state_update(self, feed: str, *, etag: str | None = None, last_modified: str | None = None,
+                          last_success: str | None = None, consecutive_failures: int | None = None,
+                          disabled_until: str | None | EllipsisType = None,
+                          paused_until: str | None | EllipsisType = None) -> None:
+        """Met à jour l'état d'un flux. None conserve la valeur courante ; CLEAR efface le champ."""
         cur = self.feed_state(feed) or {}
-        vals = [
-            etag if etag is not None else cur.get('etag'),
-            last_modified if last_modified is not None else cur.get('last_modified'),
-            last_success if last_success is not None else cur.get('last_success'),
-            consecutive_failures if consecutive_failures is not None else cur.get('consecutive_failures', 0),
-            disabled_until if disabled_until is not None else cur.get('disabled_until'),
-            cur.get('paused_until') if paused_until is ... else paused_until,
-        ]
+
+        def pick(new: object, key: str, default: object = None) -> object:
+            if new is None:
+                return cur.get(key, default)
+            return None if new is CLEAR else new
+
+        vals = [pick(etag, 'etag'), pick(last_modified, 'last_modified'), pick(last_success, 'last_success'),
+                pick(consecutive_failures, 'consecutive_failures', 0),
+                pick(disabled_until, 'disabled_until'), pick(paused_until, 'paused_until')]
         self._db.execute(
             'INSERT INTO feed_state (feed, etag, last_modified, last_success, consecutive_failures, disabled_until, paused_until) '
             'VALUES (?, ?, ?, ?, ?, ?, ?) '
@@ -398,7 +419,7 @@ class Store:
 
     # --- v3 : whitelist technos ---
 
-    def watchlist_all(self) -> list[dict]:
+    def watchlist_all(self) -> list[WatchlistRow]:
         rows = self._db.execute(
             'SELECT id, scope, pattern, norm, kind, aliases, source, added_by, added_at, hits, last_hit '
             'FROM tech_whitelist ORDER BY id'
@@ -475,11 +496,10 @@ class Store:
         self.feed_state_update(feed, paused_until=until_iso)
 
     def feed_resume(self, feed: str) -> None:
-        """Lève la pause (paused_until = NULL — impossible via la sentinelle de feed_state_update)."""
-        self._db.execute('UPDATE feed_state SET paused_until = NULL WHERE feed = ?', (feed,))
-        self._db.commit()
+        """Lève la pause (paused_until = NULL via la sentinelle CLEAR)."""
+        self.feed_state_update(feed, paused_until=CLEAR)
 
-    def feed_states(self) -> dict[str, dict]:
+    def feed_states(self) -> dict[str, FeedState]:
         return {name: st for name in self._feed_names() if (st := self.feed_state(name))}
 
     def bot_command_claim(self, interaction_id: str, command: str, options: dict, *, guild_id: str | None,
@@ -524,6 +544,25 @@ class Store:
         ).fetchone()
         return row is not None
 
+    def bot_command(self, interaction_id: str) -> dict | None:
+        """Ligne bot_commands pour une interaction (status, error, options, command) — accessor de test/ops."""
+        row = self._db.execute(
+            'SELECT command, status, error, options FROM bot_commands WHERE interaction_id = ?', (interaction_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {'command': row[0], 'status': row[1], 'error': row[2], 'options': row[3]}
+
+    def bot_commands_count(self) -> int:
+        return self._db.execute('SELECT COUNT(*) FROM bot_commands').fetchone()[0]
+
+    def last_run(self) -> dict | None:
+        """Dernier run enregistré (ok, error, tokens) — accessor de test/ops."""
+        row = self._db.execute('SELECT ok, error, tokens FROM runs ORDER BY id DESC LIMIT 1').fetchone()
+        if row is None:
+            return None
+        return {'ok': row[0], 'error': row[1], 'tokens': row[2]}
+
     def runs_summary(self, since: datetime) -> dict:
         row = self._db.execute(
             'SELECT COALESCE(SUM(ok), 0), COALESCE(SUM(1 - ok), 0), COALESCE(SUM(tokens), 0) '
@@ -556,7 +595,7 @@ class Store:
             return None
         return int(self._db.execute('SELECT COUNT(*) FROM tech_whitelist').fetchone()[0])
 
-    def whitelist_rows(self) -> list[dict] | None:
+    def whitelist_rows(self) -> list[WatchlistRow] | None:
         if not self.table_exists('tech_whitelist'):
             return None
         rows = self._db.execute(
@@ -618,352 +657,6 @@ class Store:
         self._db.execute('DELETE FROM discord_messages WHERE created_at < ?', (cutoff,))
         self._db.commit()
         return cur.rowcount
-
-    # --- v6 : sujets + file du digest ---
-
-    def _subject(self, sid: int, *, is_new: bool = False, state_changed: bool = False,
-                 fresh_cve: bool = False) -> Subject:
-        r = self._db.execute(
-            'SELECT id, key, title, alerted_at, digested_at FROM subjects WHERE id = ?', (sid,)
-        ).fetchone()
-        return Subject(*r, is_new=is_new, state_changed=state_changed, fresh_cve=fresh_cve)
-
-    def _subject_id(self, cves: list[str], key_fallback: str) -> int | None:
-        if cves:
-            marks = ','.join('?' * len(cves))
-            row = self._db.execute(f'SELECT MIN(subject_id) FROM subject_cves WHERE cve IN ({marks})', cves).fetchone()
-        else:
-            row = self._db.execute('SELECT id FROM subjects WHERE key = ?', (key_fallback,)).fetchone()
-        return row[0] if row and row[0] is not None else None
-
-    def subject_resolve(self, cves: list[str], key_fallback: str, title: str,
-                        state: tuple[int, int, int]) -> Subject:
-        """Rattache un élément à un sujet : par CVE (fusion transitive) sinon par clé de repli.
-
-        `state` = (KEV, palier d'EPSS, correctif). L'état d'un sujet est collant (OU / max) et `state_changed`
-        n'est vrai que s'il AUGMENTE : une panne EPSS ou un article sans mot « patch » ne crée pas de mise à jour.
-        """
-        now_dt = datetime.now().astimezone()
-        now = now_dt.isoformat()
-        cves = sorted({c.upper() for c in cves})
-        if cves:
-            marks = ','.join('?' * len(cves))
-            ids = sorted({r[0] for r in self._db.execute(
-                f'SELECT subject_id FROM subject_cves WHERE cve IN ({marks})', cves)})
-        else:
-            cutoff = (now_dt - timedelta(days=NO_CVE_TTL_DAYS)).isoformat()
-            row = self._db.execute('SELECT id, last_seen FROM subjects WHERE key = ?', (key_fallback,)).fetchone()
-            if row and row[1] < cutoff:  # titre revu après des jours : nouveau sujet (l'ancien garde son historique)
-                self._db.execute('UPDATE subjects SET key = key || ? WHERE id = ?', (f'#{row[0]}', row[0]))
-                row = None
-            ids = [row[0]] if row else []
-        if not ids:
-            cur = self._db.execute(
-                'INSERT INTO subjects (key, title, first_seen, last_seen, kev, epss_bucket, patch)'
-                ' VALUES (?, ?, ?, ?, ?, ?, ?)',
-                (cves[0] if cves else key_fallback, title, now, now, *state),
-            )
-            sid = cur.lastrowid
-            self._db.executemany('INSERT OR IGNORE INTO subject_cves (cve, subject_id) VALUES (?, ?)',
-                                 [(c, sid) for c in cves])
-            self._db.commit()
-            return self._subject(sid, is_new=True, fresh_cve=bool(cves))
-        sid = ids[0]
-        for other in ids[1:]:  # fusion : l'historique de publication le plus ancien est conservé
-            o = self._subject(other)
-            cur_s = self._subject(sid)
-            alerted = min(filter(None, [cur_s.alerted_at, o.alerted_at]), default=None)
-            digested = min(filter(None, [cur_s.digested_at, o.digested_at]), default=None)
-            self._db.execute('UPDATE subjects SET alerted_at = ?, digested_at = ?, kev = MAX(kev, ?),'
-                             ' epss_bucket = MAX(epss_bucket, ?), patch = MAX(patch, ?) WHERE id = ?',
-                             (alerted, digested, *self._db.execute(
-                                 'SELECT kev, epss_bucket, patch FROM subjects WHERE id = ?', (other,)).fetchone(), sid))
-            self._db.execute('UPDATE subject_cves SET subject_id = ? WHERE subject_id = ?', (sid, other))
-            self._db.execute('UPDATE OR IGNORE digest_queue SET subject_id = ? WHERE subject_id = ?', (sid, other))
-            self._db.execute('DELETE FROM digest_queue WHERE subject_id = ?', (other,))  # doublons restants
-            self._db.execute('DELETE FROM subjects WHERE id = ?', (other,))
-        self._db.executemany('INSERT OR IGNORE INTO subject_cves (cve, subject_id) VALUES (?, ?)',
-                             [(c, sid) for c in cves])
-        old = self._db.execute('SELECT kev, epss_bucket, patch FROM subjects WHERE id = ?', (sid,)).fetchone()
-        new = tuple(max(a, b) for a, b in zip(old, state))
-        changed = any(n > o for n, o in zip(new, old))
-        self._db.execute('UPDATE subjects SET kev = ?, epss_bucket = ?, patch = ?, last_seen = ? WHERE id = ?',
-                         (*new, now, sid))
-        fresh = bool(cves) and self._db.execute(
-            f'SELECT 1 FROM subject_cves WHERE alerted_at IS NULL AND cve IN ({",".join("?" * len(cves))})', cves
-        ).fetchone() is not None
-        self._db.commit()
-        return self._subject(sid, state_changed=changed, fresh_cve=fresh)
-
-    def alert_mark(self, cves: list[str], key_fallback: str) -> None:
-        """Alerte livrée : marque ces CVE (ou la clé de repli) et leur sujet comme alertés.
-
-        Résolu par CVE/clé au moment de l'appel : un id de sujet absorbé par une fusion entre-temps ne compte pas.
-        """
-        cves = sorted({c.upper() for c in cves})
-        sid = self._subject_id(cves, key_fallback)
-        if sid is None:
-            return
-        now = datetime.now().astimezone().isoformat()
-        self._db.execute('UPDATE subjects SET alerted_at = COALESCE(alerted_at, ?) WHERE id = ?', (now, sid))
-        if cves:
-            self._db.execute(
-                f'UPDATE subject_cves SET alerted_at = COALESCE(alerted_at, ?) WHERE cve IN ({",".join("?" * len(cves))})',
-                [now, *cves])
-        self._db.execute('DELETE FROM digest_queue WHERE subject_id = ?', (sid,))  # pas de doublon au digest
-        self._db.commit()
-
-    def subject_mark_digested(self, ids: Iterable[int]) -> None:
-        ids = list(ids)
-        if not ids:
-            return
-        now = datetime.now().astimezone().isoformat()
-        marks = ','.join('?' * len(ids))
-        self._db.execute(f'UPDATE subjects SET digested_at = ? WHERE id IN ({marks})', [now, *ids])
-        self._db.commit()
-
-    def queue_add(self, subject_id: int, item_hash: str, feed: str, item: dict) -> None:
-        self._db.execute(
-            'INSERT OR IGNORE INTO digest_queue (subject_id, item_hash, feed, item_json, queued_at) VALUES (?, ?, ?, ?, ?)',
-            (subject_id, item_hash, feed, json.dumps(item), datetime.now().astimezone().isoformat()),
-        )
-        self._db.commit()
-
-    def queue_all(self) -> list[dict]:
-        rows = self._db.execute(
-            'SELECT id, subject_id, item_hash, feed, item_json, queued_at FROM digest_queue ORDER BY id').fetchall()
-        return [{'id': r[0], 'subject_id': r[1], 'item_hash': r[2], 'feed': r[3], 'item': json.loads(r[4]),
-                 'queued_at': r[5]} for r in rows]
-
-    def queue_clear(self, ids: Iterable[int]) -> None:
-        ids = list(ids)
-        if ids:
-            self._db.execute(f'DELETE FROM digest_queue WHERE id IN ({",".join("?" * len(ids))})', ids)
-            self._db.commit()
-
-    # --- v7 : carte d'architecture ---
-
-    def _arch_row(self, name: str) -> tuple | None:
-        return self._db.execute(
-            'SELECT id, name, norm, layer, aliases, source, disabled FROM arch_components WHERE norm = ?',
-            (normalize(name),)).fetchone()
-
-    def _arch_layer_exists(self, layer_id: str) -> bool:
-        return self._db.execute('SELECT 1 FROM arch_layers WHERE id = ?', (layer_id,)).fetchone() is not None
-
-    def arch_seed(self, seed: dict) -> None:
-        """Complète la carte avec la graine, sans jamais écraser ni ressusciter une modification du bot.
-
-        Les dépendances d'une couche ne sont graînées qu'à sa création : en retirer une via le bot persiste.
-        """
-        now = datetime.now().astimezone().isoformat()
-        for pos, layer in enumerate(seed['layers']):
-            cur = self._db.execute(
-                "INSERT OR IGNORE INTO arch_layers (id, label, exposure, transversal, source, position)"
-                " VALUES (?, ?, ?, ?, 'seed', ?)",
-                (layer['id'], layer['label'], layer['exposure'], int(layer['transversal']), pos))
-            if cur.rowcount > 0:
-                self._db.executemany('INSERT OR IGNORE INTO arch_deps (from_layer, to_layer) VALUES (?, ?)',
-                                     [(layer['id'], d) for d in layer['depends_on']])
-            for c in layer['components']:
-                self._db.execute(
-                    "INSERT OR IGNORE INTO arch_components (name, norm, layer, aliases, source, added_at)"
-                    " VALUES (?, ?, ?, ?, 'seed', ?)",
-                    (c['name'], normalize(c['name']), layer['id'], json.dumps(c['aliases']), now))
-        self._db.commit()
-
-    def arch_layers(self) -> list[dict]:
-        rows = self._db.execute(
-            'SELECT id, label, exposure, transversal, source FROM arch_layers ORDER BY position, rowid').fetchall()
-        return [{'id': r[0], 'label': r[1], 'exposure': r[2], 'transversal': bool(r[3]), 'source': r[4]} for r in rows]
-
-    def arch_deps(self) -> dict[str, list[str]]:
-        deps: dict[str, list[str]] = {layer['id']: [] for layer in self.arch_layers()}
-        for a, b in self._db.execute('SELECT from_layer, to_layer FROM arch_deps ORDER BY rowid'):
-            if a in deps:
-                deps[a].append(b)
-        return deps
-
-    def arch_components(self, include_disabled: bool = False) -> list[dict]:
-        rows = self._db.execute(
-            'SELECT id, name, norm, layer, aliases, source, disabled FROM arch_components'
-            + ('' if include_disabled else ' WHERE disabled = 0') + ' ORDER BY id').fetchall()
-        return [{'id': r[0], 'name': r[1], 'norm': r[2], 'layer': r[3], 'aliases': json.loads(r[4]),
-                 'source': r[5], 'disabled': bool(r[6])} for r in rows]
-
-    def arch_component_add(self, name: str, layer: str, aliases: list[str], added_by: str) -> str:
-        """'ok' | 'revived' (composant de graine retiré, réactivé) | 'exists' | 'no_layer'."""
-        if not self._arch_layer_exists(layer):
-            return 'no_layer'
-        row = self._arch_row(name)
-        if row is not None:
-            if not row[6]:
-                return 'exists'
-            self._db.execute('UPDATE arch_components SET disabled = 0, name = ?, layer = ?, aliases = ?, added_by = ?'
-                             ' WHERE id = ?', (name, layer, json.dumps(aliases), added_by, row[0]))
-            self._db.commit()
-            return 'revived'
-        self._db.execute(
-            "INSERT INTO arch_components (name, norm, layer, aliases, source, added_by, added_at)"
-            " VALUES (?, ?, ?, ?, 'bot', ?, ?)",
-            (name, normalize(name), layer, json.dumps(aliases), added_by, datetime.now().astimezone().isoformat()))
-        self._db.commit()
-        return 'ok'
-
-    def arch_component_edit(self, name: str, *, new_name: str | None = None, layer: str | None = None,
-                            add_aliases: Iterable[str] = (), remove_aliases: Iterable[str] = ()) -> str:
-        """'ok' | 'missing' | 'no_layer' | 'exists' (nom déjà pris) | 'too_many_aliases'."""
-        row = self._arch_row(name)
-        if row is None or row[6]:
-            return 'missing'
-        if layer is not None and not self._arch_layer_exists(layer):
-            return 'no_layer'
-        shown, norm = row[1], row[2]
-        tombstone = None
-        if new_name is not None:
-            if normalize(new_name) == norm:
-                shown = new_name  # changement de casse ou de ponctuation seul
-            else:
-                other = self._arch_row(new_name)
-                if other is not None and not other[6]:
-                    return 'exists'
-                if other is not None:  # ancien nom d'un composant de graine renommé : on le libère
-                    self._db.execute('DELETE FROM arch_components WHERE id = ?', (other[0],))
-                shown, norm = new_name, normalize(new_name)
-                if row[5] == 'seed':
-                    tombstone = (row[1], row[2], row[3])
-        drop = {normalize(a) for a in remove_aliases}
-        aliases = [a for a in json.loads(row[4]) if normalize(a) not in drop]
-        have = {normalize(a) for a in aliases}
-        for a in add_aliases:
-            if normalize(a) not in have:
-                aliases.append(a)
-                have.add(normalize(a))
-        if len(aliases) > MAX_ALIASES:
-            self._db.rollback()
-            return 'too_many_aliases'
-        self._db.execute('UPDATE arch_components SET name = ?, norm = ?, layer = ?, aliases = ? WHERE id = ?',
-                         (shown, norm, layer or row[3], json.dumps(aliases), row[0]))
-        if tombstone is not None:
-            # la graine recréerait l'ancien nom à chaque cycle : une ligne désactivée l'en empêche
-            self._db.execute(
-                "INSERT OR IGNORE INTO arch_components (name, norm, layer, aliases, source, disabled, added_at)"
-                " VALUES (?, ?, ?, '[]', 'seed', 1, ?)",
-                (tombstone[0], tombstone[1], tombstone[2], datetime.now().astimezone().isoformat()))
-        self._db.commit()
-        return 'ok'
-
-    def arch_component_remove(self, name: str) -> str:
-        """'deleted' (ajout du bot) | 'disabled' (graine : ne revient pas à la re-graine) | 'missing'."""
-        row = self._arch_row(name)
-        if row is None or row[6]:
-            return 'missing'
-        if row[5] == 'seed':
-            self._db.execute('UPDATE arch_components SET disabled = 1 WHERE id = ?', (row[0],))
-            result = 'disabled'
-        else:
-            self._db.execute('DELETE FROM arch_components WHERE id = ?', (row[0],))
-            result = 'deleted'
-        self._db.commit()
-        return result
-
-    def arch_layer_add(self, layer_id: str, label: str, exposure: str) -> str:
-        if self._arch_layer_exists(layer_id):
-            return 'exists'
-        pos = self._db.execute('SELECT COALESCE(MAX(position), -1) + 1 FROM arch_layers').fetchone()[0]
-        self._db.execute("INSERT INTO arch_layers (id, label, exposure, transversal, source, position)"
-                         " VALUES (?, ?, ?, 0, 'bot', ?)", (layer_id, label, exposure, pos))
-        self._db.commit()
-        return 'ok'
-
-    def arch_layer_set(self, layer_id: str, *, exposure: str | None = None, transversal: bool | None = None) -> str:
-        if not self._arch_layer_exists(layer_id):
-            return 'missing'
-        if exposure is not None:
-            self._db.execute('UPDATE arch_layers SET exposure = ? WHERE id = ?', (exposure, layer_id))
-        if transversal is not None:
-            self._db.execute('UPDATE arch_layers SET transversal = ? WHERE id = ?', (int(transversal), layer_id))
-        self._db.commit()
-        return 'ok'
-
-    def arch_dep_set(self, from_layer: str, to_layer: str, present: bool) -> str:
-        """'ok' | 'missing' (couche inconnue) | 'cycle' (dépendance circulaire ou sur elle-même, rien n'est écrit)."""
-        if not (self._arch_layer_exists(from_layer) and self._arch_layer_exists(to_layer)):
-            return 'missing'
-        if present:
-            deps = self.arch_deps()
-            deps[from_layer] = [*deps.get(from_layer, []), to_layer]
-            if from_layer == to_layer or has_cycle(deps):
-                return 'cycle'
-            self._db.execute('INSERT OR IGNORE INTO arch_deps (from_layer, to_layer) VALUES (?, ?)',
-                             (from_layer, to_layer))
-        else:
-            self._db.execute('DELETE FROM arch_deps WHERE from_layer = ? AND to_layer = ?', (from_layer, to_layer))
-        self._db.commit()
-        return 'ok'
-
-    def arch_layer_remove(self, layer_id: str) -> str:
-        """'ok' | 'missing' | 'populated' (composants actifs) | 'protected' (couche de graine : elle reviendrait)."""
-        row = self._db.execute('SELECT source FROM arch_layers WHERE id = ?', (layer_id,)).fetchone()
-        if row is None:
-            return 'missing'
-        if row[0] == 'seed':
-            return 'protected'
-        if self._db.execute('SELECT 1 FROM arch_components WHERE layer = ? AND disabled = 0', (layer_id,)).fetchone():
-            return 'populated'
-        self._db.execute('DELETE FROM arch_deps WHERE from_layer = ? OR to_layer = ?', (layer_id, layer_id))
-        self._db.execute('DELETE FROM arch_layers WHERE id = ?', (layer_id,))
-        self._db.commit()
-        return 'ok'
-
-    # --- v8 : journal des décisions ---
-
-    def purge_decisions(self, days: int) -> int:
-        cutoff = (datetime.now().astimezone() - timedelta(days=days)).isoformat()
-        cur = self._db.execute('DELETE FROM item_decisions WHERE ts < ?', (cutoff,))
-        self._db.commit()
-        return cur.rowcount
-
-    def decision_add(self, *, feed: str, action: str, code: str, item_hash: str = '', subject_id: int | None = None,
-                     cves: Iterable[str] = (), title: str = '', detail: dict | None = None) -> None:
-        cve_text = ',' + ','.join(sorted({c.upper() for c in cves})) + ',' if cves else ''
-        self._db.execute(
-            'INSERT INTO item_decisions (ts, feed, item_hash, subject_id, cves, title, action, code, detail)'
-            ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (datetime.now().astimezone().isoformat(), feed, item_hash, subject_id, cve_text,
-             ' '.join(title.split())[:120], action, code, json.dumps(detail or {})),
-        )
-        self._db.commit()
-
-    def decisions_search(self, *, cve: str | None = None, action: str | None = None, feed: str | None = None,
-                         since_hours: float | None = None, limit: int = 50) -> list[dict]:
-        """Lignes du journal, les plus récentes d'abord, avec l'état actuel de leur sujet. Filtres exacts, jamais de SQL libre."""
-        where, args = [], []
-        if cve:
-            where.append('d.cves LIKE ?')
-            args.append(f'%,{cve.upper()},%')
-        if action:
-            where.append('d.action = ?')
-            args.append(action)
-        if feed:
-            where.append('d.feed = ?')
-            args.append(feed)
-        if since_hours:
-            where.append('d.ts >= ?')
-            args.append((datetime.now().astimezone() - timedelta(hours=since_hours)).isoformat())
-        sql = ('SELECT d.ts, d.feed, d.cves, d.title, d.action, d.code, d.detail, s.alerted_at, s.digested_at,'
-               ' (SELECT COUNT(*) FROM digest_queue q WHERE q.subject_id = d.subject_id)'
-               ' FROM item_decisions d LEFT JOIN subjects s ON s.id = d.subject_id'
-               + (' WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY d.id DESC LIMIT ?')
-        rows = self._db.execute(sql, [*args, max(1, min(int(limit), 50))]).fetchall()
-        return [{'ts': r[0], 'feed': r[1], 'cves': [c for c in r[2].split(',') if c], 'title': r[3], 'action': r[4],
-                 'code': r[5], 'detail': json.loads(r[6]), 'alerted_at': r[7], 'digested_at': r[8],
-                 'in_queue': r[9] or 0} for r in rows]
-
-    def decisions_summary(self, since_hours: float = 24) -> dict[str, int]:
-        cutoff = (datetime.now().astimezone() - timedelta(hours=since_hours)).isoformat()
-        return dict(self._db.execute(
-            'SELECT action, COUNT(*) FROM item_decisions WHERE ts >= ? GROUP BY action', (cutoff,)).fetchall())
 
     def close(self) -> None:
         self._db.close()

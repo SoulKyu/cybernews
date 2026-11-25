@@ -12,6 +12,7 @@ import feedparser
 import httpx
 
 from .config import FeedConfig, Settings, load_feeds
+from .errors import URLRefused, UserInputError
 from .store import Store
 
 
@@ -87,10 +88,10 @@ async def stream_public(
     target, addresses, headers = httpx.URL(url), [], dict(headers or {})
     if not trusted:
         if target.scheme != 'https':
-            raise httpx.HTTPError('refused: https required')
+            raise URLRefused('refused: https required')
         addresses = await public_addresses(target.host)
         if not addresses:
-            raise httpx.HTTPError(f'refused: {target.host} is not a public address')
+            raise URLRefused(f'refused: {target.host} is not a public address')
     for _ in range(MAX_REDIRECTS + 1):
         resp = await _send(client, target, addresses, headers, params, kwargs)
         try:
@@ -99,10 +100,10 @@ async def stream_public(
                 return
             nxt = target.join(resp.headers['location'])
             if nxt.scheme not in ('http', 'https') or (target.scheme == 'https' and nxt.scheme != 'https'):
-                raise httpx.HTTPError(f'redirect refused: {target.scheme} → {nxt.scheme} (https required)')
+                raise URLRefused(f'redirect refused: {target.scheme} → {nxt.scheme} (https required)')
             addresses = await public_addresses(nxt.host)
             if not addresses:
-                raise httpx.HTTPError(f'redirect refused: {nxt.host} is not a public address')
+                raise URLRefused(f'redirect refused: {nxt.host} is not a public address')
             if nxt.host != target.host:
                 headers = {k: v for k, v in headers.items() if k.lower() not in _VALIDATORS}
             target, params = nxt, None  # params : déjà dans l'URL d'origine, pas ailleurs
@@ -141,7 +142,7 @@ async def fetch_feed(
     max_bytes: int,
     state: dict | None = None,
     trusted: bool = True,
-) -> bytes | None:
+) -> tuple[bytes, str | None, str | None] | None:
     """GET a feed with conditional headers (FR-D: ETag/Last-Modified → 304 = pas de nouveau contenu).
 
     Returns None on 304 Not Modified, else (body, etag, last_modified) with body capped at max_bytes.
@@ -243,21 +244,22 @@ async def validate_feed(url: str, settings: Settings, client: httpx.AsyncClient)
     except httpx.InvalidURL:
         target = None
     if target is None or target.scheme != 'https' or not target.host:
-        raise ValueError('il faut une adresse `https://…`.')
+        raise UserInputError('il faut une adresse `https://…`.')
     try:
         content, _etag, _modified = await fetch_feed(url, client=client, timeout_s=settings.fetch_timeout_s,
                                                      max_bytes=settings.fetch_max_bytes, trusted=False)
     except httpx.HTTPStatusError as e:
-        raise ValueError(f'le site répond {e.response.status_code}.') from e
+        raise UserInputError(f'le site répond {e.response.status_code}.') from e
+    except URLRefused as e:
+        raise UserInputError("ce nom est introuvable, ou ce n'est pas une adresse publique.") from e
     except httpx.HTTPError as e:
-        refused = 'not a public address' in str(e)
-        raise ValueError("ce nom est introuvable, ou ce n'est pas une adresse publique." if refused else f'le site est injoignable ({type(e).__name__}).') from e
+        raise UserInputError(f'le site est injoignable ({type(e).__name__}).') from e
     items = [it for it in parse_feed(content) if it.guid or it.link]
     if not items:
         parsed = feedparser.parse(content)
         if parsed.feed.get('title') and not parsed.bozo:
-            raise ValueError('ce flux ne contient aucun article pour le moment.')
+            raise UserInputError('ce flux ne contient aucun article pour le moment.')
         found = _HREF.search(m.group(0)) if (m := _ALTERNATE.search(content)) else None
         hint = f' Cette page annonce un flux : `{target.join(found.group(1).decode(errors="replace"))}`' if found else ''
-        raise ValueError('ce lien ne renvoie pas un flux RSS ou Atom.' + hint)
+        raise UserInputError('ce lien ne renvoie pas un flux RSS ou Atom.' + hint)
     return str(feedparser.parse(content).feed.get('title') or target.host).strip()[:80], items

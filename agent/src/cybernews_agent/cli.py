@@ -6,11 +6,11 @@ import typer
 
 from .config import load_settings
 from .feeds import all_feeds
-from .discord import notify_canary
+from .delivery.discord import notify_canary
 from .pipeline import run_once
 from .store import Store
 from .watcher import watch as watch_loop  # sinon la commande Typer `watch` ci-dessous masque cette fonction
-from .watchlist import compile_rules, match_text, normalize
+from .intel.watchlist import compile_rules, match_text, normalize
 
 app = typer.Typer(help='Cybernews CTI watcher (pydantic-ai + Mistral Responses API)')
 whitelist_app = typer.Typer(help='Whitelist technos (périmètre surveillé)')
@@ -156,7 +156,7 @@ def bot(
     if not settings.bot_enabled:
         typer.echo('DISCORD_BOT_TOKEN et DISCORD_GUILD_ID (numérique) requis', err=True)
         raise typer.Exit(code=2)
-    from .bot import run_bot
+    from .delivery.bot import run_bot
 
     asyncio.run(run_bot(settings, unregister=unregister))
     typer.echo('commandes de la guilde supprimées ✅' if unregister else 'bot arrêté')

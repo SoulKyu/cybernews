@@ -4,8 +4,8 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 from cybernews_agent import perimeter
-from cybernews_agent.architecture import Architecture
-from cybernews_agent.report import Vulnerability
+from cybernews_agent.intel.architecture import Architecture
+from cybernews_agent.report_schema import Vulnerability
 
 ARCH = Architecture(
     layers=[{'id': 'virt', 'label': 'VM & hyperviseurs', 'exposure': 'internal', 'transversal': False},

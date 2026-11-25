@@ -7,7 +7,7 @@ from pydantic_ai.models.test import TestModel
 
 from cybernews_agent.agent import (
     allowed_hosts_for,
-    analyze_feed,
+    analyse_feed,
     build_analyst,
     fetch_article_text,
     format_items,
@@ -15,7 +15,7 @@ from cybernews_agent.agent import (
 )
 from cybernews_agent.config import FeedConfig, Settings
 from cybernews_agent.feeds import FeedItem
-from cybernews_agent.report import FeedReport
+from cybernews_agent.report_schema import FeedReport
 
 ITEM = FeedItem(
     title='CVE-2026-9999',
@@ -70,10 +70,10 @@ def test_analyst_returns_typed_report():
 
 
 @respx.mock
-async def test_analyze_feed_pins_identity_fields_and_returns_tokens():
+async def test_analyse_feed_pins_identity_fields_and_returns_tokens():
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        report, tokens = await analyze_feed(
+        report, tokens = await analyse_feed(
             FeedConfig(name='t', url='https://example.com/rss'),
             [ITEM],
             TestModel(custom_output_args=report_args()),
@@ -121,7 +121,7 @@ async def test_fetch_article_text_truncates_and_strips_html(monkeypatch):
     )
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        out = await fetch_article_text('https://example.com/a', settings, client, ALLOWED)
+        status, out = await fetch_article_text('https://example.com/a', settings, client, ALLOWED)
     assert len(out) <= 8000
     assert '<p>' not in out
 
@@ -129,9 +129,9 @@ async def test_fetch_article_text_truncates_and_strips_html(monkeypatch):
 async def test_fetch_article_text_refuses_non_allowlisted():
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        assert (await fetch_article_text('http://169.254.169.254/x', settings, client, ALLOWED)).startswith('refused')
-        assert (await fetch_article_text('https://other-host.example/x', settings, client, ALLOWED)).startswith('refused')
-        assert (await fetch_article_text('file:///etc/passwd', settings, client, ALLOWED)).startswith('refused')
+        assert (await fetch_article_text('http://169.254.169.254/x', settings, client, ALLOWED))[0] == 'refused'
+        assert (await fetch_article_text('https://other-host.example/x', settings, client, ALLOWED))[0] == 'refused'
+        assert (await fetch_article_text('file:///etc/passwd', settings, client, ALLOWED))[0] == 'refused'
 
 
 @respx.mock
@@ -140,8 +140,8 @@ async def test_fetch_article_text_redirect_not_followed(monkeypatch):
     respx.get(f'https://{PUBLIC}/a').mock(return_value=httpx.Response(302, headers={'location': 'http://169.254.169.254/'}))
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        out = await fetch_article_text('https://example.com/a', settings, client, ALLOWED)
-    assert out.startswith('refused: redirect')
+        status, out = await fetch_article_text('https://example.com/a', settings, client, ALLOWED)
+    assert status == 'refused' and out == 'redirects are not followed'
 
 
 @respx.mock
@@ -150,5 +150,5 @@ async def test_fetch_article_text_http_error(monkeypatch):
     respx.get(f'https://{PUBLIC}/500').mock(return_value=httpx.Response(500))
     settings = Settings(mistral_api_key='k')
     async with httpx.AsyncClient() as client:
-        out = await fetch_article_text('https://example.com/500', settings, client, ALLOWED)
-    assert out.startswith('fetch error')
+        status, out = await fetch_article_text('https://example.com/500', settings, client, ALLOWED)
+    assert status == 'error' and out

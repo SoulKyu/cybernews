@@ -24,11 +24,13 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, ThinkingPart
 from pydantic_ai.models import Model
 
-from .agent import fetch_article_text
-from .config import Settings
-from .discord import CONTENT_MAX, _clen
-from .report import FeedReport
-from .store import Store
+from ..agent import fetch_article_text
+from .. import metrics as M
+from ..config import Settings
+from .discord import CONTENT_MAX
+from .discord_text import clen
+from ..report_schema import FeedReport
+from ..store import Store
 
 log = logging.getLogger('cybernews.qa')
 
@@ -124,12 +126,12 @@ def _lock(thread_id: str) -> asyncio.Lock:
     return lock
 
 
-def _delimit(report_json: str) -> str:
+def delimit_report(report_json: str) -> str:
     """Le rapport (issu de flux non fiables) ne peut pas fermer la balise <report> du prompt."""
     return report_json.replace('</', '<\\/')
 
 
-def _slot(limit: int) -> asyncio.Semaphore:
+def qa_slot(limit: int) -> asyncio.Semaphore:
     per_loop = _slots.setdefault(asyncio.get_running_loop(), {})
     if limit not in per_loop:
         per_loop[limit] = asyncio.Semaphore(max(1, limit))
@@ -152,7 +154,7 @@ def _strip_instructions(messages: list[ModelMessage]) -> list[ModelMessage]:
             else m for m in messages]
 
 
-def _model_settings(settings: Settings) -> dict | None:
+def model_settings(settings: Settings) -> dict | None:
     return {'openai_reasoning_effort': settings.qa_reasoning_effort} if settings.qa_reasoning_effort else None
 
 
@@ -194,7 +196,6 @@ async def handle_thread_message(
     msg: IncomingMessage, store: Store, settings: Settings, model: Model, *, bot_user_id: str
 ) -> str | None:
     """Réponse à poster dans le thread, ou None pour ignorer le message (jamais d'exception)."""
-    from . import metrics as M
 
     if not is_candidate(msg, store, settings, bot_user_id=bot_user_id):
         return None
@@ -224,10 +225,10 @@ async def handle_thread_message(
             return 'Rapport introuvable sur le disque : impossible de répondre sur cette alerte.'
 
         history = _load_history(thread['history']) if thread else []
-        agent = Agent(model, model_settings=_model_settings(settings),
-                      instructions=QA_PROMPT.format(report=_delimit(context)) + (SEARCH_OFFER if settings.search_url else ''))
+        agent = Agent(model, model_settings=model_settings(settings),
+                      instructions=QA_PROMPT.format(report=delimit_report(context)) + (SEARCH_OFFER if settings.search_url else ''))
         try:
-            async with _slot(settings.qa_max_concurrent), asyncio.timeout(settings.qa_timeout_s):
+            async with qa_slot(settings.qa_max_concurrent), asyncio.timeout(settings.qa_timeout_s):
                 result = await agent.run(msg.content, message_history=history)
         except Exception:  # TimeoutError compris
             log.exception('Q&A LLM call failed (thread %s)', msg.channel_id)
@@ -273,9 +274,10 @@ async def web_search(query: str, settings: Settings, client: httpx.AsyncClient) 
     data = resp.json()
     # fiches Wikipédia / Wikidata d'abord : résumé et attributs (« Programmed in: PHP »), puis les résultats des moteurs
     cards = [{'title': c.get('infobox'), 'url': c.get('id'), 'content': '. '.join(
-        [f'{a["label"]}: {a["value"]}' for a in c.get('attributes') or [] if a.get('label') and a.get('value')] + [str(c.get('content') or '')])}
+        [f'{a["label"]}: {a["value"]}' for a in c.get('attributes') or [] if a.get('label') and a.get('value')] + [str(c.get('content') or '')]),
+        'long': True}
         for c in data.get('infoboxes', [])]
-    results = [{'title': _clip(r.get('title'), 120), 'url': str(r['url']), 'snippet': _clip(r.get('content'), 600 if r in cards else 300)}
+    results = [{'title': _clip(r.get('title'), 120), 'url': str(r['url']), 'snippet': _clip(r.get('content'), 600 if r.get('long') else 300)}
                for r in cards + data.get('results', []) if str(r.get('url') or '').startswith('https://') and len(str(r['url'])) <= 300]
     return results[:settings.search_max_results]
 
@@ -298,11 +300,11 @@ def _readable(url: str, settings: Settings) -> bool:
 async def read_page(url: str, settings: Settings, client: httpx.AsyncClient) -> str:
     """Texte d'une page, ou '' : même lecture durcie que pour les articles des flux (adresse publique épinglée, aucune
     redirection suivie, taille bornée)."""
-    text = await fetch_article_text(url, settings, client, frozenset({httpx.URL(url).host}))
-    return '' if text.startswith(('refused:', 'fetch error:')) else text
+    status, text = await fetch_article_text(url, settings, client, frozenset({httpx.URL(url).host}))
+    return text if status == 'ok' else ''
 
 
-async def _read_pages(results: list[dict], settings: Settings, client: httpx.AsyncClient, reader=None) -> None:
+async def read_pages(results: list[dict], settings: Settings, client: httpx.AsyncClient, reader=None) -> None:
     """Ajoute `page` aux premiers résultats lisibles. Une page illisible ou trop lente garde simplement son extrait."""
     async def read(result: dict) -> None:
         try:
@@ -323,7 +325,7 @@ async def research(queries: list[str], settings: Settings, client: httpx.AsyncCl
     merged = {r['url']: r for rank in range(settings.search_max_results) for hits in found for r in hits[rank:rank + 1]}
     results = list(merged.values())[:2 * settings.search_max_results]
     if read:
-        await _read_pages(results, settings, client, reader)
+        await read_pages(results, settings, client, reader)
     return results
 
 
@@ -346,7 +348,6 @@ def with_sources(output: str, results: list[dict]) -> str:
 async def answer_with_search(thread_id: str, query: str, user_id: str, store: Store, settings: Settings, model: Model, *,
                              client: httpx.AsyncClient | None = None) -> str:
     """Réponse complétée par une recherche que l'auteur vient d'approuver. Jamais d'exception."""
-    from . import metrics as M
 
     report_path = store.discord_message_report(thread_id)
     if not settings.search_url or report_path is None:
@@ -371,10 +372,10 @@ async def answer_with_search(thread_id: str, query: str, user_id: str, store: St
             return f'Aucun résultat pour « {query} ».'
         thread = store.qa_thread(thread_id)
         try:
-            instructions = QA_PROMPT.format(report=_delimit(_report_context(report_path))) + SEARCH_RESULTS.format(
-                query=json.dumps(query, ensure_ascii=False), results=_delimit(json.dumps(numbered(results), ensure_ascii=False, indent=1)))
-            async with _slot(settings.qa_max_concurrent), asyncio.timeout(settings.qa_timeout_s):
-                result = await Agent(model, instructions=instructions, model_settings=_model_settings(settings)).run(
+            instructions = QA_PROMPT.format(report=delimit_report(_report_context(report_path))) + SEARCH_RESULTS.format(
+                query=json.dumps(query, ensure_ascii=False), results=delimit_report(json.dumps(numbered(results), ensure_ascii=False, indent=1)))
+            async with qa_slot(settings.qa_max_concurrent), asyncio.timeout(settings.qa_timeout_s):
+                result = await Agent(model, instructions=instructions, model_settings=model_settings(settings)).run(
                     f'Recherche web effectuée : « {query} ». Complète ta réponse avec ses résultats.',
                     message_history=_load_history(thread['history']) if thread else [])
         except Exception:  # rapport illisible, TimeoutError, erreur du modèle
@@ -393,14 +394,14 @@ def split_reply(text: str, limit: int = CONTENT_MAX) -> list[str]:
     current = ''
     for word in text.replace('\n', ' \n ').split(' '):
         candidate = f'{current} {word}' if current else word
-        if _clen(candidate) <= limit:
+        if clen(candidate) <= limit:
             current = candidate
             continue
         if current:
             parts.append(current)
-        while _clen(word) > limit:  # mot géant (URL…) : coupe dure
+        while clen(word) > limit:  # mot géant (URL…) : coupe dure
             cut = limit
-            while _clen(word[:cut]) > limit:
+            while clen(word[:cut]) > limit:
                 cut -= 1
             parts.append(word[:cut])
             word = word[cut:]

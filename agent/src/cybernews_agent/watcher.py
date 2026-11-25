@@ -5,8 +5,9 @@ import time
 import httpx
 
 from .config import Settings
-from .digest import maybe_run_digest
-from .discord import notify_error
+from . import metrics as M
+from .delivery.digest import maybe_run_digest
+from .delivery.discord import notify_error
 from .pipeline import public_error, run_once
 
 log = logging.getLogger('cybernews.watcher')
@@ -27,8 +28,7 @@ async def watch(settings: Settings, *, max_cycles: int | None = None) -> None:
     et la liveness reste portée par le heartbeat /healthz du poll loop.
     """
     if settings.metrics_enabled:
-        from . import metrics as M
-
+    
         M.set_poll_interval(settings.poll_interval_s)
         M.start_metrics_server(settings.metrics_port)
     if settings.discord_bot_token and not settings.bot_enabled:  # sinon la panne est silencieuse
@@ -48,7 +48,6 @@ async def watch(settings: Settings, *, max_cycles: int | None = None) -> None:
 
 
 async def _poll_loop(settings: Settings, *, max_cycles: int | None) -> None:
-    from . import metrics as M
 
     cycle = 0
     while max_cycles is None or cycle < max_cycles:
@@ -81,8 +80,7 @@ async def _poll_loop(settings: Settings, *, max_cycles: int | None) -> None:
 
 async def bot_supervisor(settings: Settings) -> None:
     """Redémarre le bot avec backoff exponentiel. Ne touche ni au heartbeat ni au poll loop."""
-    from . import metrics as M
-    from .bot import run_bot
+    from .delivery.bot import run_bot
 
     backoff = BOT_RESTART_MIN_S
     while True:

@@ -22,22 +22,43 @@ agent/
 ├── feeds.yaml                # flux par défaut
 ├── Dockerfile                # build depuis agent/: docker build -t <REGISTRY>/cybernews-agent:0.1.0 agent/
 │                             #   (l'image utilise pydantic-ai-slim épinglé depuis PyPI via --no-sources ;
-│                             #    le checkout local ../pydantic-ai n'est utilisé qu'en dev local)
+│                             #    le checkout local ../pydantic-ai n'est utilisé qu'en dev local,
+│                             #    actuellement au commit e2e6a0be8 — re-vérifier la compatibilité API à chaque bump de ce checkout)
 ├── helm/cybernews-agent/     # chart K8s (Deployment watcher, PVC, ConfigMap, Secret)
 ├── src/cybernews_agent/
 │   ├── config.py             # settings (env) + feeds.yaml
-│   ├── models.py             # mistral_responses() -> OpenAIResponsesModel sur api.mistral.ai/v1
+│   ├── models.py             # mistral_responses() + build_models() -> OpenAIResponsesModel (Mistral /v1/responses)
+│   ├── errors.py             # UserInputError, URLRefused : erreurs à sémantique déclarée
+│   ├── report_schema.py      # schéma domaine partagé (FeedReport, Vulnerability, Change, SEVERITY_ORDER…) — feuille
+│   ├── bootstrap.py          # load_architecture/load_watch_rules/anchor_messages (partagé pipeline/delivery)
+│   ├── reporting.py          # finalize_report + RunCtx/RunEnv/FeedResult (construction des rapports)
 │   ├── feeds.py              # fetch/parse RSS, dédup
-│   ├── store.py              # SQLite (items vus, rapports, runs)
-│   ├── report.py             # FeedReport + render_markdown
+│   ├── store.py              # Store (facade) + FeedState ; store_arch/store_subjects = mixins domaine
 │   ├── agent.py              # Agent analyste (tools RSS, output_type=FeedReport)
-│   ├── review.py             # relecture sur pièces (source + faits), révision sur point bloquant seulement
-│   ├── perimeter.py          # périmètre : quels composants du catalogue une vulnérabilité touche
-│   ├── discord.py            # webhook Discord (livraison) + DeliveryResult (message_id)
-│   ├── bot.py                # bot gateway : slash commands, guards, audit
-│   ├── pipeline.py           # run_once / process_feed
+│   ├── enrich.py             # KEV/EPSS, faits structurés
+│   ├── triage.py             # score/dédup pré-LLM
+│   ├── perimeter.py          # périmètre LLM : quels composants une vulnérabilité touche
+│   ├── pipeline.py           # run_once / process_feed / _route_split (orchestration)
+│   ├── metrics.py            # compteurs Prometheus + serveur /metrics
 │   ├── watcher.py            # boucle de poll
-│   └── cli.py                # cybernews-agent run|watch|whitelist|canary|bot
+│   ├── cli.py                # cybernews-agent run|watch|whitelist|canary|bot
+│   ├── delivery/             # tout ce qui touche Discord
+│   │   ├── bot.py            # bot gateway : slash commands, guards, audit
+│   │   ├── discord.py        # webhook Discord (livraison) + DeliveryResult
+│   │   ├── discord_text.py   # helpers texte UTF-16 partagés (module feuille)
+│   │   ├── discord_components.py # format Components V2 (fiches CVE, boutons-liens)
+│   │   ├── digest.py         # rapport quotidien agrégé
+│   │   ├── qa.py             # Q&A en fil sous une alerte
+│   │   ├── why.py            # /why : pourquoi une CVE a été alertée/mise en file
+│   │   └── analyse.py        # /analyse : recherche approfondie d'une CVE ou d'un lien
+│   ├── intel/                # connaissance pure (sans I/O)
+│   │   ├── subjects.py       # sujets (CVE/avis) : résolution, décision alert/digest/ignore
+│   │   ├── watchlist.py      # whitelist techno compilée en règles matchables
+│   │   ├── architecture.py   # carte des couches/composants, priorités, graines YAML
+│   └── export/               # formats de sortie uniquement
+│       ├── report.py         # render_markdown, md_escape, safe_url (schéma importé depuis report_schema)
+│       ├── review.py         # relecture sur pièces, révision sur point bloquant seulement
+│       └── stix.py           # export STIX 2.1
 └── tests/
 ```
 

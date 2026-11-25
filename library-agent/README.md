@@ -57,11 +57,14 @@ library-agent/
 │   ├── config.py             # settings (env) pydantic-settings
 │   ├── models.py             # mistral_responses() -> OpenAIResponsesModel (identique à cybernews)
 │   ├── arr.py                # client httpx Sonarr/Radarr/Prowlarr/Jellyseerr (X-Api-Key)
-│   ├── agent.py              # fonctions métier pures + Agent pydantic-ai (tools, garde-fou de confirmation)
-│   ├── media.py              # fichiers et langues, recherche manuelle, remplacement, profils de qualité
+│   ├── agent.py              # Agent pydantic-ai (tools, garde-fou de confirmation) + AgentDeps/ConversationState
+│   ├── media.py              # lookup (norm_title, find_*, best_match), fichiers/versions, remplacement, profils
+│   ├── subtitles.py          # sous-titres Bazarr via l'identifiant média résolu dans media.py
+│   ├── torrents.py           # état réel des téléchargements qBittorrent
+│   ├── followup.py           # suivi des demandes jusqu'à leur arrivée
 │   ├── soul.md               # prompt de l'assistant : ton, vocabulaire, règles
 │   ├── jellyfin.py           # verify_token() : demande à Jellyfin à qui appartient un jeton de session
-│   ├── limits.py             # rate-limit des messages
+│   ├── limits.py             # rate-limit des messages (jumeau de bot.py côté cybernews)
 │   ├── server.py             # HTTP stdlib : page + /api/* + /metrics + /healthz + boucle asyncio LLM
 │   ├── static/               # index.html, app.css, app.js, Open Props et polices (aucun CDN)
 │   ├── store.py              # SQLite : sessions (empreinte du jeton), conversations (JSON), audit

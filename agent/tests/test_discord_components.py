@@ -9,12 +9,13 @@ import httpx
 import pytest
 import respx
 
-from cybernews_agent.discord_components import (
+from cybernews_agent.delivery.discord_components import (
     MAX_COMPONENTS,
     TEXT_BUDGET,
     build_component_messages,
 )
-from cybernews_agent.report import Change, FeedItemSummary, Vulnerability as V
+from cybernews_agent.report_schema import Change, FeedItemSummary
+from cybernews_agent.export.report import Vulnerability as V
 from test_discord import make_pwn_watch_report, make_report
 
 TS = int(datetime(2026, 11, 5, 12, tzinfo=UTC).timestamp())
@@ -101,7 +102,7 @@ def test_alert_flags_exploitation_perimeter_and_priority():
 
 def test_alert_out_of_perimeter_is_said():
     r = make_pwn_watch_report()
-    r.alert_kind = 'escalade'
+    r.alert_kind = 'escalate'
     assert ' · hors périmètre' in build_component_messages(r)[0]['components'][0]['content']
 
 
@@ -195,7 +196,7 @@ def test_long_digest_is_split_without_loss():
 
 
 async def test_notify_reports_posts_component_messages():
-    from cybernews_agent.discord import notify_reports
+    from cybernews_agent.delivery.discord import notify_reports
 
     with respx.mock:
         route = respx.post(url__startswith='https://discord.com/api/webhooks/1/abc').mock(
@@ -290,16 +291,17 @@ def test_random_reports_always_fit():
     junk = ['#', '-# ', '> ', '😀', '**', '`', '\u202e', 'a' * 300, 'CVE-2026-1 ', '\n- ']
     for _ in range(150):
         r = make_pwn_watch_report()
-        r.alert_kind = rng.choice(['', 'alert', 'escalade', 'digest'])
+        r.alert_kind = rng.choice(['', 'alert', 'escalate', 'digest'])
         r.feed_name = ''.join(rng.choices(junk, k=rng.randint(1, 40)))
         r.vulnerabilities = [
             V(identifier=f'CVE-2026-{i}' + ''.join(rng.choices(junk, k=rng.randint(0, 3))),
-              severity=rng.choice(['critical', 'high', 'medium', 'low', 'zzz', '']),
+              severity=rng.choice(['critical', 'high', 'medium', 'low', 'unknown']),  # vocabulaire fermé
               cvss=rng.choice([None, 9.8]), epss=rng.choice([None, 0.5]), kev_listed=rng.random() < .2,
               affected=[''.join(rng.choices(junk, k=rng.randint(0, 20)))],
               summary=''.join(rng.choices(junk, k=rng.randint(0, 30))),
               patch=''.join(rng.choices(['1.2.3', 'a' * 500, 'KB1'], k=1)),
-              priority=rng.choice(['', 'P1', '#' * 300]), fix_within='24 h', layer=''.join(rng.choices(junk, k=3)))
+              priority=rng.choice(['', 'P1', 'P2', 'P3', 'P4']),  # vocabulaire fermé (Literal), le junk y est rejeté
+              fix_within='24 h', layer=''.join(rng.choices(junk, k=3)))
             for i in range(rng.randint(0, 120))
         ]
         r.digest = [FeedItemSummary(title=''.join(rng.choices(junk, k=rng.randint(1, 15))), link='https://n.example/')
@@ -325,7 +327,7 @@ def _long_digest():
 
 
 async def _deliver(report, thread_status=201, **kw):
-    from cybernews_agent.discord import notify_reports
+    from cybernews_agent.delivery.discord import notify_reports
 
     ids = iter(range(1001, 1100))
     with respx.mock:
@@ -365,16 +367,16 @@ async def test_no_thread_for_a_single_message_an_alert_or_without_token():
     ('', 'correctif : non communiqué'),
 ])
 def test_a_patch_the_report_names_is_never_shown_as_not_communicated(patch, shown):
-    from cybernews_agent.discord_components import _card
-    from cybernews_agent.report import Vulnerability
+    from cybernews_agent.delivery.discord_components import _card
+    from cybernews_agent.report_schema import Vulnerability
 
     assert shown in '\n'.join(texts([_card(Vulnerability(identifier='CVE-2026-1', severity='high', patch=patch), '', '')]))
 
 
 def test_the_header_says_cve_only_when_they_are_cves():
-    from cybernews_agent.discord import _count_label
-    from cybernews_agent.report import Vulnerability
+    from cybernews_agent.delivery.discord_text import count_label
+    from cybernews_agent.report_schema import Vulnerability
 
     cve, other = Vulnerability(identifier='CVE-2026-1', severity='high'), Vulnerability(identifier='GLINET-GOODCLOUD-2026-11', severity='high')
-    assert _count_label([cve, cve]) == '2 CVE' and _count_label([]) == '0 CVE'
-    assert _count_label([cve, other]) == '2 vulnérabilités' and _count_label([other]) == '1 vulnérabilité'
+    assert count_label([cve, cve]) == '2 CVE' and count_label([]) == '0 CVE'
+    assert count_label([cve, other]) == '2 vulnérabilités' and count_label([other]) == '1 vulnérabilité'
