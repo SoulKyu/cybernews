@@ -75,6 +75,9 @@ class CmdReply:
     thread: str | None = None  # nom du fil : réponse publique = son premier paragraphe dans le salon, la suite dans ce fil
 
 
+_limiter: RateLimiter | None = None  # module-level : sans ça, le premier _ensure_limiter hors test lève NameError
+
+
 def _ensure_limiter(settings: Settings) -> RateLimiter:
     """Limiter process-wide, reconstruit si les réglages changent (recharge à chaud) :
     l'état de cooldown en cours est alors volontairement reparti de zéro — logué, pas silencieux."""
