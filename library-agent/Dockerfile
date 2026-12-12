@@ -3,7 +3,7 @@
 # Régénérer après toute modification de pyproject.toml :
 #    uv pip compile pyproject.toml --generate-hashes --universal --python-version 3.14 -o requirements.txt
 # Images de base épinglées par digest, tenues à jour par Dependabot (mêmes digests que cybernews-agent).
-FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv
+FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
 
 FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b AS build
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
